@@ -243,6 +243,8 @@ Tested in `asrenderer_test` on Vulkan and Metal: `--selftest --validate`, `--sce
 
 The user's own avatar cast a shadow without its neck, shoulders and patches of one leg (Mac viewer, camera looking down). The shadow twin took a coarser LOD, accepted when it keeps half the finest LOD's surface, and an SL body's lower LODs often lack whole parts. The viewer's always-full rule set only the shown LOD's cap. Now the local avatar and those set to always render fully mark their skeleton `SKELETON_FULL_DETAIL` (`SceneQueue::setSkeletonFullDetail()`, sent from `setAnimationPeriods()`): the skin bind leaves the twin idle and the main binding casts the LOD it shows, off screen too. Other avatars keep the twin.
 
+Terrain flashed dark for a moment as its LODs changed while zooming. The cached maps are redrawn every `ASRendererShadowInterval`, but `selectLod()` switched a static caster's LOD on any frame, so until the next update the new surface met the old LOD's shadow and darkened itself. Now a static caster changes LOD only on a shadow update frame (an old LOD is kept only when it is still in the instance's own chain); the switch waits at most one interval.
+
 ## Mac viewer frame time, 28 November 2026
 
 The user's Mac viewer (M4, commit 71deefd6c9): 18 to 25 FPS. Its log gives a GPU frame of 30 to 38 ms. The largest passes are resolve 10.6 to 11.3 ms, shadow draw 3.9 ms (10.6 ms on a static update), bloom 2.0 ms, Mac OIT 2.5 ms, groups late 1.2 to 1.4 ms, the two pyramids 1.4 ms and contact shadows 0.8 to 1.0 ms. The viewer's drawable size is not logged.

@@ -740,12 +740,34 @@ void selectLod(ViewRef view, uint instanceIndex)
     const uint id = chooseGeometry(view, instance, scaleBound);
     LodsRef lods = LodsRef(view.instanceLods);
     const uint old = lods.items[instanceIndex];
-    lods.items[instanceIndex] = id;
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     if (old == id || view.shadowCascades == 0u || movingCaster(instance) || shadows.count == 0u)
     {
+        lods.items[instanceIndex] = id;
         return;
     }
+    // A static caster changes LOD only when its cached shadow is redrawn: in between, the new
+    // surface met the old LOD's shadow and darkened itself until the next update (terrain
+    // flashing while zooming, user's report 28 November 2026). Only an old LOD of this
+    // instance's own chain is kept: its index or geometry may have been reused.
+    if (view.shadowUpdate == 0u && old != LOD_UNKNOWN)
+    {
+        GeometriesRef chain = GeometriesRef(push.geometries);
+        uint at = instance.geometry;
+        for (uint lod = 0u; lod < MAX_LODS && at != 0u; ++lod)
+        {
+            if (at == old)
+            {
+                if (chain.items[old].clusterCount != 0u)
+                {
+                    return;
+                }
+                break;
+            }
+            at = chain.items[at].coarser;
+        }
+    }
+    lods.items[instanceIndex] = id;
     GeometriesRef geometries = GeometriesRef(push.geometries);
     float radius = geometries.items[id].radius;
     radius = old != LOD_UNKNOWN ? max(radius, geometries.items[old].radius) : radius;
