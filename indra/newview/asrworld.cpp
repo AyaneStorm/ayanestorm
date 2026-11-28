@@ -93,6 +93,7 @@ bool get_hud_matrices(glm::mat4& proj, glm::mat4& model); // llviewerdisplay.cpp
 #include "llworld.h"
 #include "llenvironment.h"
 #include "noise.h"
+#include "workqueue.h"
 
 #include <algorithm>
 #include <chrono>
@@ -4079,7 +4080,6 @@ constexpr const char* MAIN_PART_NAMES[ASRWorld::MAIN_PART_COUNT] = { "textures",
 F64 sMainSeconds[ASRWorld::MAIN_PART_COUNT] = {};
 F64 sMainWorst[ASRWorld::MAIN_PART_COUNT] = {};
 F64 sWorstLoop = 0.0;
-F64 sLastLogSeconds = 0.0;
 U32 sLoops = 0;
 std::chrono::steady_clock::time_point sLoopStart;
 
@@ -4093,6 +4093,499 @@ void timed(UpdatePart part, Work work)
     sPartWorst[part] = llmax(sPartWorst[part], seconds);
 }
 
+// The 20 s log (F2). Its walks read viewer state, so they stay on this thread, but a section a
+// frame: no frame pays for the whole log. The finished lines go to the General work queue,
+// which writes them: plain text, never a viewer pointer.
+enum LogSection { LOG_OBJECTS, LOG_TEXTURES, LOG_SHAPES, LOG_TEXTURE_LIST, LOG_SECTION_COUNT };
+U32 sLogSection = LOG_SECTION_COUNT; // the next section; LOG_SECTION_COUNT: none until the next period
+F64 sWorstLogSection = 0.0;          // seconds, the slowest section since the last log
+
+struct LogLines
+{
+    std::vector<std::pair<bool, std::string>> lines; // a warning, its text
+};
+
+// One line, streamed as LL_INFOS is, kept when its statement ends.
+class LogLine
+{
+public:
+    explicit LogLine(LogLines& out, bool warning = false) : mOut(out), mWarning(warning) {}
+    ~LogLine() { mOut.lines.emplace_back(mWarning, mText.str()); }
+    template <typename T>
+    LogLine& operator<<(const T& value)
+    {
+        mText << value;
+        return *this;
+    }
+
+private:
+    LogLines& mOut;
+    bool mWarning;
+    std::ostringstream mText;
+};
+
+void writeLog(LogLines&& out)
+{
+    const auto write = [lines = std::move(out.lines)]()
+    {
+        for (const auto& line : lines)
+        {
+            if (line.first)
+            {
+                LL_WARNS("ASRenderer") << line.second << LL_ENDL;
+            }
+            else
+            {
+                LL_INFOS("ASRenderer") << line.second << LL_ENDL;
+            }
+        }
+    };
+    LL::WorkQueue::ptr_t queue = LL::WorkQueue::getInstance("General");
+    if (!queue || !queue->post(write))
+    {
+        write(); // closing down: written here, as before
+    }
+}
+
+// Objects, avatars and the faces drawn white, in one walk of the objects.
+void logObjects(LogLines& out)
+{
+    // Where the scene is against the camera, to tell a misplaced world from a hidden one.
+    const LLVector3 eye = LLViewerCamera::getInstance()->getOrigin();
+    F32 nearest = F32_MAX;
+    LLVector3 nearestAt;
+    LLVector3 nearestRegion;
+    U32 active = 0;
+    U32 rigged = 0;
+    U32 attached = 0;
+    F32 whiteAngle = 0.f; // the white face that fills the most of the view
+    LLDrawable* whiteObject = nullptr;
+    const TrackedTexture* whiteTexture = nullptr;
+    U32 facesWhite = 0;
+    U32 facesHidden = 0;
+    U32 facesNoTexture = 0;
+    for (const auto& entry : sObjects)
+    {
+        if (entry.second.bound)
+        {
+            ++(entry.second.bound->skin ? rigged : attached);
+        }
+        LLVOVolume* volume = volumeOf(entry.first);
+        if (volume && entry.second.shape && entry.second.shape->ready)
+        {
+            asr::InstanceDesc desc;
+            fillTransform(desc, entry.first, volume, *entry.second.shape);
+            const LLVector3 at = LLVector3(desc.lodCenter) - sRenderOrigin;
+            active += entry.first->isActive() ? 1 : 0;
+            if ((at - eye).length() < nearest)
+            {
+                nearest = (at - eye).length();
+                nearestAt = at;
+                nearestRegion = entry.first->getRegion() ? entry.first->getRegion()->getOriginAgent() : LLVector3();
+            }
+        }
+        for (const ObjectFace& face : entry.second.faces)
+        {
+            if (face.instance != NO_INSTANCE)
+            {
+                const TrackedTexture* texture = face.material->texture;
+                facesNoTexture += texture ? 0 : 1;
+                facesWhite += !texture || texture->slot == 0 ? 1 : 0;
+                facesHidden += face.hidden ? 1 : 0;
+                if (texture && texture->slot == 0 && !face.hidden && volume)
+                {
+                    const F32 angle = volume->getScale().length() / llmax((entry.first->getPositionAgent() - eye).length(), 1.f);
+                    if (angle > whiteAngle)
+                    {
+                        whiteAngle = angle;
+                        whiteObject = entry.first;
+                        whiteTexture = texture;
+                    }
+                }
+            }
+        }
+    }
+    LogLine(out) << "nearest object " << nearest << " m away, at " << nearestAt << ", its region at " << nearestRegion << ", " << active
+                 << " active, looking along " << LLViewerCamera::getInstance()->getAtAxis() << ", far " << LLViewerCamera::getInstance()->getFar()
+                 << ", near " << LLViewerCamera::getInstance()->getNear() << ", view " << LLViewerCamera::getInstance()->getView() << ", aspect "
+                 << LLViewerCamera::getInstance()->getAspect();
+    // How far the farthest joint is from the first: the skinned vertices' box grows with it.
+    F32 spread = 0.f;
+    U32 parked = 0;
+    for (const auto& entry : sSkeletons)
+    {
+        parked += entry.second.resident ? 0 : 1;
+        const std::vector<F32>& rows = entry.second.rows;
+        for (size_t at = 12; at + 12 <= rows.size(); at += 12)
+        {
+            const LLVector3 offset(rows[at + 3] - rows[3], rows[at + 7] - rows[7], rows[at + 11] - rows[11]);
+            spread = llmax(spread, offset.length());
+        }
+    }
+    LogLine(out) << "avatars: " << sSkeletons.size() << " skeletons (" << parked << " parked out of view), " << sSkins.size() << " skins, " << rigged << " rigged and "
+                 << attached << " attached objects, " << sAwaitingAvatar.size() << " waiting for their avatar, farthest joint "
+                 << spread << " m from the root, avatar residency pressure " << sAvatarResidency.underPressure()
+                 << ", full-detail avatars " << sAvatarDetail.fullDetail() << ", sharp within " << sNearMetres << " m";
+    const ASRAvatarBody::Counts body = ASRAvatarBody::takeCounts();
+    LogLine(out) << "system bodies: " << body.bodies << " bodies, " << body.parts << " parts shown; since the last log "
+                 << body.weightUpdates << " morph weight updates, " << body.maskUpdates << " masks, " << body.lodChanges << " LOD changes";
+    if (whiteObject)
+    {
+        LogLine(out) << "largest white object " << whiteObject->getVObj()->getID() << " at " << whiteObject->getPositionAgent() << " size "
+                     << volumeOf(whiteObject)->getScale() << ", " << (whiteObject->getPositionAgent() - eye).length() << " m away, texture "
+                     << whiteTexture->image->getID() << " size " << whiteTexture->image.get()->getMaxVirtualSize();
+    }
+    LogLine(out) << "faces on white " << facesWhite << ", hidden by a copy " << facesHidden << ", with no texture " << facesNoTexture;
+    if (isAgentAvatarValid())
+    {
+        LogLine(out) << "self fully loaded " << gAgentAvatarp->isFullyLoaded() << ", rezzed status " << gAgentAvatarp->getRezzedStatus()
+                     << ", visible " << gAgentAvatarp->isVisible() << ", meshes pending " << gAgentAvatarp->hasPendingAttachedMeshes();
+    }
+    if (sShifted)
+    {
+        logShifted();
+    }
+}
+
+// The fetched textures, in one walk.
+void logTextures(LogLines& out)
+{
+    const asr::SceneStats stats = ASRViewer::device()->sceneStats();
+    U32 unloaded = 0;
+    LLViewerTexture* sample = nullptr;
+    // Temporary: what the textures with no image are waiting for.
+    U32 missing = 0;
+    U32 fetching = 0;
+    U32 idle = 0;
+    U32 idleWornInView = 0;
+    U32 idleWornOutOfView = 0;
+    U32 idleNotWorn = 0;
+    F32 idleNearest = F32_MAX;
+    LLViewerFetchedTexture* idleNearestImage = nullptr;
+    std::vector<std::pair<F32, LLViewerFetchedTexture*>> waiting;
+    U64 drawnBytes = 0; // how much of the texture memory faces we actually draw are using
+    U32 seenNow = 0;
+    U32 levels[asr::FEEDBACK_MAX_LEVEL + 1] = {};
+    U32 outOfDate = 0; // should stay 0: it proves no change goes unreported
+    for (const auto& texture : sTextures)
+    {
+        const TrackedTexture& tracked = texture.second;
+        outOfDate += tracked.slot != ASR::textureSlot(tracked.image->getTexName()) ? 1 : 0;
+        if (gFrameTimeSeconds - tracked.gpuSeenAt < 0.5f)
+        {
+            ++seenNow;
+            ++levels[tracked.gpuLevel];
+        }
+        if (tracked.slot != 0)
+        {
+            drawnBytes += U64(tracked.image->getWidth()) * tracked.image->getHeight() * 4 * 4 / 3;
+            continue;
+        }
+        ++unloaded;
+        sample = tracked.image.get();
+        LLViewerFetchedTexture* fetched = LLViewerTextureManager::staticCastToFetchedTexture(tracked.image.get());
+        if (!fetched)
+        {
+            continue;
+        }
+        missing += fetched->isMissingAsset() ? 1 : 0;
+        fetching += fetched->isFetching() ? 1 : 0;
+        idle += !fetched->isMissingAsset() && !fetched->isFetching() ? 1 : 0;
+        waiting.emplace_back(fetched->getMaxVirtualSize(), fetched);
+        // Temporary: idle images never requested, by where their wearer is, with
+        // judgeTexture()'s own test. Gray meshes on avatars in view land in the first.
+        if (!fetched->isMissingAsset() && !fetched->isFetching())
+        {
+            bool worn = false;
+            bool wornInView = false;
+            F32 nearest = F32_MAX;
+            for (const auto& user : tracked.users)
+            {
+                const auto object = sObjects.find(user.first);
+                LLVOAvatar* avatar = object != sObjects.end() && object->second.bound ? object->second.bound->avatar : nullptr;
+                if (!avatar || avatar->isDead()) continue;
+                worn = true;
+                const LLVector3 center = avatar->getRenderPosition();
+                const LLVector3* extents = avatar->getLastAnimExtents();
+                const F32 radius = llmax((extents[1] - extents[0]).length() * 0.5f, 1.5f);
+                if (LLViewerCamera::getInstance()->sphereInFrustum(center, radius))
+                {
+                    wornInView = true;
+                    nearest = llmin(nearest, (center - LLViewerCamera::getInstance()->getOrigin()).length());
+                }
+            }
+            if (wornInView)
+            {
+                ++idleWornInView;
+                if (nearest < idleNearest)
+                {
+                    idleNearest = nearest;
+                    idleNearestImage = fetched;
+                }
+            }
+            idleWornOutOfView += worn && !wornInView ? 1 : 0;
+            idleNotWorn += !worn ? 1 : 0;
+        }
+    }
+    {
+        LogLine line(out);
+        line << unloaded << " of " << sTextures.size() << " textures have no image, discard bias " << LLViewerTexture::sDesiredDiscardBias
+             << ", texture MB " << LLImageGL::getTextureBytesAllocated() / (1024 * 1024) << ", VRAM MB " << gGLManager.mVRAM;
+        if (sample)
+        {
+            line << ", for example " << sample->getID() << " discard " << sample->getDiscardLevel() << " size " << sample->getMaxVirtualSize()
+                 << " faces " << sample->getTotalNumFaces() << " name " << sample->getTexName();
+        }
+    }
+    const size_t shown = llmin(waiting.size(), size_t(5));
+    std::partial_sort(waiting.begin(), waiting.begin() + shown, waiting.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    LogLine(out) << "no image: " << missing << " missing, " << fetching << " fetching, " << idle << " idle";
+    LogLine(out) << "idle with no image: " << idleWornInView << " worn by avatars in view, " << idleWornOutOfView << " worn out of view, " << idleNotWorn << " not worn";
+    if (idleNearestImage)
+    {
+        LogLine(out) << "  nearest in view " << idleNearestImage->getID() << " at " << idleNearest << " m, size " << idleNearestImage->getMaxVirtualSize()
+                     << " desired discard " << idleNearestImage->getDesiredDiscardLevel() << " max discard " << idleNearestImage->getMaxDiscardLevel()
+                     << " boost " << idleNearestImage->getBoostLevel() << " faces " << idleNearestImage->getTotalNumFaces();
+    }
+    const asr::MemoryBudget& memory = ASRViewer::device()->memoryBudget();
+    LogLine(out) << "texture memory " << memory.used(asr::MemoryCategory::Textures) / (1024 * 1024) << " of "
+                 << memory.textureLimit() / (1024 * 1024) << " MB; all ours " << memory.totalUsed() / (1024 * 1024) << " of "
+                 << memory.budget() / (1024 * 1024) << " MB; driver says the process uses "
+                 << ASRViewer::device()->driverUsageBytes / (1024 * 1024) << " of " << ASRViewer::device()->driverBudgetBytes / (1024 * 1024)
+                 << " MB; allocator holds " << ASRViewer::device()->allocatorBlockBytes / (1024 * 1024) << " MB, "
+                 << ASRViewer::device()->allocatorUsedBytes / (1024 * 1024) << " MB of it in use";
+
+    // Temporary: live must match the memory above, or something leaks.
+    U32 live = 0;
+    U64 liveBytes = 0;
+    U32 shrunk = 0;
+    ASR::getLiveTextures(live, liveBytes, shrunk);
+    LogLine(out) << "live textures " << live << ", " << liveBytes / (1024 * 1024) << " MB, on drawn faces about " << drawnBytes / (1024 * 1024)
+                 << " MB, shrunk so far " << shrunk << ", frozen " << LLViewerTexture::sFreezeImageUpdates << ", free slots " << ASR::freeTextureSlots()
+                 << ", unseen limit " << (sUnseenLimit < F32_MAX ? sUnseenLimit : -1.f) << " s, released so far " << sReleasedTextures
+                 << ", lost so far " << sLostTextures;
+    std::ostringstream levelCounts;
+    for (U32 level = 0; level <= asr::FEEDBACK_MAX_LEVEL; ++level)
+    {
+        if (levels[level] != 0)
+        {
+            levelCounts << " " << (1u << level) << ":" << levels[level];
+        }
+    }
+    LogLine(out) << "texture feedback: " << sFeedbackWindows << " windows since the last log, " << seenNow << " of " << sTextures.size()
+                 << " drawn textures seen now, judgements sized by it " << sFeedbackSized << ", hidden " << sFeedbackHidden
+                 << "; feedback age " << (sLastFeedback > -1000.f ? gFrameTimeSeconds.value() - sLastFeedback : -1.f) << " s; mip copies rebased/rejected "
+                 << stats.textureCopiesRebased << "/" << stats.textureCopiesRejected
+                 << "; texels across needed, by count:" << levelCounts.str();
+    sFeedbackWindows = 0;
+    sFeedbackSized = 0;
+    sFeedbackHidden = 0;
+    for (size_t i = 0; i < shown; ++i)
+    {
+        LLViewerFetchedTexture* fetched = waiting[i].second;
+        LogLine(out) << "  waiting " << fetched->getID() << " size " << waiting[i].first << " desired discard " << fetched->getDesiredDiscardLevel()
+                     << " max discard " << fetched->getMaxDiscardLevel() << " fetching " << fetched->isFetching() << " missing " << fetched->isMissingAsset()
+                     << " fetcher " << fetched->hasFetcher() << " boost " << fetched->getBoostLevel() << " faces " << fetched->getTotalNumFaces();
+    }
+    U32 created = 0;
+    U32 blank = 0;
+    U32 filled = 0;
+    U32 subImages = 0;
+    ASR::getTextureCounts(created, blank, filled, subImages);
+    LogLine(out) << "textures out of date " << outOfDate << "; textures created " << created << ", created blank " << blank << ", filled " << filled
+                 << ", sub images " << subImages << ", lost their image " << sLostTextures;
+    sLostTextures = 0;
+}
+
+// Meshes and terrain.
+void logShapes(LogLines& out)
+{
+    // Temporary: how mesh is coming in, and how much repeating saves.
+    U32 meshes = 0;
+    U32 meshesWaiting = 0;
+    U32 meshLods[LODS + 1] = {};
+    U32 lodsHeld = 0;
+    size_t meshUsers = 0;
+    for (const auto& shape : sShapes)
+    {
+        if (isMeshKey(shape.first))
+        {
+            ++meshes;
+            meshesWaiting += shape.second->ready ? 0 : 1;
+            ++meshLods[shape.second->nextLod];
+            meshUsers += shape.second->users.size();
+            for (const LLPointer<LLVolume>& arrived : shape.second->arrived)
+            {
+                lodsHeld += arrived.notNull() ? 1 : 0;
+            }
+        }
+    }
+    const asr::MemoryBudget& budget = ASRViewer::device()->memoryBudget();
+    LogLine(out) << meshes << " meshes shown by " << meshUsers << " objects, " << meshesWaiting << " with nothing yet, built up to LOD 0/1/2/3: " << meshLods[1] << "/"
+                 << meshLods[2] << "/" << meshLods[3] << "/" << meshLods[4] << ", " << lodsHeld << " LODs waiting for a coarser one, " << sChanged.size()
+                 << " objects left to apply, geometry memory " << budget.used(asr::MemoryCategory::Geometry) / (1024 * 1024) << " of "
+                 << budget.limit(asr::MemoryCategory::Geometry) / (1024 * 1024) << " MB" << (memoryPressure() ? ", memory short" : "");
+
+    size_t terrainPatches = 0;
+    U32 terrainDrawn = 0;
+    U32 terrainReal = 0;
+    U32 terrainBusy = 0;
+    for (const auto& region : sTerrainRegions)
+    {
+        terrainPatches += region.second.patches.size();
+        for (const TerrainPatch& patch : region.second.patches)
+        {
+            terrainDrawn += patch.instance != NO_INSTANCE ? 1 : 0;
+            terrainReal += patch.instance != NO_INSTANCE && patch.real ? 1 : 0;
+            terrainBusy += patch.busy ? 1 : 0;
+        }
+    }
+    LogLine(out) << "terrain: " << sTerrainRegions.size() << " regions, " << terrainDrawn << " of " << terrainPatches << " patches drawn, "
+                 << terrainDrawn - terrainReal << " of them flat while their heights come, " << terrainBusy << " building, " << sTerrainBuilt
+                 << " built and " << sTerrainReboxed << " regions reboxed since the last log";
+    sTerrainBuilt = 0;
+    sTerrainReboxed = 0;
+}
+
+// Temporary: what fills texture memory, and whether anything still wants to change.
+void logTextureList(LogLines& out)
+{
+    constexpr U32 DISCARDS = 7;
+    U32 atDiscard[DISCARDS] = {};
+    U64 bytesAtDiscard[DISCARDS] = {};
+    U32 wantSharper = 0;
+    U32 wantSmaller = 0;
+    U32 drawn = 0;
+    U32 notDrawn[4] = {};      // diffuse, normal map, specular map, no face at all
+    U64 notDrawnBytes[4] = {};
+    U32 sharpest = 0;          // drawn at discard 0, and how many of those were seen lately
+    U32 sharpestSeen = 0;
+    U64 sharpestBytes = 0;
+    U64 sharpestSeenBytes = 0;
+    for (auto& image : gTextureList)
+    {
+        if (!image->hasGLTexture())
+        {
+            continue;
+        }
+        const U64 bytes = U64(image->getWidth()) * image->getHeight() * 4 * 4 / 3;
+        const U32 discard = U32(llclamp(image->getDiscardLevel(), 0, S32(DISCARDS) - 1));
+        ++atDiscard[discard];
+        bytesAtDiscard[discard] += bytes;
+        const S32 desired = const_cast<LLViewerFetchedTexture*>(image.get())->getDesiredDiscardLevel(); // not a const function
+        wantSharper += desired < image->getDiscardLevel() ? 1 : 0;
+        wantSmaller += desired > image->getDiscardLevel() ? 1 : 0;
+        if (sTextures.count(image->getGLTexture()) != 0)
+        {
+            ++drawn;
+            if (discard == 0)
+            {
+                constexpr F32 LATELY = 10.f;
+                const bool seen = gFrameTimeSeconds - image->mLastSeen < LATELY;
+                ++sharpest;
+                sharpestBytes += bytes;
+                sharpestSeen += seen ? 1 : 0;
+                sharpestSeenBytes += seen ? bytes : 0;
+            }
+            continue;
+        }
+        const U32 use = image->getNumFaces(LLRender::DIFFUSE_MAP) > 0 ? 0 : image->getNumFaces(LLRender::NORMAL_MAP) > 0 ? 1 : image->getNumFaces(LLRender::SPECULAR_MAP) > 0 ? 2 : 3;
+        ++notDrawn[use];
+        notDrawnBytes[use] += bytes;
+    }
+    std::ostringstream discards;
+    for (U32 i = 0; i < DISCARDS; ++i)
+    {
+        discards << " " << i << ":" << atDiscard[i] << "/" << bytesAtDiscard[i] / (1024 * 1024) << "MB";
+    }
+    LogLine(out) << "by discard" << discards.str() << ", want sharper " << wantSharper << ", want smaller " << wantSmaller << "; on drawn faces " << drawn
+                 << ", not drawn: diffuse " << notDrawn[0] << "/" << notDrawnBytes[0] / (1024 * 1024) << "MB, normal " << notDrawn[1] << "/" << notDrawnBytes[1] / (1024 * 1024)
+                 << "MB, specular " << notDrawn[2] << "/" << notDrawnBytes[2] / (1024 * 1024) << "MB, no face " << notDrawn[3] << "/" << notDrawnBytes[3] / (1024 * 1024)
+                 << "MB; drawn at discard 0: " << sharpest << "/" << sharpestBytes / (1024 * 1024) << "MB, in view lately " << sharpestSeen << "/"
+                 << sharpestSeenBytes / (1024 * 1024) << "MB";
+}
+
+// Every period, at once: the main thread's loop times, the GPU's, and the cheap counts.
+void logMain(LogLines& out, F64 elapsed)
+{
+    std::ostringstream parts;
+    F64 accounted = 0.0;
+    for (U32 i = 0; i < PART_COUNT; ++i)
+    {
+        parts << ", " << PART_NAMES[i] << " " << sPartSeconds[i] * 1000.0 / llmax(sLoops, 1u) << "/" << sPartWorst[i] * 1000.0;
+        accounted += sPartSeconds[i];
+        sPartSeconds[i] = 0.0;
+        sPartWorst[i] = 0.0;
+    }
+    std::ostringstream mainParts;
+    for (U32 i = 0; i < ASRWorld::MAIN_PART_COUNT; ++i)
+    {
+        mainParts << ", " << MAIN_PART_NAMES[i] << " " << sMainSeconds[i] * 1000.0 / llmax(sLoops, 1u) << "/" << sMainWorst[i] * 1000.0;
+        // The wholes hold parts counted already.
+        const bool whole = i == ASRWorld::MAIN_IDLE_WHOLE || i == ASRWorld::MAIN_DISPLAY_WHOLE || i == ASRWorld::MAIN_SLEEP_WHOLE;
+        accounted += whole ? 0.0 : sMainSeconds[i];
+        sMainSeconds[i] = 0.0;
+        sMainWorst[i] = 0.0;
+    }
+    LogLine(out) << "main thread: " << sLoops / elapsed << " loops a second, worst loop " << sWorstLoop * 1000.0 << " ms, slowest log section "
+                 << sWorstLogSection * 1000.0 << " ms; update() average/worst ms" << parts.str() << "; display() and idle() average/worst ms" << mainParts.str()
+                 << "; everything else, average ms " << (elapsed - accounted) * 1000.0 / llmax(sLoops, 1u);
+    sLoops = 0;
+    sWorstLoop = 0.0;
+    sWorstLogSection = 0.0;
+
+    const asr::SceneStats stats = ASRViewer::device()->sceneStats();
+    // Temporary: where a frame's GPU time goes.
+    std::ostringstream timings;
+    double gpuTotal = 0.0;
+    for (U32 i = 0; i < stats.passCount; ++i)
+    {
+        timings << ", " << stats.passes[i].name << " " << stats.passes[i].milliseconds;
+        gpuTotal += stats.passes[i].milliseconds;
+    }
+    LogLine(out) << "GPU ms " << gpuTotal << timings.str() << ", shadow clusters static " << stats.shadowClusters << " moving "
+                 << stats.shadowMovingClusters << " (moving instances " << stats.movingInstances << ", skinned faces " << stats.skinnedBindings
+                 << "), retest entries " << stats.retestEntries << ", groups " << stats.groupEntries
+                 << ", chunks " << stats.chunks << ", skin work run/in use: palette " << stats.paletteEnd << "/" << stats.paletteLive << ", vertex blocks "
+                 << stats.vertexBlockEnd << "/" << stats.vertexBlockLive << ", cluster blocks " << stats.clusterBlockEnd << "/" << stats.clusterBlockLive;
+    constexpr U64 MB = 1024 * 1024;
+    const U64 geometry = ASRViewer::device()->memoryBudget().used(asr::MemoryCategory::Geometry);
+    const U64 known = stats.chunkBytes + stats.tableBytes;
+    LogLine(out) << "geometry MB: chunks " << stats.chunkBytes / MB << " (" << stats.chunkFreeBytes / MB << " free), tables "
+                 << stats.tableBytes / MB << " (deformed positions " << stats.skinnedPositionBytes / MB << ", clusters "
+                 << stats.clusterTableBytes / MB << "), lists and the rest " << (geometry > known ? geometry - known : 0) / MB;
+    if (stats.guardPixels != 0)
+    {
+        // Temporary: GUARD_* of asrscene.h, the resolve's checks that stopped a bad read.
+        LogLine(out, true) << "resolve guards since the start: bits " << stats.guardBits << " (1 entry, 2 instance, 4 cluster, 8 material, 16 addresses), "
+                           << stats.guardPixels << " pixels, largest bad value " << stats.guardValue;
+    }
+    if (stats.droppedEntries != 0)
+    {
+        // The first: site (1 draw, 2 selected, 3 retest, 4 group, 5 shadow, 6 shadow group),
+        // cull phase and list, then the slot asked for against the room, and the entry.
+        const uint32_t* first = stats.droppedFirst;
+        LogLine(out, true) << "full cull lists turned away " << stats.droppedEntries << " entries since the start; first: site "
+                           << (first[0] & 0xFF) << " phase " << ((first[0] >> 8) & 0xFF) << " list " << (first[0] >> 16)
+                           << " slot " << first[1] << " of " << first[2] << ", instance " << first[3] << " id " << first[4];
+    }
+
+    std::map<std::string, U32> leftOut;
+    for (const auto& object : sLeftOut)
+    {
+        ++leftOut[object.second];
+    }
+    std::ostringstream reasons;
+    for (const auto& reason : leftOut)
+    {
+        reasons << ", " << reason.second << " " << reason.first;
+    }
+    LogLine(out) << sObjects.size() << " objects, " << sShapes.size() << " shapes, " << sMaterials.size() << " materials, " << sTextures.size() << " textures, "
+                 << stats.instances << " instances, " << stats.triangles << " triangles, " << stats.earlyClusters << " + " << stats.lateClusters
+                 << " clusters drawn, " << stats.pendingGeometries << " geometries waiting, camera at " << LLViewerCamera::getInstance()->getOrigin()
+                 << ", left out:" << reasons.str();
+}
+
 void logCounts()
 {
     const auto now = std::chrono::steady_clock::now();
@@ -4103,456 +4596,33 @@ void logCounts()
     sLoopStart = now;
     ++sLoops;
 
+    LogLines out;
     if (now - sLogged >= LOG_PERIOD)
     {
         const F64 elapsed = std::chrono::duration<F64>(now - sLogged).count();
         sLogged = now;
-        std::ostringstream parts;
-        F64 accounted = 0.0;
-        for (U32 i = 0; i < PART_COUNT; ++i)
-        {
-            parts << ", " << PART_NAMES[i] << " " << sPartSeconds[i] * 1000.0 / llmax(sLoops, 1u) << "/" << sPartWorst[i] * 1000.0;
-            accounted += sPartSeconds[i];
-            sPartSeconds[i] = 0.0;
-            sPartWorst[i] = 0.0;
-        }
-        std::ostringstream mainParts;
-        for (U32 i = 0; i < ASRWorld::MAIN_PART_COUNT; ++i)
-        {
-            mainParts << ", " << MAIN_PART_NAMES[i] << " " << sMainSeconds[i] * 1000.0 / llmax(sLoops, 1u) << "/" << sMainWorst[i] * 1000.0;
-            // The wholes hold parts counted already.
-            const bool whole = i == ASRWorld::MAIN_IDLE_WHOLE || i == ASRWorld::MAIN_DISPLAY_WHOLE || i == ASRWorld::MAIN_SLEEP_WHOLE;
-            accounted += whole ? 0.0 : sMainSeconds[i];
-            sMainSeconds[i] = 0.0;
-            sMainWorst[i] = 0.0;
-        }
-        LL_INFOS("ASRenderer") << "main thread: " << sLoops / elapsed << " loops a second, worst loop " << sWorstLoop * 1000.0 << " ms, last log took " << sLastLogSeconds * 1000.0
-                               << " ms; update() average/worst ms" << parts.str() << "; display() and idle() average/worst ms" << mainParts.str() << "; everything else, average ms "
-                               << (elapsed - accounted) * 1000.0 / llmax(sLoops, 1u) << LL_ENDL;
-        sLoops = 0;
-        sWorstLoop = 0.0;
-
-        const asr::SceneStats stats = ASRViewer::device()->sceneStats();
-        std::map<std::string, U32> leftOut;
-        for (const auto& object : sLeftOut)
-        {
-            ++leftOut[object.second];
-        }
-        // Where the scene is against the camera, to tell a misplaced world from a hidden one.
-        const LLVector3 eye = LLViewerCamera::getInstance()->getOrigin();
-        F32 nearest = F32_MAX;
-        LLVector3 nearestAt;
-        LLVector3 nearestRegion;
-        U32 active = 0;
-        for (const auto& entry : sObjects)
-        {
-            LLVOVolume* volume = volumeOf(entry.first);
-            if (volume && entry.second.shape && entry.second.shape->ready)
-            {
-                asr::InstanceDesc desc;
-                fillTransform(desc, entry.first, volume, *entry.second.shape);
-                const LLVector3 at = LLVector3(desc.lodCenter) - sRenderOrigin;
-                active += entry.first->isActive() ? 1 : 0;
-                if ((at - eye).length() < nearest)
-                {
-                    nearest = (at - eye).length();
-                    nearestAt = at;
-                    nearestRegion = entry.first->getRegion() ? entry.first->getRegion()->getOriginAgent() : LLVector3();
-                }
-            }
-        }
-        LL_INFOS("ASRenderer") << "nearest object " << nearest << " m away, at " << nearestAt << ", its region at " << nearestRegion << ", " << active
-                               << " active, looking along " << LLViewerCamera::getInstance()->getAtAxis() << ", far " << LLViewerCamera::getInstance()->getFar()
-                               << ", near " << LLViewerCamera::getInstance()->getNear() << ", view " << LLViewerCamera::getInstance()->getView() << ", aspect "
-                               << LLViewerCamera::getInstance()->getAspect() << LL_ENDL;
-        U32 rigged = 0;
-        U32 attached = 0;
-        for (const auto& entry : sObjects)
-        {
-            if (entry.second.bound)
-            {
-                ++(entry.second.bound->skin ? rigged : attached);
-            }
-        }
-        // How far the farthest joint is from the first: the skinned vertices' box grows with it.
-        F32 spread = 0.f;
-        U32 parked = 0;
-        for (const auto& entry : sSkeletons)
-        {
-            parked += entry.second.resident ? 0 : 1;
-            const std::vector<F32>& rows = entry.second.rows;
-            for (size_t at = 12; at + 12 <= rows.size(); at += 12)
-            {
-                const LLVector3 offset(rows[at + 3] - rows[3], rows[at + 7] - rows[7], rows[at + 11] - rows[11]);
-                spread = llmax(spread, offset.length());
-            }
-        }
-        LL_INFOS("ASRenderer") << "avatars: " << sSkeletons.size() << " skeletons (" << parked << " parked out of view), " << sSkins.size() << " skins, " << rigged << " rigged and "
-                               << attached << " attached objects, " << sAwaitingAvatar.size() << " waiting for their avatar, farthest joint "
-                               << spread << " m from the root, avatar residency pressure " << sAvatarResidency.underPressure()
-                               << ", full-detail avatars " << sAvatarDetail.fullDetail() << ", sharp within " << sNearMetres << " m" << LL_ENDL;
-        const ASRAvatarBody::Counts body = ASRAvatarBody::takeCounts();
-        LL_INFOS("ASRenderer") << "system bodies: " << body.bodies << " bodies, " << body.parts << " parts shown; since the last log "
-                               << body.weightUpdates << " morph weight updates, " << body.maskUpdates << " masks, " << body.lodChanges
-                               << " LOD changes" << LL_ENDL;
-
-        U32 unloaded = 0;
-        LLViewerTexture* sample = nullptr;
-        for (const auto& texture : sTextures)
-        {
-            if (texture.second.slot == 0)
-            {
-                ++unloaded;
-                sample = texture.second.image.get();
-            }
-        }
-        LL_INFOS("ASRenderer") << unloaded << " of " << sTextures.size() << " textures have no image, discard bias " << LLViewerTexture::sDesiredDiscardBias
-                               << ", texture MB " << LLImageGL::getTextureBytesAllocated() / (1024 * 1024) << ", VRAM MB " << gGLManager.mVRAM;
-        if (sample)
-        {
-            LL_CONT << ", for example " << sample->getID() << " discard " << sample->getDiscardLevel() << " size " << sample->getMaxVirtualSize()
-                    << " faces " << sample->getTotalNumFaces() << " name " << sample->getTexName();
-        }
-        LL_CONT << LL_ENDL;
-
-        // Temporary: what the textures with no image are waiting for.
-        U32 missing = 0;
-        U32 fetching = 0;
-        U32 idle = 0;
-        U32 idleWornInView = 0;
-        U32 idleWornOutOfView = 0;
-        U32 idleNotWorn = 0;
-        F32 idleNearest = F32_MAX;
-        LLViewerFetchedTexture* idleNearestImage = nullptr;
-        std::vector<std::pair<F32, LLViewerFetchedTexture*>> waiting;
-        for (const auto& texture : sTextures)
-        {
-            LLViewerFetchedTexture* fetched = texture.second.slot == 0 ? LLViewerTextureManager::staticCastToFetchedTexture(texture.second.image.get()) : nullptr;
-            if (fetched)
-            {
-                missing += fetched->isMissingAsset() ? 1 : 0;
-                fetching += fetched->isFetching() ? 1 : 0;
-                idle += !fetched->isMissingAsset() && !fetched->isFetching() ? 1 : 0;
-                waiting.emplace_back(fetched->getMaxVirtualSize(), fetched);
-                // Temporary: idle images never requested, by where their wearer is, with
-                // judgeTexture()'s own test. Gray meshes on avatars in view land in the first.
-                if (!fetched->isMissingAsset() && !fetched->isFetching())
-                {
-                    bool worn = false;
-                    bool wornInView = false;
-                    F32 nearest = F32_MAX;
-                    for (const auto& user : texture.second.users)
-                    {
-                        const auto object = sObjects.find(user.first);
-                        LLVOAvatar* avatar = object != sObjects.end() && object->second.bound ? object->second.bound->avatar : nullptr;
-                        if (!avatar || avatar->isDead()) continue;
-                        worn = true;
-                        const LLVector3 center = avatar->getRenderPosition();
-                        const LLVector3* extents = avatar->getLastAnimExtents();
-                        const F32 radius = llmax((extents[1] - extents[0]).length() * 0.5f, 1.5f);
-                        if (LLViewerCamera::getInstance()->sphereInFrustum(center, radius))
-                        {
-                            wornInView = true;
-                            nearest = llmin(nearest, (center - LLViewerCamera::getInstance()->getOrigin()).length());
-                        }
-                    }
-                    if (wornInView)
-                    {
-                        ++idleWornInView;
-                        if (nearest < idleNearest)
-                        {
-                            idleNearest = nearest;
-                            idleNearestImage = fetched;
-                        }
-                    }
-                    idleWornOutOfView += worn && !wornInView ? 1 : 0;
-                    idleNotWorn += !worn ? 1 : 0;
-                }
-            }
-        }
-        const size_t shown = llmin(waiting.size(), size_t(5));
-        std::partial_sort(waiting.begin(), waiting.begin() + shown, waiting.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-        LL_INFOS("ASRenderer") << "no image: " << missing << " missing, " << fetching << " fetching, " << idle << " idle" << LL_ENDL;
-        LL_INFOS("ASRenderer") << "idle with no image: " << idleWornInView << " worn by avatars in view, " << idleWornOutOfView << " worn out of view, "
-                               << idleNotWorn << " not worn" << LL_ENDL;
-        if (idleNearestImage)
-        {
-            LL_INFOS("ASRenderer") << "  nearest in view " << idleNearestImage->getID() << " at " << idleNearest << " m, size " << idleNearestImage->getMaxVirtualSize()
-                                   << " desired discard " << idleNearestImage->getDesiredDiscardLevel() << " max discard " << idleNearestImage->getMaxDiscardLevel()
-                                   << " boost " << idleNearestImage->getBoostLevel() << " faces " << idleNearestImage->getTotalNumFaces() << LL_ENDL;
-        }
-        const asr::MemoryBudget& memory = ASRViewer::device()->memoryBudget();
-        LL_INFOS("ASRenderer") << "texture memory " << memory.used(asr::MemoryCategory::Textures) / (1024 * 1024) << " of "
-                               << memory.textureLimit() / (1024 * 1024) << " MB; all ours " << memory.totalUsed() / (1024 * 1024) << " of "
-                               << memory.budget() / (1024 * 1024) << " MB; driver says the process uses "
-                               << ASRViewer::device()->driverUsageBytes / (1024 * 1024) << " of " << ASRViewer::device()->driverBudgetBytes / (1024 * 1024)
-                               << " MB; allocator holds " << ASRViewer::device()->allocatorBlockBytes / (1024 * 1024) << " MB, "
-                               << ASRViewer::device()->allocatorUsedBytes / (1024 * 1024) << " MB of it in use" << LL_ENDL;
-
-        // Temporary: live must match the memory above, or something leaks. Drawn says how
-        // much of it faces we actually draw are using.
-        U32 live = 0;
-        U64 liveBytes = 0;
-        U32 shrunk = 0;
-        ASR::getLiveTextures(live, liveBytes, shrunk);
-        U64 drawnBytes = 0;
-        for (const auto& texture : sTextures)
-        {
-            if (texture.second.slot != 0)
-            {
-                drawnBytes += U64(texture.second.image->getWidth()) * texture.second.image->getHeight() * 4 * 4 / 3;
-            }
-        }
-        LL_INFOS("ASRenderer") << "live textures " << live << ", " << liveBytes / (1024 * 1024) << " MB, on drawn faces about " << drawnBytes / (1024 * 1024)
-                               << " MB, shrunk so far " << shrunk << ", frozen " << LLViewerTexture::sFreezeImageUpdates << ", free slots " << ASR::freeTextureSlots()
-                               << ", unseen limit " << (sUnseenLimit < F32_MAX ? sUnseenLimit : -1.f) << " s, released so far " << sReleasedTextures
-                               << ", lost so far " << sLostTextures << LL_ENDL;
-        U32 seenNow = 0;
-        U32 levels[asr::FEEDBACK_MAX_LEVEL + 1] = {};
-        for (const auto& tracked : sTextures)
-        {
-            if (gFrameTimeSeconds - tracked.second.gpuSeenAt < 0.5f)
-            {
-                ++seenNow;
-                ++levels[tracked.second.gpuLevel];
-            }
-        }
-        std::ostringstream levelCounts;
-        for (U32 level = 0; level <= asr::FEEDBACK_MAX_LEVEL; ++level)
-        {
-            if (levels[level] != 0)
-            {
-                levelCounts << " " << (1u << level) << ":" << levels[level];
-            }
-        }
-        LL_INFOS("ASRenderer") << "texture feedback: " << sFeedbackWindows << " windows since the last log, " << seenNow << " of " << sTextures.size()
-                               << " drawn textures seen now, judgements sized by it " << sFeedbackSized << ", hidden " << sFeedbackHidden
-                               << "; feedback age " << (sLastFeedback > -1000.f ? gFrameTimeSeconds.value() - sLastFeedback : -1.f) << " s; mip copies rebased/rejected "
-                               << stats.textureCopiesRebased << "/" << stats.textureCopiesRejected
-                               << "; texels across needed, by count:" << levelCounts.str() << LL_ENDL;
-        sFeedbackWindows = 0;
-        sFeedbackSized = 0;
-        sFeedbackHidden = 0;
-        for (size_t i = 0; i < shown; ++i)
-        {
-            LLViewerFetchedTexture* fetched = waiting[i].second;
-            LL_INFOS("ASRenderer") << "  waiting " << fetched->getID() << " size " << waiting[i].first << " desired discard " << fetched->getDesiredDiscardLevel()
-                                   << " max discard " << fetched->getMaxDiscardLevel() << " fetching " << fetched->isFetching() << " missing " << fetched->isMissingAsset()
-                                   << " fetcher " << fetched->hasFetcher() << " boost " << fetched->getBoostLevel() << " faces " << fetched->getTotalNumFaces() << LL_ENDL;
-        }
-
-        F32 whiteAngle = 0.f; // the white face that fills the most of the view
-        LLDrawable* whiteObject = nullptr;
-        const TrackedTexture* whiteTexture = nullptr;
-        U32 facesWhite = 0;
-        U32 facesHidden = 0;
-        U32 facesNoTexture = 0;
-        for (const auto& object : sObjects)
-        {
-            for (const ObjectFace& face : object.second.faces)
-            {
-                if (face.instance != NO_INSTANCE)
-                {
-                    const TrackedTexture* texture = face.material->texture;
-                    facesNoTexture += texture ? 0 : 1;
-                    facesWhite += !texture || texture->slot == 0 ? 1 : 0;
-                    facesHidden += face.hidden ? 1 : 0;
-
-                    LLVOVolume* volume = volumeOf(object.first);
-                    if (texture && texture->slot == 0 && !face.hidden && volume)
-                    {
-                        const F32 angle = volume->getScale().length() / llmax((object.first->getPositionAgent() - eye).length(), 1.f);
-                        if (angle > whiteAngle)
-                        {
-                            whiteAngle = angle;
-                            whiteObject = object.first;
-                            whiteTexture = texture;
-                        }
-                    }
-                }
-            }
-        }
-        if (whiteObject)
-        {
-            LL_INFOS("ASRenderer") << "largest white object " << whiteObject->getVObj()->getID() << " at " << whiteObject->getPositionAgent() << " size "
-                                   << volumeOf(whiteObject)->getScale() << ", " << (whiteObject->getPositionAgent() - eye).length() << " m away, texture "
-                                   << whiteTexture->image->getID() << " size " << whiteTexture->image.get()->getMaxVirtualSize() << LL_ENDL;
-        }
-        U32 outOfDate = 0; // should stay 0: it proves no change goes unreported
-        for (const auto& texture : sTextures)
-        {
-            outOfDate += texture.second.slot != ASR::textureSlot(texture.second.image->getTexName()) ? 1 : 0;
-        }
-        U32 created = 0;
-        U32 blank = 0;
-        U32 filled = 0;
-        U32 subImages = 0;
-        ASR::getTextureCounts(created, blank, filled, subImages);
-        LL_INFOS("ASRenderer") << "faces on white " << facesWhite << ", hidden by a copy " << facesHidden << ", with no texture " << facesNoTexture << ", textures out of date " << outOfDate
-                               << "; textures created " << created << ", created blank " << blank << ", filled " << filled << ", sub images " << subImages
-                               << ", lost their image " << sLostTextures << LL_ENDL;
-        sLostTextures = 0;
-        if (isAgentAvatarValid())
-        {
-            LL_INFOS("ASRenderer") << "self fully loaded " << gAgentAvatarp->isFullyLoaded() << ", rezzed status " << gAgentAvatarp->getRezzedStatus()
-                                   << ", visible " << gAgentAvatarp->isVisible() << ", meshes pending " << gAgentAvatarp->hasPendingAttachedMeshes() << LL_ENDL;
-        }
-        if (sShifted)
-        {
-            logShifted();
-        }
-
-        // Temporary: how mesh is coming in, and how much repeating saves.
-        U32 meshes = 0;
-        U32 meshesWaiting = 0;
-        U32 meshLods[LODS + 1] = {};
-        U32 lodsHeld = 0;
-        size_t meshUsers = 0;
-        for (const auto& shape : sShapes)
-        {
-            if (isMeshKey(shape.first))
-            {
-                ++meshes;
-                meshesWaiting += shape.second->ready ? 0 : 1;
-                ++meshLods[shape.second->nextLod];
-                meshUsers += shape.second->users.size();
-                for (const LLPointer<LLVolume>& arrived : shape.second->arrived)
-                {
-                    lodsHeld += arrived.notNull() ? 1 : 0;
-                }
-            }
-        }
-        const asr::MemoryBudget& budget = ASRViewer::device()->memoryBudget();
-        LL_INFOS("ASRenderer") << meshes << " meshes shown by " << meshUsers << " objects, " << meshesWaiting << " with nothing yet, built up to LOD 0/1/2/3: " << meshLods[1] << "/"
-                               << meshLods[2] << "/" << meshLods[3] << "/" << meshLods[4] << ", " << lodsHeld << " LODs waiting for a coarser one, " << sChanged.size()
-                               << " objects left to apply, geometry memory " << budget.used(asr::MemoryCategory::Geometry) / (1024 * 1024) << " of "
-                               << budget.limit(asr::MemoryCategory::Geometry) / (1024 * 1024) << " MB" << (memoryPressure() ? ", memory short" : "")
-                               << LL_ENDL;
-
-        // Temporary: what fills texture memory, and whether anything still wants to change.
-        constexpr U32 DISCARDS = 7;
-        U32 atDiscard[DISCARDS] = {};
-        U64 bytesAtDiscard[DISCARDS] = {};
-        U32 wantSharper = 0;
-        U32 wantSmaller = 0;
-        U32 drawn = 0;
-        U32 notDrawn[4] = {};      // diffuse, normal map, specular map, no face at all
-        U64 notDrawnBytes[4] = {};
-        U32 sharpest = 0;          // drawn at discard 0, and how many of those were seen lately
-        U32 sharpestSeen = 0;
-        U64 sharpestBytes = 0;
-        U64 sharpestSeenBytes = 0;
-        for (auto& image : gTextureList)
-        {
-            if (!image->hasGLTexture())
-            {
-                continue;
-            }
-            const U64 bytes = U64(image->getWidth()) * image->getHeight() * 4 * 4 / 3;
-            const U32 discard = U32(llclamp(image->getDiscardLevel(), 0, S32(DISCARDS) - 1));
-            ++atDiscard[discard];
-            bytesAtDiscard[discard] += bytes;
-            const S32 desired = const_cast<LLViewerFetchedTexture*>(image.get())->getDesiredDiscardLevel(); // not a const function
-            wantSharper += desired < image->getDiscardLevel() ? 1 : 0;
-            wantSmaller += desired > image->getDiscardLevel() ? 1 : 0;
-            if (sTextures.count(image->getGLTexture()) != 0)
-            {
-                ++drawn;
-                if (discard == 0)
-                {
-                    constexpr F32 LATELY = 10.f;
-                    const bool seen = gFrameTimeSeconds - image->mLastSeen < LATELY;
-                    ++sharpest;
-                    sharpestBytes += bytes;
-                    sharpestSeen += seen ? 1 : 0;
-                    sharpestSeenBytes += seen ? bytes : 0;
-                }
-                continue;
-            }
-            const U32 use = image->getNumFaces(LLRender::DIFFUSE_MAP) > 0 ? 0 : image->getNumFaces(LLRender::NORMAL_MAP) > 0 ? 1 : image->getNumFaces(LLRender::SPECULAR_MAP) > 0 ? 2 : 3;
-            ++notDrawn[use];
-            notDrawnBytes[use] += bytes;
-        }
-        std::ostringstream discards;
-        for (U32 i = 0; i < DISCARDS; ++i)
-        {
-            discards << " " << i << ":" << atDiscard[i] << "/" << bytesAtDiscard[i] / (1024 * 1024) << "MB";
-        }
-        LL_INFOS("ASRenderer") << "by discard" << discards.str() << ", want sharper " << wantSharper << ", want smaller " << wantSmaller << "; on drawn faces " << drawn
-                               << ", not drawn: diffuse " << notDrawn[0] << "/" << notDrawnBytes[0] / (1024 * 1024) << "MB, normal " << notDrawn[1] << "/" << notDrawnBytes[1] / (1024 * 1024)
-                               << "MB, specular " << notDrawn[2] << "/" << notDrawnBytes[2] / (1024 * 1024) << "MB, no face " << notDrawn[3] << "/" << notDrawnBytes[3] / (1024 * 1024)
-                               << "MB; drawn at discard 0: " << sharpest << "/" << sharpestBytes / (1024 * 1024) << "MB, in view lately " << sharpestSeen << "/"
-                               << sharpestSeenBytes / (1024 * 1024) << "MB" << LL_ENDL;
-
-        // Temporary: where a frame's GPU time goes.
-        std::ostringstream timings;
-        double gpuTotal = 0.0;
-        for (U32 i = 0; i < stats.passCount; ++i)
-        {
-            timings << ", " << stats.passes[i].name << " " << stats.passes[i].milliseconds;
-            gpuTotal += stats.passes[i].milliseconds;
-        }
-        LL_INFOS("ASRenderer") << "GPU ms " << gpuTotal << timings.str() << ", shadow clusters static " << stats.shadowClusters << " moving "
-                               << stats.shadowMovingClusters << " (moving instances " << stats.movingInstances << ", skinned faces " << stats.skinnedBindings
-                               << "), retest entries " << stats.retestEntries << ", groups " << stats.groupEntries
-                               << ", chunks " << stats.chunks << ", skin work run/in use: palette " << stats.paletteEnd << "/" << stats.paletteLive << ", vertex blocks "
-                               << stats.vertexBlockEnd << "/" << stats.vertexBlockLive << ", cluster blocks " << stats.clusterBlockEnd << "/"
-                               << stats.clusterBlockLive << LL_ENDL;
-        constexpr U64 MB = 1024 * 1024;
-        const U64 geometry = ASRViewer::device()->memoryBudget().used(asr::MemoryCategory::Geometry);
-        const U64 known = stats.chunkBytes + stats.tableBytes;
-        LL_INFOS("ASRenderer") << "geometry MB: chunks " << stats.chunkBytes / MB << " (" << stats.chunkFreeBytes / MB << " free), tables "
-                               << stats.tableBytes / MB << " (deformed positions " << stats.skinnedPositionBytes / MB << ", clusters "
-                               << stats.clusterTableBytes / MB << "), lists and the rest " << (geometry > known ? geometry - known : 0) / MB << LL_ENDL;
-        if (stats.guardPixels != 0)
-        {
-            // Temporary: GUARD_* of asrscene.h, the resolve's checks that stopped a bad read.
-            LL_WARNS("ASRenderer") << "resolve guards since the start: bits " << stats.guardBits << " (1 entry, 2 instance, 4 cluster, 8 material, 16 addresses), "
-                                   << stats.guardPixels << " pixels, largest bad value " << stats.guardValue << LL_ENDL;
-        }
-        if (stats.droppedEntries != 0)
-        {
-            // The first: site (1 draw, 2 selected, 3 retest, 4 group, 5 shadow, 6 shadow group),
-            // cull phase and list, then the slot asked for against the room, and the entry.
-            const uint32_t* first = stats.droppedFirst;
-            LL_WARNS("ASRenderer") << "full cull lists turned away " << stats.droppedEntries << " entries since the start; first: site "
-                                   << (first[0] & 0xFF) << " phase " << ((first[0] >> 8) & 0xFF) << " list " << (first[0] >> 16)
-                                   << " slot " << first[1] << " of " << first[2] << ", instance " << first[3] << " id " << first[4] << LL_ENDL;
-        }
-        size_t terrainPatches = 0;
-        U32 terrainDrawn = 0;
-        U32 terrainReal = 0;
-        U32 terrainBusy = 0;
-        for (const auto& region : sTerrainRegions)
-        {
-            terrainPatches += region.second.patches.size();
-            for (const TerrainPatch& patch : region.second.patches)
-            {
-                terrainDrawn += patch.instance != NO_INSTANCE ? 1 : 0;
-                terrainReal += patch.instance != NO_INSTANCE && patch.real ? 1 : 0;
-                terrainBusy += patch.busy ? 1 : 0;
-            }
-        }
-        LL_INFOS("ASRenderer") << "terrain: " << sTerrainRegions.size() << " regions, " << terrainDrawn << " of " << terrainPatches << " patches drawn, "
-                               << terrainDrawn - terrainReal << " of them flat while their heights come, " << terrainBusy << " building, " << sTerrainBuilt
-                               << " built and " << sTerrainReboxed << " regions reboxed since the last log" << LL_ENDL;
-        sTerrainBuilt = 0;
-        sTerrainReboxed = 0;
-
-        std::ostringstream reasons;
-        for (const auto& reason : leftOut)
-        {
-            reasons << ", " << reason.second << " " << reason.first;
-        }
-        LL_INFOS("ASRenderer") << sObjects.size() << " objects, " << sShapes.size() << " shapes, " << sMaterials.size() << " materials, " << sTextures.size() << " textures, "
-                               << stats.instances << " instances, " << stats.triangles << " triangles, " << stats.earlyClusters << " + " << stats.lateClusters
-                               << " clusters drawn, " << stats.pendingGeometries << " geometries waiting, camera at " << LLViewerCamera::getInstance()->getOrigin()
-                               << ", left out:" << reasons.str() << LL_ENDL;
-
-        // This log walks everything, so its own cost must not be read as a viewer stall.
-        sLastLogSeconds = std::chrono::duration<F64>(std::chrono::steady_clock::now() - now).count();
-        sLoopStart = std::chrono::steady_clock::now();
+        logMain(out, elapsed);
+        sLogSection = 0; // then one section a frame
     }
+    else if (sLogSection < LOG_SECTION_COUNT)
+    {
+        switch (sLogSection++)
+        {
+        case LOG_OBJECTS: logObjects(out); break;
+        case LOG_TEXTURES: logTextures(out); break;
+        case LOG_SHAPES: logShapes(out); break;
+        case LOG_TEXTURE_LIST: logTextureList(out); break;
+        }
+    }
+    else
+    {
+        return;
+    }
+    writeLog(std::move(out));
+    // The log's own walks are timed apart, not read as a viewer stall.
+    const auto end = std::chrono::steady_clock::now();
+    sWorstLogSection = llmax(sWorstLogSection, std::chrono::duration<F64>(end - now).count());
+    sLoopStart = end;
 }
 
 } // namespace

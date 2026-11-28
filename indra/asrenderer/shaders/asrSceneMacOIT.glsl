@@ -207,50 +207,57 @@ void main()
 #if MACOIT_PASS == 2
     // Lit as opaque surfaces are, only here: the first two passes need alpha alone. A face seen
     // from behind (two-sided) turns its normal to the camera, as the resolve does.
-    const Material material = MaterialsRef(push.materials).items[vary_material];
-    vec3 normal = normalize(vary_normal);
-    normal = dot(normal, vary_toCamera) < 0.0 ? -normal : normal;
+    // Every derivative first, while the whole quad runs: a hole in a hair card still helps its
+    // neighbours' derivatives, but skips the shading below (every sample there has its own gradients).
     const vec3 face = cross(dFdx(vary_toCamera), dFdy(vary_toCamera)); // the triangle's own face
-    const vec3 seen = dot(face, vary_toCamera) < 0.0 ? -face : face;    // the side seen
-    const vec2 shadow = sunMoonShadow(-vary_toCamera, normal, seen); // offset along the surface's own normal, before maps
     const vec2 faceDx = dFdx(vary_faceUV);
     const vec2 faceDy = dFdy(vary_faceUV);
-    vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0);
-    vec4 specularSample = vec4(1.0);
-    if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
+    if (color.a > 0.0) // what the alpha test below keeps
     {
-        normalSample = sampleMap(material.maps[MATERIAL_MAP_NORMAL], faceDx, faceDy);
-        normalSample.a = (material.flags & MATERIAL_FLAG_BUMP_IMAGE) != 0u ? 1.0 : normalSample.a; // a bump image's alpha is height
-        normal = applyNormalMap(normal, vary_tangent.xyz, vary_tangent.w, normalSample.xyz * 2.0 - 1.0);
-    }
-    else if ((material.flags & (MATERIAL_FLAG_BUMP_BRIGHTNESS | MATERIAL_FLAG_BUMP_DARKNESS)) != 0u)
-    {
-        const vec3 bump = legacyBumpNormal(vary_texture, vary_uv, uvDx, uvDy, (material.flags & MATERIAL_FLAG_BUMP_DARKNESS) != 0u);
-        normal = applyNormalMap(normal, vary_tangent.xyz, vary_tangent.w, bump * 2.0 - 1.0);
-    }
-    if ((material.flags & MATERIAL_FLAG_SPECULAR_MAP) != 0u)
-    {
-        specularSample = sampleMap(material.maps[MATERIAL_MAP_SPECULAR], faceDx, faceDy);
-    }
-    LegacySurface surface;
-    surface.diffuse = color;
-    surface.normal = normal;
-    surface.specular = srgbToLinear(specularSample.rgb * material.specular.rgb);
-    surface.glossiness = material.specular.a * normalSample.a;
-    surface.envIntensity = material.envIntensity * specularSample.a;
-    surface.emissive = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u ? 1.0 : 0.0; // blended: alpha is cover, never a mask
-    surface.shadow = shadow;
-    color.rgb = shadeLegacy(loadAtmosphere(ViewRef(push.view).atmosphere), surface, normalize(vary_toCamera));
-    if (ViewRef(push.view).debugView == DEBUG_VIEW_ALPHA_MODE)
-    {
-        color.rgb = vec3(0.9, 0.1, 0.1) / max(ExposureRef(ViewRef(push.view).exposure).exposure, 1e-20); // blended, at its own alpha, shown as is
-    }
-    else
-    {
-        // The layer's own air: the weights then count it at the layer's alpha, as the
-        // resolve counts the opaque surface's at full cover.
-        color.rgb = applyAerial(loadAtmosphere(ViewRef(push.view).atmosphere), color.rgb, gl_FragCoord.xy * ViewRef(push.view).pixelSize.zw,
-                                length(vary_toCamera));
+        const Material material = MaterialsRef(push.materials).items[vary_material];
+        vec3 normal = normalize(vary_normal);
+        normal = dot(normal, vary_toCamera) < 0.0 ? -normal : normal;
+        const vec3 seen = dot(face, vary_toCamera) < 0.0 ? -face : face; // the side seen
+        const bool fullbright = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u;
+        // Offset along the surface's own normal, before maps; fullbright shows no lit colour.
+        const vec2 shadow = fullbright ? vec2(1.0) : sunMoonShadow(-vary_toCamera, normal, seen);
+        vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0);
+        vec4 specularSample = vec4(1.0);
+        if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
+        {
+            normalSample = sampleMap(material.maps[MATERIAL_MAP_NORMAL], faceDx, faceDy);
+            normalSample.a = (material.flags & MATERIAL_FLAG_BUMP_IMAGE) != 0u ? 1.0 : normalSample.a; // a bump image's alpha is height
+            normal = applyNormalMap(normal, vary_tangent.xyz, vary_tangent.w, normalSample.xyz * 2.0 - 1.0);
+        }
+        else if ((material.flags & (MATERIAL_FLAG_BUMP_BRIGHTNESS | MATERIAL_FLAG_BUMP_DARKNESS)) != 0u)
+        {
+            const vec3 bump = legacyBumpNormal(vary_texture, vary_uv, uvDx, uvDy, (material.flags & MATERIAL_FLAG_BUMP_DARKNESS) != 0u);
+            normal = applyNormalMap(normal, vary_tangent.xyz, vary_tangent.w, bump * 2.0 - 1.0);
+        }
+        if ((material.flags & MATERIAL_FLAG_SPECULAR_MAP) != 0u)
+        {
+            specularSample = sampleMap(material.maps[MATERIAL_MAP_SPECULAR], faceDx, faceDy);
+        }
+        LegacySurface surface;
+        surface.diffuse = color;
+        surface.normal = normal;
+        surface.specular = srgbToLinear(specularSample.rgb * material.specular.rgb);
+        surface.glossiness = material.specular.a * normalSample.a;
+        surface.envIntensity = material.envIntensity * specularSample.a;
+        surface.emissive = fullbright ? 1.0 : 0.0; // blended: alpha is cover, never a mask
+        surface.shadow = shadow;
+        color.rgb = shadeLegacy(loadAtmosphere(ViewRef(push.view).atmosphere), surface, normalize(vary_toCamera));
+        if (ViewRef(push.view).debugView == DEBUG_VIEW_ALPHA_MODE)
+        {
+            color.rgb = vec3(0.9, 0.1, 0.1) / max(ExposureRef(ViewRef(push.view).exposure).exposure, 1e-20); // blended, at its own alpha, shown as is
+        }
+        else
+        {
+            // The layer's own air: the weights then count it at the layer's alpha, as the
+            // resolve counts the opaque surface's at full cover.
+            color.rgb = applyAerial(loadAtmosphere(ViewRef(push.view).atmosphere), color.rgb, gl_FragCoord.xy * ViewRef(push.view).pixelSize.zw,
+                                    length(vary_toCamera));
+        }
     }
 #endif
     // Pre-exposed, as the opaque image it blends over.

@@ -14,7 +14,6 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform texture2D textures[65536];
 layout(set = 0, binding = 1) uniform sampler samplers[4];
 layout(set = 1, binding = 0, r32ui) uniform readonly uimage2D visibility;
-layout(set = 1, binding = 2, rgba16f) uniform writeonly image2D normals;
 // The opaque image Mac OIT composites over: lit surfaces, and the sky where nothing is drawn.
 // Alpha is glow.
 layout(set = 1, binding = 8, rgba16f) uniform writeonly image2D lit;
@@ -447,7 +446,6 @@ void reject(ivec2 pixel, uint bit, uint value)
     atomicOr(guard.bits, bit);
     atomicAdd(guard.pixels, 1u);
     atomicMax(guard.value, value);
-    imageStore(normals, pixel, vec4(0.0, 0.0, 1.0, 1.0));
     imageStore(lit, pixel, vec4(1.0, 0.0, 1.0, 0.0));
 }
 
@@ -585,7 +583,6 @@ void main()
         return;
     }
     {
-        imageStore(normals, pixel, vec4(0.0));
         const vec2 ndc = (vec2(pixel) + 0.5) * (2.0 / view.pixelSize.xy) - 1.0;
         const float pixelAngle = 2.0 / (view.pixelSize.x * view.projection.x);
         // Pre-exposed: night light falls far below what the half-float target keeps.
@@ -749,11 +746,17 @@ void main()
     const vec3 face = cross(world[1] - world[0], world[2] - world[0]);
     const vec3 seen = dot(face, view.camera.xyz - surfacePoint) < 0.0 ? -face : face;
     const vec3 surfaceNormal = worldNormal; // before maps: the shadows' normal
-    vec2 shadow = sunMoonShadow(surfacePoint - view.camera.xyz, worldNormal, seen); // the surface's own normal, before maps
+#if RESOLVE_KIND == 2 // RESOLVE_KIND_TERRAIN
+    const bool unlit = false;
+#else
+    // Fullbright shows no lit colour (shadeLegacy()); the debug views still show its shadow.
+    const bool unlit = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u && view.debugView == 0u;
+#endif
+    vec2 shadow = unlit ? vec2(1.0) : sunMoonShadow(surfacePoint - view.camera.xyz, worldNormal, seen); // the surface's own normal, before maps
     {
         const uint light = ShadowViewsRef(view.shadowViews).light;
         const float reaching = light == SHADOW_LIGHT_SUN ? shadow.x : shadow.y;
-        if (light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && reaching > 0.0 && view.debugView != DEBUG_VIEW_NO_CONTACT)
+        if (!unlit && light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && reaching > 0.0 && view.debugView != DEBUG_VIEW_NO_CONTACT)
         {
             ExposureRef e = ExposureRef(view.exposure);
             const vec3 toLight = light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;
@@ -807,7 +810,6 @@ void main()
     surface.shadow = shadow;
     vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint)), 0.0);
 #endif
-    imageStore(normals, pixel, vec4(worldNormal, 1.0));
     shown.rgb = applyAerial(atmosphere, shown.rgb, (vec2(pixel) + 0.5) * view.pixelSize.zw, distance(surfacePoint, view.camera.xyz));
     if (view.debugView == DEBUG_VIEW_NORMALS)
     {

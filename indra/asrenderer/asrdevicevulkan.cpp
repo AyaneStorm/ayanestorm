@@ -75,12 +75,12 @@ constexpr VkPipelineStageFlags2 TEXTURE_READ_STAGES = VK_PIPELINE_STAGE_2_VERTEX
 
 constexpr VkFormat VISIBILITY_FORMAT = VK_FORMAT_R32_UINT;
 constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
-constexpr VkFormat NORMAL_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // lit and scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
 constexpr VkFormat SHADOW_OPACITY_FORMAT = VK_FORMAT_R16G16_SFLOAT; // optical depth and its depth sum: asrShadowAlpha.glsl
 constexpr uint32_t SCENE_IMAGE_BINDINGS = 26; // set 1, see createScene()
+constexpr uint32_t SCENE_FREE_BINDING = 2;    // not in the layout: was normals, which nothing read
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 21; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_OPACITY = 22; // asrShadow.glsl's sunOpacity
@@ -1453,23 +1453,30 @@ private:
 
     bool createScene(std::string& error)
     {
-        // Visibility, a free number (1: was albedo, which nothing read) and normals, then depth, which the pyramid reads, then Mac OIT's
+        // Visibility, the contact mask, a free number (SCENE_FREE_BINDING: was normals, which nothing
+        // read), then depth, which the pyramid reads, then Mac OIT's
         // moments, tail depth, colour and weights, the lit image and the scene colour, the
         // selection mask, then the sky's tables written (11 to 14) and read (15 to 18), then
         // bloom's atlas (19).
         VkDescriptorSetLayoutBinding bindings[SCENE_IMAGE_BINDINGS]{};
+        uint32_t bindingCount = 0;
         for (uint32_t i = 0; i < SCENE_IMAGE_BINDINGS; ++i)
         {
-            bindings[i].binding = i;
-            bindings[i].descriptorType = sceneBindingSampled(i) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            bindings[i].descriptorCount = 1;
-            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+            if (i == SCENE_FREE_BINDING)
+            {
+                continue;
+            }
+            VkDescriptorSetLayoutBinding& binding = bindings[bindingCount++];
+            binding.binding = i;
+            binding.descriptorType = sceneBindingSampled(i) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            binding.descriptorCount = 1;
+            binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         }
         VkDescriptorSetLayoutCreateInfo layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-        layout.bindingCount = SCENE_IMAGE_BINDINGS;
+        layout.bindingCount = bindingCount;
         layout.pBindings = bindings;
 
-        const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SCENE_IMAGE_BINDINGS - SCENE_SAMPLED_BINDINGS },
+        const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SCENE_IMAGE_BINDINGS - SCENE_SAMPLED_BINDINGS - 1 },
                                                 { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, SCENE_SAMPLED_BINDINGS } };
         VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         pool.maxSets = 1;
@@ -1531,7 +1538,6 @@ private:
         mResultImages[ResultSunOpacity] = &mSunOpacity;
         mResultImages[ResultOpacityCache] = &mOpacityCache;
         mResultImages[ResultOpacityLevels] = &mOpacityLevels;
-        mResultImages[ResultNormals] = &mNormalImage;
         mResultImages[ResultSunShadowMask] = &mContactMask;
         mResultImages[ResultLit] = &mLitImage;
         mResultImages[ResultSceneColor] = &mSceneColorImage;
@@ -1808,9 +1814,19 @@ private:
                 return false;
             }
         }
+        // A new shadow size alone keeps the screen's targets: only the set's views change (F4).
+        if ((mSceneExtent.width != mWorldViewExtent.width || mSceneExtent.height != mWorldViewExtent.height) && !recreateScreenTargets())
+        {
+            return false;
+        }
+        return writeSceneDescriptors();
+    }
+
+    // The targets sized by the world view.
+    bool recreateScreenTargets()
+    {
         destroyTarget(mVisibilityImage);
         destroyTarget(mDepthImage);
-        destroyTarget(mNormalImage);
         destroyTarget(mContactMask);
         destroyTarget(mAuditImage);
         destroyTarget(mLitImage);
@@ -1829,7 +1845,6 @@ private:
 
         if (!createTarget(mVisibilityImage, VISIBILITY_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "visibility buffer") ||
             !createTarget(mDepthImage, DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, 4, "depth buffer") ||
-            !createTarget(mNormalImage, NORMAL_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "normal target") ||
             !createTarget(mContactMask, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, "sun shadow mask") ||
             !createTarget(mLitImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "lit target") ||
             !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
@@ -1851,8 +1866,13 @@ private:
         {
             return false;
         }
+        return true;
+    }
 
-        const VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   mNormalImage.view,     mDepthImage.view,
+    // Set 1: the screen's targets, the sky's tables and the shadow maps.
+    bool writeSceneDescriptors()
+    {
+        const VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   VK_NULL_HANDLE,        mDepthImage.view,
                                                           mMacOIT.moments.view,   mMacOIT.tailDepth.view, mMacOIT.color.view, mMacOIT.weights.view,
                                                           mLitImage.view,         mSceneColorImage.view,  mSelectionMask.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
@@ -1865,6 +1885,10 @@ private:
         uint32_t count = 0;
         for (uint32_t i = 0; i < SCENE_IMAGE_BINDINGS; ++i)
         {
+            if (i == SCENE_FREE_BINDING)
+            {
+                continue;
+            }
             images[count].imageView = views[i];
             images[count].imageLayout = sceneBindingDepth(i) ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
             writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -2473,7 +2497,7 @@ private:
         mMacOIT.tail = mMacOIT.keys ? createSceneRasterPipeline("asrSceneMacOITV", "asrSceneMacOITTailF", tail, error) : VK_NULL_HANDLE;
         RasterSetup color = tail;
         color.colors = { MACOIT_COLOR_FORMAT, MACOIT_WEIGHTS_FORMAT };
-        mMacOIT.colorPass = mMacOIT.tail ? createSceneRasterPipeline("asrSceneMacOITV", "asrSceneMacOITColorF", color, error) : VK_NULL_HANDLE;
+        mMacOIT.colorPass = mMacOIT.tail ? createSceneRasterPipeline("asrSceneMacOITLitV", "asrSceneMacOITColorF", color, error) : VK_NULL_HANDLE;
         mMacOIT.resolve = mMacOIT.colorPass ? createComputePipeline("asrSceneMacOITResolveC", error) : VK_NULL_HANDLE;
         return mMacOIT.resolve != VK_NULL_HANDLE;
     }
@@ -2774,7 +2798,6 @@ private:
         }
         destroyTarget(mVisibilityImage);
         destroyTarget(mDepthImage);
-        destroyTarget(mNormalImage);
         destroyTarget(mContactMask);
         destroyTarget(mAuditImage);
         destroyTarget(mLitImage);
@@ -4275,6 +4298,7 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
+        invalidateAtmosphereTables(mGraph, atmosphere, mAtmosphereTables);
         atmosphere.stars = prepareStars(slot);
         atmosphere.starCount = mSky.starCount;
         memcpy(mSceneViews[slot].mapped, &view, sizeof(view));
@@ -5408,7 +5432,6 @@ private:
     VkPipeline mBloomPipeline = VK_NULL_HANDLE;
     TargetImage mVisibilityImage;
     TargetImage mDepthImage;
-    TargetImage mNormalImage;
     TargetImage mContactMask; // the sun shadow mask: contact shadows, R8
     TargetImage mAuditImage;
     TargetImage mLitImage;
@@ -5449,6 +5472,7 @@ private:
     uint32_t mRecordSlot = 0;
     const SceneCamera3D* mRecordCamera = nullptr;
     SkyInput mRecordSky = earthSky(); // the frame's sky, copied in since the input does not outlive the call
+    AtmosphereTablesKey mAtmosphereTables; // what the kept sky tables were made from
     ToneInput mRecordTone{};
     std::chrono::steady_clock::time_point mRecordTime;
     ScenePush mScenePush{};

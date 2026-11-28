@@ -68,31 +68,34 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
     const bool highlights = debugView != DEBUG_VIEW_NO_HIGHLIGHT;
     const bool environment = debugView != DEBUG_VIEW_NO_ENVIRONMENT;
     const vec3 base = srgbToLinear(s.diffuse.rgb);
-    vec3 color = base * surfaceIrradiance(s.normal, s.shadow) * (1.0 / ATMOSPHERE_PI);
+    // Emissive: its own colour, shown as OpenGL shows an unlit colour, the same on screen in
+    // any light: so before exposure, over it.
+    vec3 color = base / max(e.exposure, 1e-20);
 
     const vec3 reflected = reflect(-toCamera, s.normal);
     // The environment looking along the reflection: the sky above, the ground's bounce below
     // (the ambient's own lower half), and over to the ambient as glossiness drops.
     vec3 sharp = reflected.z > 0.0 ? environmentSky(a, reflected) : surfaceIrradiance(reflected) * (1.0 / ATMOSPHERE_PI);
-    if (s.glossiness > 0.0 && highlights)
+    if (s.emissive < 1.0) // fully emissive shows none of the lit colour: its shadow may be left unfiltered
     {
-        color += legacyHighlight(s, toCamera, e.sunDirection, e.sunLight * s.shadow.x);
-        color += legacyHighlight(s, toCamera, e.moonDirection, e.moonLight * s.shadow.y);
+        vec3 lit = base * surfaceIrradiance(s.normal, s.shadow) * (1.0 / ATMOSPHERE_PI);
+        if (s.glossiness > 0.0 && highlights)
+        {
+            lit += legacyHighlight(s, toCamera, e.sunDirection, e.sunLight * s.shadow.x);
+            lit += legacyHighlight(s, toCamera, e.moonDirection, e.moonLight * s.shadow.y);
+        }
+        if (s.glossiness > 0.0 && environment)
+        {
+            // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
+            // the exposed colour, as OpenGL's colours are near display values.
+            const vec3 glossy = mix(surfaceIrradiance(reflected) * (1.0 / ATMOSPHERE_PI), sharp, s.glossiness);
+            float fresnel = clamp(1.0 - dot(toCamera, s.normal), 0.3, 1.0);
+            fresnel *= fresnel * s.glossiness;
+            const vec3 exposed = clamp(lit * e.exposure, 0.0, 1.0);
+            lit += glossy * 0.5 * s.specular * fresnel * (vec3(1.0) - exposed) * 0.5;
+        }
+        color = mix(lit, color, s.emissive);
     }
-    if (s.glossiness > 0.0 && environment)
-    {
-        // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
-        // the exposed colour, as OpenGL's colours are near display values.
-        const vec3 glossy = mix(surfaceIrradiance(reflected) * (1.0 / ATMOSPHERE_PI), sharp, s.glossiness);
-        float fresnel = clamp(1.0 - dot(toCamera, s.normal), 0.3, 1.0);
-        fresnel *= fresnel * s.glossiness;
-        const vec3 exposed = clamp(color * e.exposure, 0.0, 1.0);
-        color += glossy * 0.5 * s.specular * fresnel * (vec3(1.0) - exposed) * 0.5;
-    }
-
-    // Emissive: its own colour, shown as OpenGL shows an unlit colour, the same on screen in
-    // any light: so before exposure, over it.
-    color = mix(color, base / max(e.exposure, 1e-20), s.emissive);
 
     if (s.envIntensity > 0.0 && environment)
     {

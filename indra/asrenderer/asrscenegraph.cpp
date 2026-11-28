@@ -26,8 +26,38 @@
  */
 #include "asrscenegraph.h"
 
+#include "asratmosphere.h"
+
+#include <algorithm>
+#include <cstring>
+
 namespace asr
 {
+
+void invalidateAtmosphereTables(FrameGraph& graph, const GpuAtmosphere& atmosphere, AtmosphereTablesKey& kept)
+{
+    AtmosphereTablesKey now;
+    float* at = now.values;
+    const auto put = [&at](const float* values, size_t count) { at = std::copy(values, values + count, at); };
+    put(&atmosphere.bottomRadius, 1);
+    put(&atmosphere.topRadius, 1);
+    put(atmosphere.rayleighScattering, 3);
+    put(atmosphere.mieScattering, 3);
+    put(atmosphere.mieExtinction, 3);
+    put(atmosphere.absorptionExtinction, 3);
+    put(atmosphere.groundAlbedo, 3);
+    put(&atmosphere.mieG, 1);
+    put(&atmosphere.multipleScattering, 1);
+    put(&atmosphere.profiles[0][0][0], 3 * 3 * 4);
+    if (kept.made && std::memcmp(now.values, kept.values, sizeof(now.values)) == 0)
+    {
+        return;
+    }
+    std::memcpy(kept.values, now.values, sizeof(now.values));
+    kept.made = true;
+    graph.invalidate(ResultTransmittanceLut);
+    graph.invalidate(ResultMultiscatterLut);
+}
 
 void declareSceneGraph(FrameGraph& graph)
 {
@@ -40,7 +70,6 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("visibility", ResultScope::Frame);
     graph.addResult("depth", ResultScope::Frame);
     graph.addResult("depth pyramid", ResultScope::Persistent);
-    graph.addResult("normals", ResultScope::Frame);
     graph.addResult("scene counts", ResultScope::Frame);
     graph.addResult("audit visibility", ResultScope::Frame);
     graph.addResult("audit pixels", ResultScope::Frame);
@@ -57,8 +86,8 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("selection list", ResultScope::Frame);
     graph.addResult("selection mask", ResultScope::Frame);
     graph.addResult("ui depth", ResultScope::Frame);
-    graph.addResult("transmittance lut", ResultScope::Frame);
-    graph.addResult("multiscatter lut", ResultScope::Frame);
+    graph.addResult("transmittance lut", ResultScope::UntilChanged); // see invalidateAtmosphereTables()
+    graph.addResult("multiscatter lut", ResultScope::UntilChanged);
     graph.addResult("sky view lut", ResultScope::Frame);
     graph.addResult("aerial lut", ResultScope::Frame);
     graph.addResult("exposure", ResultScope::Frame);
@@ -236,7 +265,6 @@ void declareSceneGraph(FrameGraph& graph)
                                { ResultSunShadow, ComputeRead },
                                { ResultSunOpacity, ComputeRead },
                                { ResultOpacityLevels, ComputeRead },
-                               { ResultNormals, ComputeWrite },
                                { ResultLit, ComputeWrite },
                                { ResultTextureFeedback, ComputeWrite | Keep } });
     // The stars, added to the lit image where the depth is still the far plane, before the

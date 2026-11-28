@@ -940,10 +940,11 @@ private:
     }
 
     // A render pass's timing samples, while the pass is one of the timed ones.
-    void attachPassSamples(MTLRenderPassDescriptor* pass) const
+    void attachPassSamples(MTLRenderPassDescriptor* pass)
     {
         if (mPassSamples && mRecordPass < MAX_TIMED_PASSES)
         {
+            mPassSampled[mRecordSlot][mRecordPass] = true;
             pass.sampleBufferAttachments[0].sampleBuffer = mPassSamples;
             pass.sampleBufferAttachments[0].startOfVertexSampleIndex = passSample(0);
             pass.sampleBufferAttachments[0].endOfVertexSampleIndex = passSample(2);
@@ -957,6 +958,7 @@ private:
         MTLComputePassDescriptor* pass = [MTLComputePassDescriptor computePassDescriptor];
         if (mPassSamples && mRecordPass < MAX_TIMED_PASSES)
         {
+            mPassSampled[mRecordSlot][mRecordPass] = true;
             pass.sampleBufferAttachments[0].sampleBuffer = mPassSamples;
             pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = passSample(0);
             pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = passSample(1);
@@ -972,6 +974,7 @@ private:
         MTLBlitPassDescriptor* pass = [MTLBlitPassDescriptor blitPassDescriptor];
         if (mPassSamples && mRecordPass < MAX_TIMED_PASSES)
         {
+            mPassSampled[mRecordSlot][mRecordPass] = true;
             pass.sampleBufferAttachments[0].sampleBuffer = mPassSamples;
             pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = passSample(0);
             pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = passSample(1);
@@ -1317,15 +1320,16 @@ private:
         id<MTLFunction> vertex = loadFunction(shaderDir, "asrSceneMacOITV", error);
         id<MTLFunction> keys = loadFunction(shaderDir, "asrSceneMacOITKeysF", error);
         id<MTLFunction> tail = loadFunction(shaderDir, "asrSceneMacOITTailF", error);
+        id<MTLFunction> litVertex = loadFunction(shaderDir, "asrSceneMacOITLitV", error);
         id<MTLFunction> color = loadFunction(shaderDir, "asrSceneMacOITColorF", error);
         mMacOIT.resolve = createComputePipeline(shaderDir, "asrSceneMacOITResolveC", error);
-        if (!vertex || !keys || !tail || !color || !mMacOIT.resolve)
+        if (!vertex || !litVertex || !keys || !tail || !color || !mMacOIT.resolve)
         {
             return false;
         }
         mMacOIT.keys = createMacOITPipeline(vertex, keys, {}, error);
         mMacOIT.tail = createMacOITPipeline(vertex, tail, { MTLPixelFormatRGBA32Float, MTLPixelFormatR32Float }, error);
-        mMacOIT.colorPass = createMacOITPipeline(vertex, color, { MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float }, error);
+        mMacOIT.colorPass = createMacOITPipeline(litVertex, color, { MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float }, error);
         MTLDepthStencilDescriptor* depth = [MTLDepthStencilDescriptor new];
         depth.depthCompareFunction = MTLCompareFunctionGreater; // reversed depth: nearer is larger
         depth.depthWriteEnabled = NO;
@@ -1782,7 +1786,6 @@ private:
         }
         mVisibilityTarget = createTarget(MTLPixelFormatR32Uint, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "visibility buffer");
         mDepthTarget = createTarget(MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "depth buffer");
-        mNormalTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 8, "normal target");
         mContactMask = createTarget(MTLPixelFormatR8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 1, "sun shadow mask");
         mLitTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8, "lit target");
         mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 8, "scene colour target");
@@ -1806,7 +1809,7 @@ private:
             mRetiredBuffers.push_back({ mResolveTiles, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
         }
         mResolveTiles = createSceneBuffer(resolveTilesBytes(width, height), MemoryCategory::RenderTargets, "resolve tiles", true);
-        return mVisibilityTarget && mDepthTarget && mNormalTarget && mContactMask && mScenePyramid && mResolveTiles;
+        return mVisibilityTarget && mDepthTarget && mContactMask && mScenePyramid && mResolveTiles;
     }
 
     // Frames still running may read the old table, so it stays until they are done.
@@ -2001,6 +2004,7 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
+        invalidateAtmosphereTables(mGraph, atmosphere, mAtmosphereTables);
         atmosphere.stars = prepareStars(slot);
         atmosphere.starCount = mSky.starCount;
         memcpy(mSceneViews[slot].contents, &view, sizeof(view));
@@ -2272,7 +2276,6 @@ private:
         [resolve setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         [resolve setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
         [resolve setTexture:mVisibilityTarget atIndex:0];
-        [resolve setTexture:mNormalTarget atIndex:2];
         [resolve setTexture:mContactMask atIndex:1];
         [resolve setTexture:mDepthTarget atIndex:3]; // where the mask was written
         [resolve setTexture:mLitTarget atIndex:8];
@@ -2490,9 +2493,11 @@ private:
                 mSceneFrameStats.passCount = timed;
                 for (uint32_t i = 0; i < timed; ++i)
                 {
+                    // A pass that recorded nothing this frame left an older frame's samples: 0.
                     const MTLCounterResultTimestamp* pass = samples + i * SAMPLES_PER_PASS;
-                    const bool isDraw = pass[2].timestamp != MTLCounterErrorValue && pass[2].timestamp != 0;
-                    const double milliseconds = double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick;
+                    const bool sampled = mPassSampled[slot][i];
+                    const bool isDraw = sampled && pass[2].timestamp != MTLCounterErrorValue && pass[2].timestamp != 0;
+                    const double milliseconds = sampled ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], milliseconds, vertices);
                 }
@@ -2594,6 +2599,7 @@ private:
         mRecordSlot = slot;
         mRecordCamera = &camera;
         mRecordTime = std::chrono::steady_clock::now(); // what avatars' motion is carried on to
+        std::fill(std::begin(mPassSampled[slot]), std::end(mPassSampled[slot]), false);
         for (uint32_t i = 0; i < mGraph.passCount(); ++i)
         {
             mRecordPass = i;
@@ -3686,7 +3692,6 @@ private:
     id<MTLFence> mSceneFence = nil;
     id<MTLTexture> mVisibilityTarget = nil;
     id<MTLTexture> mDepthTarget = nil;
-    id<MTLTexture> mNormalTarget = nil;
     id<MTLTexture> mAuditTarget = nil;
     id<MTLTexture> mLitTarget = nil;        // the opaque image, set 1 binding 8
     id<MTLTexture> mSceneColorTarget = nil; // with transparency, set 1 binding 9
@@ -3710,6 +3715,7 @@ private:
     MTLTimestamp mClockStartGpu = 0;
     uint32_t mTimedPasses[FRAMES_IN_FLIGHT]{};
     const char* mTimedNames[FRAMES_IN_FLIGHT][MAX_TIMED_PASSES]{};
+    bool mPassSampled[FRAMES_IN_FLIGHT][MAX_TIMED_PASSES]{}; // whether the pass recorded its samples in that frame
 
     // What pass bodies work with, during one recordScene().
     id<MTLCommandBuffer> mRecordCommands = nil;
@@ -3717,6 +3723,7 @@ private:
     uint32_t mRecordPass = 0;
     const SceneCamera3D* mRecordCamera = nullptr;
     SkyInput mRecordSky = earthSky(); // the frame's sky, copied in since the input does not outlive the call
+    AtmosphereTablesKey mAtmosphereTables; // what the kept sky tables were made from
     ToneInput mRecordTone{};
     std::chrono::steady_clock::time_point mRecordTime;
     ScenePush mScenePush{};

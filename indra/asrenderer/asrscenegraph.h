@@ -47,7 +47,6 @@ enum SceneResult : ResultId
     ResultVisibility,
     ResultDepth,
     ResultDepthPyramid,
-    ResultNormals,
     ResultSceneCounts,    // read back for statistics
     ResultAuditVisibility,
     ResultAuditPixels,
@@ -68,7 +67,7 @@ enum SceneResult : ResultId
     ResultSelectionList,  // the early cull's clusters of selected instances
     ResultSelectionMask,  // where selections are, for the outline: see asrOverlayMaskF.glsl
     ResultUIDepth,        // window-sized: the scene depth in the world view, for the UI's world part
-    ResultTransmittanceLut, // the sky's tables, made every frame: see asratmosphere.h
+    ResultTransmittanceLut, // the sky's tables (asratmosphere.h): these two kept until the air changes, the rest every frame
     ResultMultiscatterLut,
     ResultSkyViewLut,
     ResultAerialLut,      // the aerial perspective volume, along the main view's rays
@@ -151,6 +150,20 @@ enum ScenePass : PassId
 constexpr uint32_t MAX_SCENE_PASSES = PassCount;
 
 void declareSceneGraph(FrameGraph& graph);
+
+struct GpuAtmosphere;
+
+// What the transmittance and multiscatter tables read of the sky: the air's make-up, never the
+// camera or the sun (asrAtmosphereTransmittanceC.glsl, asrAtmosphereMultiscatterC.glsl). The
+// tables are kept results, made again only when this changes (F5).
+struct AtmosphereTablesKey
+{
+    float values[2 + 4 * 3 + 3 + 2 + 3 * 3 * 4]{};
+    bool made = false;
+};
+
+// Before the frame's passes run: marks both tables to be made again when the key changed.
+void invalidateAtmosphereTables(FrameGraph& graph, const GpuAtmosphere& atmosphere, AtmosphereTablesKey& kept);
 
 // Transparency by Mac OIT: makes ResultSceneColor from ResultLit, the opaque depth and the
 // blended lists. Another transparency replaces these passes with its own (FrameGraph's

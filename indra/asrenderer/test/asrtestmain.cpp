@@ -117,6 +117,7 @@ bool sContactTest = false; // --contact-test: small things on a platform 200 m u
 std::string sMoonMaps;  // --moon-maps DIR
 asr::ToneInput sTone;   // the sky's, as the viewer sets it (--sky starley)
 asr::ShadowInput sShadow; // --shadow-detail, --shadow-scale
+bool sShadowScaleSwitch = false; // --shadow-scale-switch: half the scale every other 2 s, new maps alone (F4)
 uint32_t sDebugView = 0;  // --debug-view
 bool sLookHorizon = false; // --look-horizon: a wide view towards the moon
 bool sClouds = false;   // --clouds
@@ -2822,6 +2823,37 @@ void testFrameGraph()
     frame();
     expect(shadowRuns == 2, "until it changes");
 
+    // The sky's transmittance and multiscatter tables are made again only when the air changes.
+    asr::FrameGraph skyGraph;
+    asr::declareSceneGraph(skyGraph);
+    uint32_t transmittanceRuns = 0;
+    uint32_t multiscatterRuns = 0;
+    uint32_t skyViewRuns = 0;
+    skyGraph.setBody(asr::PassTransmittanceLut, [&transmittanceRuns]() { ++transmittanceRuns; return true; });
+    skyGraph.setBody(asr::PassMultiscatterLut, [&multiscatterRuns]() { ++multiscatterRuns; return true; });
+    skyGraph.setBody(asr::PassSkyViewLut, [&skyViewRuns]() { ++skyViewRuns; return true; });
+    expect(skyGraph.compile(error), "the scene graph compiles with sky bodies");
+    asr::AtmosphereTablesKey tablesKey;
+    const auto skyFrame = [&skyGraph, &tablesKey](const asr::SkyInput& sky, float cameraZ)
+    {
+        asr::GpuAtmosphere atmosphere;
+        asr::fillAtmosphere(atmosphere, sky, cameraZ, 512.f);
+        asr::invalidateAtmosphereTables(skyGraph, atmosphere, tablesKey);
+        for (uint32_t i = 0; i < skyGraph.passCount(); ++i)
+        {
+            skyGraph.run(i);
+        }
+    };
+    asr::SkyInput testSky = asr::earthSky();
+    skyFrame(testSky, 20.f);
+    testSky.sunDirection[0] = 0.6f; // the sun and the camera move: the tables stay
+    testSky.sunDirection[2] = 0.8f;
+    skyFrame(testSky, 400.f);
+    expect(transmittanceRuns == 1 && multiscatterRuns == 1 && skyViewRuns == 2, "the sky's air tables are kept while the sun and camera move");
+    testSky.mieG *= 0.5f;
+    skyFrame(testSky, 400.f);
+    expect(transmittanceRuns == 2 && multiscatterRuns == 2, "and made again when the air changes");
+
     // Scene passes as declared: a normal frame leaves the audit out, and asking brings it in.
     asr::FrameGraph scene;
     asr::declareSceneGraph(scene);
@@ -3192,6 +3224,10 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             state.camera = city->camera(float(secondsSince(sceneStart)) * sCameraSpeed, state.width, state.height);
             state.camera.debugView = sDebugView;
             state.shadow = sShadow;
+            if (sShadowScaleSwitch && (uint32_t(secondsSince(sceneStart) / 2.0) & 1u) != 0u)
+            {
+                state.shadow.resolutionScale *= 0.5f;
+            }
             state.sky = sSky;
             state.tone = sTone;
             state.anisotropy = sAnisotropy;
@@ -3694,6 +3730,10 @@ int main(int argc, char** argv)
         else if (arg == "--shadow-scale" && i + 1 < argc)
         {
             sShadow.resolutionScale = std::stof(argv[++i]); // RenderShadowResolutionScale
+        }
+        else if (arg == "--shadow-scale-switch")
+        {
+            sShadowScaleSwitch = true;
         }
         else if (arg == "--shadow-interval" && i + 1 < argc)
         {
