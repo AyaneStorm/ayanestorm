@@ -360,24 +360,42 @@ uint chooseGeometry(ViewRef view, Instance instance, float scaleBound)
 // A blended cluster the camera shows: Mac OIT shades its layers with the shadow maps, but
 // they are not in the depth asrShadowReceiversC.glsl reads, so glass over the sky marked
 // nothing, its moving casters were not drawn and its opacity levels not built (audit S3,
-// S8). Its bound marks the receiver tiles of every cascade it touches, with the filter's
-// reach. The shadow fit cleared them before this cull.
+// S8). Its bound marks what asrShadowReceiversC.glsl marks for each point of it: the
+// cascades its points are read from, as asr_shadow_sun() picks them (the finest whose window
+// holds the point, and the next one in its blend band), with the filter's reach. Where reads
+// are redirected to a finer map, its opacity levels gate looks at these marks itself
+// (asrShadowOpacityMipsC.glsl). The shadow fit cleared the marks before this cull.
+void markTiles(ShadowViewsRef shadows, uint v, vec2 at, float reach, float tile)
+{
+    const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
+    const int first = max(int(floor((at.y - reach) / tile)), 0);
+    const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
+    for (int row = first; row <= last && columns != 0u; ++row)
+    {
+        atomicOr(shadows.receivers[v * SHADOW_TILES + uint(row)], columns);
+    }
+}
+
 void markBlendedReceivers(ViewRef view, vec3 relative, float radius)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const uint count = view.shadowCascades == 0u ? 0u : min(shadows.count, SHADOW_CASCADES);
     const float size = view.shadowResolution;
     const float tile = size / float(SHADOW_TILES);
-    for (uint v = 0u; v < count; ++v)
+    for (uint i = 0u; i < count; ++i)
     {
-        const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
-        const float reach = radius / shadows.views[v].lightDirection.w + SHADOW_RECEIVER_REACH;
-        const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
-        const int first = max(int(floor((at.y - reach) / tile)), 0);
-        const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
-        for (int row = first; row <= last && columns != 0u; ++row)
+        const float texel = shadows.views[i].lightDirection.w;
+        const vec2 at = ((shadows.views[i].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
+        const float inside = min(min(at.x, size - at.x), min(at.y, size - at.y)) - SHADOW_FILTER_MARGIN; // as shadowPlace()
+        const float extent = radius / texel;
+        if (inside + extent < 0.0)
         {
-            atomicOr(shadows.receivers[v * SHADOW_TILES + uint(row)], columns);
+            continue; // no point of it inside this window: read from a coarser cascade
+        }
+        markTiles(shadows, i, at, extent + SHADOW_RECEIVER_REACH, tile);
+        if (inside - extent >= SHADOW_BLEND * size)
+        {
+            break; // every point of it is read from this cascade alone
         }
     }
 }
@@ -594,8 +612,10 @@ void addShadowGroup(ViewRef view, uint instanceIndex, uint groupId, uint views, 
 
 // A moving caster's views: where its footprint touches a tile some visible pixel reads
 // (asrShadowReceiversC.glsl), and where it is at least a texel wide: a smaller one casts
-// nothing that view can show.
-uint receiverViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
+// nothing that view can show. Receivers are marked with the depth filter's reach; `extra`
+// texels widen the caster's footprint by what the opacity filter reads beyond it, the same
+// test as wider marks, paid only by casters that write the opacity map.
+uint receiverViewsOf(ViewRef view, vec3 relative, float radius, float extra, uint candidates)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const float size = view.shadowResolution;
@@ -610,7 +630,7 @@ uint receiverViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
             continue;
         }
         const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
-        const float reach = radius / texel;
+        const float reach = radius / texel + extra;
         const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
         const int first = max(int(floor((at.y - reach) / tile)), 0);
         const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
@@ -660,10 +680,12 @@ uint finestReader(ViewRef view, vec3 relative, float radius, uint passed)
     return passed;
 }
 
-uint castingViewsOf(ViewRef view, bool moving, vec3 relative, float radius, uint candidates)
+uint castingViewsOf(ViewRef view, Instance instance, bool moving, vec3 relative, float radius, uint candidates)
 {
     const uint inside = shadowViewsOf(view, relative, radius, candidates);
-    return inside == 0u ? 0u : moving ? receiverViewsOf(view, relative, radius, inside) : dirtyViewsOf(view, relative, radius, inside);
+    // Masked and blended casters also write the opacity map (the second round of the shadow draw).
+    const float extra = (instance.flags & (INSTANCE_MASKED | INSTANCE_BLENDED)) != 0u ? SHADOW_OPACITY_REACH - SHADOW_RECEIVER_REACH : 0.0;
+    return inside == 0u ? 0u : moving ? receiverViewsOf(view, relative, radius, extra, inside) : dirtyViewsOf(view, relative, radius, inside);
 }
 
 // One LOD's groups or clusters into the views of `views`.
@@ -674,7 +696,7 @@ void castShadows(ViewRef view, Instance instance, uint instanceIndex, Geometry g
         for (uint i = 0u; i < geometry.groupCount; ++i)
         {
             const ClusterGroup group = ClusterGroupsRef(push.clusters).items[geometry.firstGroup + i];
-            const uint passed = castingViewsOf(view, moving, transformPoint(instance.rows, group.center) - view.camera.xyz, group.radius * scaleBound, views);
+            const uint passed = castingViewsOf(view, instance, moving, transformPoint(instance.rows, group.center) - view.camera.xyz, group.radius * scaleBound, views);
             if (passed != 0u)
             {
                 addShadowGroup(view, instanceIndex, geometry.firstGroup + i, passed, moving);
@@ -686,7 +708,7 @@ void castShadows(ViewRef view, Instance instance, uint instanceIndex, Geometry g
     {
         const Cluster cluster = ClustersRef(push.clusters).items[geometry.firstCluster + i];
         const vec3 relative = transformPoint(instance.rows, cluster.center) - view.camera.xyz;
-        uint passed = castingViewsOf(view, moving, relative, cluster.radius * scaleBound, views);
+        uint passed = castingViewsOf(view, instance, moving, relative, cluster.radius * scaleBound, views);
         passed = moving ? finestReader(view, relative, cluster.radius * scaleBound, passed) : passed;
         if (passed != 0u)
         {
@@ -762,7 +784,7 @@ void cullShadows(ViewRef view, Instance instance, uint instanceIndex, Geometry g
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const uint count = shadows.count;
     const vec3 offset = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - view.camera.xyz;
-    const uint views = castingViewsOf(view, moving, offset, geometry.radius * scaleBound, count >= 32u ? 0xFFFFFFFFu : (1u << count) - 1u);
+    const uint views = castingViewsOf(view, instance, moving, offset, geometry.radius * scaleBound, count >= 32u ? 0xFFFFFFFFu : (1u << count) - 1u);
     if (views == 0u)
     {
         return;
@@ -807,7 +829,7 @@ void cullShadowGroupClusters(ViewRef view)
     const uint clusterId = group.firstCluster + lane;
     const Cluster cluster = ClustersRef(push.clusters).items[clusterId];
     const vec3 relative = transformPoint(instance.rows, cluster.center) - view.camera.xyz;
-    uint passed = castingViewsOf(view, movingCaster(instance), relative, cluster.radius * scaleBoundOf(instance), entry.views);
+    uint passed = castingViewsOf(view, instance, movingCaster(instance), relative, cluster.radius * scaleBoundOf(instance), entry.views);
     passed = moving ? finestReader(view, relative, cluster.radius * scaleBoundOf(instance), passed) : passed;
     if (passed != 0u)
     {

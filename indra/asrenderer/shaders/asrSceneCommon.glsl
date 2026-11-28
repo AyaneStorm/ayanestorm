@@ -341,6 +341,12 @@ uvec2 shadowOpacityAtlasOrigin(uint level, uint resolution)
 }
 const float SHADOW_BLEND = 0.08; // the share of a cascade's width, at its edge, blended into the next
 const float SHADOW_RECEIVER_REACH = SHADOW_FILTER_MARGIN + 1.5; // texels a lookup reads around its point, with the normal offset
+// Texels shadowOpacity() reads around its point, which only partly covering casters (masked,
+// blended) write: 4 taps at half its radius r (up to 0.71 SHADOW_FILTER_TEXELS), each a
+// bilinear read of a level whose texel is up to 2r wide, so 1.5 of those; a read redirected
+// to a finer cascade rounds the scale's log2, so its texel can be up to 1.42 times as wide;
+// then the normal offset (audit S3: 28.5 texels left level 5 short).
+const float SHADOW_OPACITY_REACH = SHADOW_FILTER_TEXELS * 0.7071 * (0.5 + 3.0 * 1.4143) + SHADOW_NORMAL_OFFSET;
 const uint SHADOW_DRAW_STATIC = 0u;
 const uint SHADOW_DRAW_MOVING = 1u;
 layout(buffer_reference, std430) buffer ShadowViewsRef

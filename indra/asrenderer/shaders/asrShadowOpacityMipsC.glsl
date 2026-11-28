@@ -43,8 +43,8 @@ void main()
     // Only tiles a visible pixel can read (GpuShadowViews::receivers, this frame's): the whole
     // map cost 0.51 ms on the M4. Receivers mark SHADOW_RECEIVER_REACH around a point, but a
     // tap of level 5 reaches further, so a tile is built when a marked tile is within
-    // OPACITY_LEVELS_REACH of it. A pixel no receiver marks (transparent ones, as for moving
-    // casters) may read levels left from an earlier frame.
+    // OPACITY_LEVELS_REACH of it. Mac OIT layers mark their clusters' bounds, and a read
+    // redirected into a finer cascade marks that one over SHADOW_OPACITY_REACH (audit S8).
     const float OPACITY_LEVELS_REACH = 64.0; // texels: level 5's bump (1.5 of its texels) and the widest tap offset
     ShadowViewsRef shadows = ShadowViewsRef(ViewRef(push.view).shadowViews);
     const float tile = float(resolution) / float(SHADOW_TILES);
@@ -57,6 +57,29 @@ void main()
     for (int row = firstRow; row <= lastRow && !read; ++row)
     {
         read = (shadows.receivers[layer * SHADOW_TILES + uint(row)] & columns) != 0u;
+    }
+    // Reads of the next coarser cascade inside this one's window come from this map
+    // (shadowOpacityRead()): the tile is built too when that cascade has receivers within
+    // SHADOW_OPACITY_REACH of it, in that cascade's texels (shadowFinePlace() backwards; audit
+    // S8). Here once per tile: marking it from each pixel doubled the receivers pass on the M4.
+    const uint coarser = layer + 1u;
+    if (!read && coarser < min(shadows.count, SHADOW_CASCADES) && (shadows.deep & (1u << layer)) == 0u)
+    {
+        const float scale = shadows.views[coarser].lightDirection.w / shadows.views[layer].lightDirection.w;
+        const vec2 from = shadows.views[coarser].viewProjection[3].xy;
+        const vec2 to = shadows.views[layer].viewProjection[3].xy;
+        const float size = float(resolution);
+        const vec2 lowClip = (vec2(gl_WorkGroupID.xy * 32u) / size * 2.0 - 1.0 - to) / scale + from;
+        const vec2 highClip = (vec2(gl_WorkGroupID.xy * 32u + 32u) / size * 2.0 - 1.0 - to) / scale + from;
+        const vec2 coarseLow = (lowClip * 0.5 + 0.5) * size - SHADOW_OPACITY_REACH;
+        const vec2 coarseHigh = (highClip * 0.5 + 0.5) * size + SHADOW_OPACITY_REACH;
+        const int coarseFirst = max(int(floor(coarseLow.y / tile)), 0);
+        const int coarseLast = min(int(ceil(coarseHigh.y / tile)) - 1, int(SHADOW_TILES) - 1);
+        const uint coarseColumns = shadowTileBits(coarseLow.x, coarseHigh.x, tile);
+        for (int row = coarseFirst; row <= coarseLast && !read && coarseColumns != 0u; ++row)
+        {
+            read = (shadows.receivers[coarser * SHADOW_TILES + uint(row)] & coarseColumns) != 0u;
+        }
     }
     if (!read)
     {

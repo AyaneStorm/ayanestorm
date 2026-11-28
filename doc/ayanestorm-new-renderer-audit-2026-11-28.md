@@ -151,4 +151,27 @@ Each claim below was checked in the current code before changing it. Tested in `
 * **R8:** the queue must have compute too; pass timers are skipped when the queue has no valid timer bits, and wrap with a mask otherwise; the sampled-image limits are checked against the table plus set 1's 10.
 * **S3, S8, first part:** blended clusters the camera cull accepts mark their bound, with `SHADOW_RECEIVER_REACH`, into every cascade's receiver tiles (`markBlendedReceivers()`), so glass over the sky gets its moving casters and its opacity level tiles. Still open from S3: the receiver reach does not cover the opacity levels' trilinear footprint or a redirected read's coarser reach in the finer map.
 
+## Fixed, 28 November 2026 night: S3 and S8 completed
+
+Tested in `asrenderer_test` on Vulkan and Metal: `--selftest`, `--scene --contact-test --validate`, 0 validation errors. Viewer not built.
+
+* **Opacity reach.** `SHADOW_OPACITY_REACH` (82 texels) is what `shadowOpacity()` can read around its point: 4 taps at half the radius (8.5 texels at most), each a bilinear read of the level up to twice the radius wide (1.5 of its 32-texel texels), times 1.42 for a redirected read (the fine level rounds the scale's log2), plus the normal offset. The review's 28.5-texel counterexample is inside it.
+* **Blended receivers follow the cascade choice.** `markBlendedReceivers()` now marks only the cascades a layer is read from: the finest whose window holds it, and the next one in its blend band, as the receivers pass does per pixel. Marking every cascade it touched drew moving casters into maps nothing read there.
+
+**Deviations from the review, and why:**
+
+1. **The receiver marks keep the depth filter's reach (28.5 texels); casters carry the extra opacity reach instead.** The review asks to expand the marked support. A wide mark and a wide caster bound give the same test, but only masked and blended casters write the opacity map (the shadow draw's second round). Opaque ones change only the depth map, which 28.5 texels already covers. So `castingViewsOf()` adds the difference (53.5 texels) for casters with `INSTANCE_MASKED` or `INSTANCE_BLENDED` only. Opaque moving casters are drawn exactly as before, and the moving cull's cost did not change (0.10 ms on the M4, 2560 by 1440).
+2. **Redirect destinations are handled in the opacity levels gate, not as receiver marks.** The review asks to mark the destinations of coarse-to-fine redirection. I wrote that first, in the receivers pass: each pixel read from a coarse cascade marked the finer one over the opacity reach. On the M4 at 2560 by 1440 the pass went from **0.58 to 1.74 ms**. With marks only from points inside the finer map it was still 1.26 ms. Instead, `asrShadowOpacityMipsC.glsl` checks once per 32 by 32 tile whether the next coarser cascade has receivers within `SHADOW_OPACITY_REACH` of it, mapped through `shadowFinePlace()` backwards. Redirects only go one cascade finer, and not where `deep` turns them off. The receivers pass is back to 0.58 ms; the gate builds a few more tiles, 0.40 to 0.44 ms.
+3. **Redirected depth reads need nothing new.** The depth map is complete, not sparse. A moving caster for a redirected read passes the coarse cascade's receiver test in that cascade's texels, which cover the same metres, and `finestReader()` then draws it into the finer map.
+
+## Mac viewer frame time, 28 November 2026
+
+The user's Mac viewer (M4, commit 71deefd6c9): 18 to 25 FPS. Its log gives a GPU frame of 30 to 38 ms. The largest passes are resolve 10.6 to 11.3 ms, shadow draw 3.9 ms (10.6 ms on a static update), bloom 2.0 ms, Mac OIT 2.5 ms, groups late 1.2 to 1.4 ms, the two pyramids 1.4 ms and contact shadows 0.8 to 1.0 ms. The viewer's drawable size is not logged.
+
+`asrenderer_test --scene` on the M4 at 2560 by 1440 splits the resolve's 6.73 ms as follows:
+* without the sun shadow (`--shadow-detail 0`): 3.26 ms;
+* without `shadowOpacity()` (a measurement-only copy on the Mac, not in the repository): 5.91 ms.
+
+So at that size the shadow filter costs 3.5 ms, of which the opacity part is 0.8 ms and the depth filter and search (S6) about 2.7 ms. Shading without shadows costs 3.3 ms.
+
 Earlier documents retain useful reproduction setups: [shadow comparison](ayanestorm-otherviewer-shadow-comparison-2026-11-28.md), [commit-specific shadow review](ayanestorm-shadow-fixes-review-2026-11-28.md), [renderer performance follow-up](ayanestorm-new-renderer-performance-followup.md), and [P4 implementation plan](ayanestorm-new-renderer-p4-plan.md). Recheck current code before carrying an older defect or timing forward.
