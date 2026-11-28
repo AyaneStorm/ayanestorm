@@ -320,6 +320,7 @@ public:
             mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
             mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
             mShadowInterval = input.shadow.interval;
+            mProfileOpacityTiles = input.shadow.profileOpacityTiles;
             mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
             useAnisotropy(slot, input.anisotropy);
             if (input.camera && !recordScene(commands, slot, *input.camera, worldWidth, worldHeight, input.audit, input.overlay))
@@ -356,6 +357,7 @@ public:
                 // for exposure and tone mapping.
                 ScenePush offset = mScenePush;
                 offset.list = setWorldViewport(encoder);
+                offset.phase = input.tone.edgeAA ? 1u : 0u; // native composite's edge filter
                 [encoder setFragmentBytes:&offset length:sizeof(offset) atIndex:PUSH_CONSTANT_BUFFER];
                 [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 if (mOverlay.sceneMask)
@@ -2480,6 +2482,7 @@ private:
             }
             id<MTLComputeCommandEncoder> encoder = beginCompute();
             [encoder setComputePipelineState:mShadowOpacityLevelsPipeline];
+            mScenePush.phase = mProfileOpacityTiles ? 1u : 0u;
             [encoder setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
             [encoder setTexture:mSunOpacity atIndex:22];
             [encoder setTexture:mOpacityLevels atIndex:24];
@@ -2550,6 +2553,7 @@ private:
             mSceneFrameStats.lateClusters = 0;
             mSceneFrameStats.shadowClusters = 0;
             mSceneFrameStats.shadowMovingClusters = 0;
+            mSceneFrameStats.opacityMipTiles = counts->opacityMipTiles;
             for (uint32_t list = 0; list < SCENE_LISTS; ++list)
             {
                 mSceneFrameStats.earlyClusters += counts->early[list].instanceCount;
@@ -3713,6 +3717,7 @@ private:
     bool mShadowReset = true;
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
+    bool mProfileOpacityTiles = false;
     std::chrono::steady_clock::time_point mLastShadowUpdate{};
     std::vector<float> mShadowGathered; // stale spheres since the last update
     bool mShadowGatheredRebake = false;

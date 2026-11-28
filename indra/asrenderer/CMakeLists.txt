@@ -169,6 +169,8 @@ foreach(shader asrSceneBloomC asrSceneCompositeF)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrBloom.glsl)
 endforeach()
+add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrSceneCompositeF.spv APPEND
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrEdgeAA.glsl)
 add_custom_target(asrenderer_shaders ALL DEPENDS ${ASR_SHADER_OUTPUTS})
 
 # --- Standalone test program: its builds never link the viewer. It is left out

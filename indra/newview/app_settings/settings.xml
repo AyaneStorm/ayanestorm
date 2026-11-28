@@ -12039,6 +12039,17 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Value</key>
     <real>0.04</real>
   </map>
+  <key>ASRendererEdgeAA</key>
+  <map>
+    <key>Comment</key>
+    <string>New renderer: spatial antialiasing for world scene edges.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>0</integer>
+  </map>
   <key>ASRendererShadowInterval</key>
   <map>
     <key>Comment</key>

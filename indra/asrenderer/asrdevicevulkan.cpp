@@ -380,6 +380,7 @@ public:
         mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
         mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
         mShadowInterval = input.shadow.interval;
+        mProfileOpacityTiles = input.shadow.profileOpacityTiles;
         mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
         if (input.camera && !ensureSceneTargets())
         {
@@ -4729,6 +4730,7 @@ private:
             const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mShadowOpacityLevelsPipeline);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+            mScenePush.phase = mProfileOpacityTiles ? 1u : 0u;
             pushScene(commands);
             vkCmdDispatch(commands, mSunShadowSize / SHADOW_OPACITY_TILE, mSunShadowSize / SHADOW_OPACITY_TILE, SHADOW_CASCADES);
             return true;
@@ -4796,6 +4798,7 @@ private:
             mSceneFrameStats.lateClusters = 0;
             mSceneFrameStats.shadowClusters = 0;
             mSceneFrameStats.shadowMovingClusters = 0;
+            mSceneFrameStats.opacityMipTiles = counts->opacityMipTiles;
             for (uint32_t list = 0; list < SCENE_LISTS; ++list)
             {
                 mSceneFrameStats.earlyClusters += counts->early[list].instanceCount;
@@ -5146,6 +5149,7 @@ private:
             setWorldViewport(commands);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mCompositePipeline);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mScenePipelineLayout, 1, 1, &mSceneSet, 0, nullptr);
+            mScenePush.phase = input.tone.edgeAA ? 1u : 0u; // native composite's edge filter
             pushScene(commands);
             vkCmdDraw(commands, 3, 1, 0, 0);
             vkCmdSetViewport(commands, 0, 1, &viewport);
@@ -5414,6 +5418,7 @@ private:
     float mShadowLightStep = 1.f;   // GpuSceneView::shadowLightStep
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
+    bool mProfileOpacityTiles = false;
     std::chrono::steady_clock::time_point mLastShadowUpdate{};
     std::vector<float> mShadowGathered; // stale spheres since the last update
     bool mShadowGatheredRebake = false;

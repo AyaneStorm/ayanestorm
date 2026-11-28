@@ -15,6 +15,7 @@ layout(set = 1, binding = 9, rgba16f) uniform readonly image2D sceneColor;
 layout(set = 1, binding = 19, rgba16f) uniform readonly image2D bloom;
 
 #include "asrBloom.glsl"
+#include "asrEdgeAA.glsl"
 
 layout(location = 0) out vec4 frag_color;
 
@@ -88,6 +89,10 @@ void main()
     {
         frag_color = vec4(color, 1.0); // colours meant as they are
         return;
+    }
+    if (push.phase != 0u)
+    {
+        color = edgeAA(pixel, ivec2(view.pixelSize), color);
     }
     if (view.bloomStrength > 0.0 || view.glowStrength > 0.0)
     {

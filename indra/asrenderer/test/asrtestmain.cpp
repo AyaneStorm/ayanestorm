@@ -19,6 +19,8 @@
  *                   [--moon-elevation DEG] after --sky: its moon at this elevation
  *                   [--adaptation K]     ASRendererExposureAdaptation
  *                   [--exposure K]       RenderExposure, to lift a faint sky into view
+ *                   [--edge-aa]          enable native spatial antialiasing
+ *                   [--shadow-tiles]     count active opacity mip workgroups in the last frame
  *                   [--moon-maps DIR]    the viewer's moon maps as raw RGBA: a lit sphere moon
  *                   [--clouds]           EEP's default 2D clouds over a made-up noise
  *                   [--cloud-cover K]    with --clouds: EEP cloud coverage, 0 to 1
@@ -3511,6 +3513,13 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                stats.instances, stats.triangles / 1e6, (unsigned long long)stats.earlyClusters, (unsigned long long)stats.lateClusters,
                (unsigned long long)stats.shadowClusters, (unsigned long long)stats.shadowMovingClusters,
                (unsigned long long)stats.retestEntries, (unsigned long long)stats.groupEntries, stats.chunks, (unsigned long long)stats.pendingGeometries);
+        if (sShadow.profileOpacityTiles)
+        {
+            // One 32x32 RG16F source block, then five levels from 16x16 down to 1x1.
+            const double tiles = stats.opacityMipTiles;
+            printf("opacity mip tiles: %u, %.2f MiB nominal read, %.2f MiB nominal written in last frame\n", stats.opacityMipTiles,
+                   tiles * 4096.0 / (1024.0 * 1024.0), tiles * 1364.0 / (1024.0 * 1024.0));
+        }
         if (audit)
         {
             // D1 (shadows doc): how many caster triangles each cascade draws, and how many of
@@ -3729,6 +3738,10 @@ int main(int argc, char** argv)
         {
             sTone.adaptation = std::stof(argv[++i]); // ASRendererExposureAdaptation
         }
+        else if (arg == "--edge-aa")
+        {
+            sTone.edgeAA = true;
+        }
         else if (arg == "--exposure" && i + 1 < argc)
         {
             sTone.exposure = std::stof(argv[++i]); // RenderExposure: lifts faint skies into view
@@ -3754,6 +3767,10 @@ int main(int argc, char** argv)
         else if (arg == "--shadow-detail" && i + 1 < argc)
         {
             sShadow.detail = uint32_t(std::stoul(argv[++i])); // RenderShadowDetail
+        }
+        else if (arg == "--shadow-tiles")
+        {
+            sShadow.profileOpacityTiles = true;
         }
         else if (arg == "--shadow-scale" && i + 1 < argc)
         {

@@ -210,24 +210,8 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, vec2 steepness, flo
     return mix(box, disc, clamp((radius - SHADOW_BOX_RADIUS) / (SHADOW_BOX_RADIUS * 0.5), 0.0, 1.0));
 }
 
-// One bilinear read of the opacity map at `level` (0: the map itself) of cascade `layer`, at
-// level 0 texel position `at`, kept inside that level's rectangle of the atlas.
-vec2 shadowOpacityLevel(uint level, vec2 at, float layer, float resolution)
-{
-    if (level == 0u)
-    {
-        return textureLod(sampler2DArray(sunOpacity, samplers[SHADOW_GATHER_SAMPLER]), vec3(at / resolution, layer), 0.0).rg;
-    }
-    const float texel = float(1u << level);
-    const vec2 place = clamp(at / texel, vec2(0.5), vec2(resolution / texel - 0.5)) + vec2(shadowOpacityAtlasOrigin(level, uint(resolution)));
-    return textureLod(sampler2DArray(sunOpacityLevels, samplers[SHADOW_GATHER_SAMPLER]),
-                      vec3(place / vec2(resolution * 0.75, resolution * 0.5), layer), 0.0).rg;
-}
-
-// As shadowOpacityLevel(), from the finer cascade where shadowGather() reads it (moving
-// casters are drawn only there), at the level as wide in its texels; its depth sum moved to
-// this cascade's depth.
-vec2 shadowOpacityRead(ShadowRedirect redirect, uint level, vec2 at, float layer, float resolution)
+// Follow the depth map into the finer cascade, at a level as wide in its texels.
+bool shadowOpacityRedirect(ShadowRedirect redirect, inout uint level, inout vec2 at, inout float layer, float resolution)
 {
     if (redirect.on)
     {
@@ -236,20 +220,62 @@ vec2 shadowOpacityRead(ShadowRedirect redirect, uint level, vec2 at, float layer
         const vec2 fine = shadowFinePlace(redirect, at, resolution);
         if (all(greaterThanEqual(fine - reach, vec2(0.0))) && all(lessThan(fine + reach, vec2(resolution))))
         {
-            vec2 tap = shadowOpacityLevel(fineLevel, fine, redirect.layer, resolution);
-            tap.y = (tap.y - tap.x * redirect.depthFrom) * redirect.depthScale + tap.x * redirect.depthTo;
-            return tap;
+            level = fineLevel;
+            at = fine;
+            layer = redirect.layer;
+            return true;
         }
     }
-    return shadowOpacityLevel(level, at, layer, resolution);
+    return false;
 }
 
-// A read's transmission to a receiver at `depth`: a receiver behind the casters' mean depth
-// takes their optical depth, one in front does not, over `spread`.
-float shadowOpacityLight(vec2 tap, float depth, float spread)
+// The radius estimate still interpolates the optical-depth moments, which weight the mean height.
+vec2 shadowOpacityHeight(ShadowRedirect redirect, uint level, vec2 at, float layer, float resolution)
 {
-    const float mean = tap.x > 0.0 ? tap.y / tap.x : 0.0;
-    return exp(-tap.x * clamp((mean - depth) / spread + 0.5, 0.0, 1.0));
+    const bool fine = shadowOpacityRedirect(redirect, level, at, layer, resolution);
+    const float texel = float(1u << level);
+    const vec2 place = clamp(at / texel, vec2(0.5), vec2(resolution / texel - 0.5)) + vec2(shadowOpacityAtlasOrigin(level, uint(resolution)));
+    vec2 moments = textureLod(sampler2DArray(sunOpacityLevels, samplers[SHADOW_GATHER_SAMPLER]),
+                              vec3(place / (resolution * vec2(0.75, 0.5)), layer), 0.0).rg;
+    if (fine)
+    {
+        moments.y = (moments.y - moments.x * redirect.depthFrom) * redirect.depthScale + moments.x * redirect.depthTo;
+    }
+    return moments;
+}
+
+// Convert each corner to light at the receiver before weighting it. At a mip rectangle's
+// border the footprint slides inside the rectangle and the outside corner gets zero weight.
+float shadowOpacityLight(ShadowRedirect redirect, uint level, vec2 at, float layer, float resolution, float depth, float spread)
+{
+    const bool fine = shadowOpacityRedirect(redirect, level, at, layer, resolution);
+    const float texel = float(1u << level);
+    const vec2 pos = at / texel - 0.5;
+    const vec2 base = clamp(floor(pos), vec2(0.0), vec2(resolution / texel - 2.0));
+    const vec2 f = clamp(pos - base, vec2(0.0), vec2(1.0));
+    vec4 optical;
+    vec4 moments;
+    if (level == 0u)
+    {
+        const vec3 coord = vec3((base + 1.0) / resolution, layer);
+        optical = textureGather(sampler2DArray(sunOpacity, samplers[SHADOW_GATHER_SAMPLER]), coord, 0);
+        moments = textureGather(sampler2DArray(sunOpacity, samplers[SHADOW_GATHER_SAMPLER]), coord, 1);
+    }
+    else
+    {
+        const vec2 origin = vec2(shadowOpacityAtlasOrigin(level, uint(resolution)));
+        const vec3 coord = vec3((origin + base + 1.0) / (resolution * vec2(0.75, 0.5)), layer);
+        optical = textureGather(sampler2DArray(sunOpacityLevels, samplers[SHADOW_GATHER_SAMPLER]), coord, 0);
+        moments = textureGather(sampler2DArray(sunOpacityLevels, samplers[SHADOW_GATHER_SAMPLER]), coord, 1);
+    }
+    if (fine)
+    {
+        moments = (moments - optical * redirect.depthFrom) * redirect.depthScale + optical * redirect.depthTo;
+    }
+    // Clamp optical depth times coverage directly. This also handles empty texels without 0/0.
+    const vec4 occlusion = clamp((moments - optical * depth) / spread + 0.5 * optical, vec4(0.0), optical);
+    const vec4 weights = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    return dot(exp(-occlusion), weights);
 }
 
 // The share of light partly covering casters let through to a receiver at texel position
@@ -272,7 +298,7 @@ float shadowOpacity(ShadowView shadow, vec2 at, float depth, float resolution)
     const float layer = float(shadow.layer);
     const float spread = SHADOW_OPACITY_SPREAD / shadow.depthRange;
     const ShadowRedirect redirect = shadowRedirect(shadow);
-    const vec2 centre = shadowOpacityRead(redirect, SHADOW_OPACITY_HEIGHT_LEVEL, at, layer, resolution);
+    const vec2 centre = shadowOpacityHeight(redirect, SHADOW_OPACITY_HEIGHT_LEVEL, at, layer, resolution);
     const float height = centre.x > 0.0 ? max(centre.y / centre.x - depth, 0.0) * shadow.depthRange : 0.0;
     const float radius = clamp(height * SHADOW_LIGHT_RADIUS / shadow.lightDirection.w, 1.0, SHADOW_FILTER_TEXELS) * 0.7071;
     const float level = clamp(log2(radius), 0.0, float(SHADOW_OPACITY_LEVELS));
@@ -282,10 +308,10 @@ float shadowOpacity(ShadowView shadow, vec2 at, float depth, float resolution)
     for (uint i = 0u; i < 4u; ++i)
     {
         const vec2 offset = vec2((i & 1u) != 0u ? 0.5 : -0.5, (i & 2u) != 0u ? 0.5 : -0.5) * radius;
-        float tap = shadowOpacityLight(shadowOpacityRead(redirect, low, at + offset, layer, resolution), depth, spread);
+        float tap = shadowOpacityLight(redirect, low, at + offset, layer, resolution, depth, spread);
         if (blend > 0.0)
         {
-            tap = mix(tap, shadowOpacityLight(shadowOpacityRead(redirect, low + 1u, at + offset, layer, resolution), depth, spread), blend);
+            tap = mix(tap, shadowOpacityLight(redirect, low + 1u, at + offset, layer, resolution, depth, spread), blend);
         }
         light += 0.25 * tap;
     }
@@ -316,6 +342,16 @@ vec2 shadowSlope(ShadowView shadow, vec3 normal)
     const vec3 toLight = normalize(vec3(m[0].z, m[1].z, m[2].z));
     const vec2 slope = -vec2(dot(normal, u), dot(normal, v)) / max(dot(normal, toLight), 1.0 / SHADOW_SLOPE_STEEP);
     return clamp(slope, vec2(-SHADOW_SLOPE_STEEP), vec2(SHADOW_SLOPE_STEEP));
+}
+
+float shadowCascadeLight(ShadowView shadow, vec4 place, vec3 normal, float resolution)
+{
+    const float lit = shadowCascade(shadow, place.xy, place.z, shadowSlope(shadow, normal), resolution);
+    if (lit == 0.0)
+    {
+        return 0.0; // no light reaches this receiver through the opaque map
+    }
+    return lit * shadowOpacity(shadow, place.xy, place.z, resolution);
 }
 
 // The share of the shadowing light (GpuShadowViews::light) that reaches a point `relative` to
@@ -350,16 +386,14 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
         {
             continue;
         }
-        float lit = shadowCascade(shadow, place.xy, place.z, shadowSlope(shadow, normal), resolution) *
-                    shadowOpacity(shadow, place.xy, place.z, resolution);
+        float lit = shadowCascadeLight(shadow, place, normal, resolution);
         if (place.w < band && i + 1u < count)
         {
             const ShadowView next = shadows.views[i + 1u];
             const vec4 outer = shadowPlace(next, relative, normal, resolution);
             if (outer.w >= 0.0)
             {
-                const float nextLit = shadowCascade(next, outer.xy, outer.z, shadowSlope(next, normal), resolution) *
-                                      shadowOpacity(next, outer.xy, outer.z, resolution);
+                const float nextLit = shadowCascadeLight(next, outer, normal, resolution);
                 lit = mix(nextLit, lit, smoothstep(0.0, band, place.w));
             }
         }

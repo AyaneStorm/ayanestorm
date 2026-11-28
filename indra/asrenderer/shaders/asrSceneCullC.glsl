@@ -77,7 +77,8 @@ layout(buffer_reference, std430) buffer CountsRef
     WorkCount shadowMovingGroups;
     uint shadowViewTriangles[2][SHADOW_CASCADES]; // see drawShadow()
     uint shadowRepeatTriangles[2];
-    uint droppedFirst[6]; // see GpuSceneCounts
+    uint droppedFirst[5]; // see GpuSceneCounts
+    uint opacityMipTiles;
 };
 
 const uint MACOIT_GATE = 6u;

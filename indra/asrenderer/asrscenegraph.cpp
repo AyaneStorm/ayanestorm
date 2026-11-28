@@ -233,6 +233,7 @@ void declareSceneGraph(FrameGraph& graph)
                                      { ResultTextureFeedback, FragmentWrite | Keep } }); // moving casters' demand (S7)
     graph.addPass("shadow opacity levels", { { ResultShadowViews, ComputeRead }, // receivers: the tiles to build
                                              { ResultSunOpacity, ComputeRead },
+                                             { ResultDrawArguments, ComputeWrite | Keep }, // optional tile counter
                                              { ResultOpacityLevels, ComputeWrite } });
     // The sky's tables, rebuilt every frame since EEP skies blend: each reads the ones before.
     graph.addPass("transmittance lut", { { ResultTransmittanceLut, ComputeWrite } });

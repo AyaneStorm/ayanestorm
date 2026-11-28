@@ -592,10 +592,12 @@ struct GpuSceneCounts
     uint32_t shadowRepeatTriangles[2];
     // The frame's first refusal by a full list (turnAway() in asrSceneCullC.glsl): site
     // (bits 0-7, DROP_*), cull phase (8-15) and list (16-), then the slot asked for, the
-    // room, the instance and the cluster or group. [5] is unused.
-    uint32_t droppedFirst[6];
+    // room, the instance and the cluster or group.
+    uint32_t droppedFirst[5];
+    uint32_t opacityMipTiles; // --shadow-tiles: opacity mip workgroups that passed the receiver gate
 };
 static_assert(sizeof(GpuSceneCounts) == 2080, "shaders read this layout");
+static_assert(offsetof(GpuSceneCounts, opacityMipTiles) == 2076, "asrShadowOpacityMipsC.glsl's counter offset");
 
 // One shadow view, written by the shadow fit pass. Positions are relative to the camera, as
 // scenePosition() places vertices, so a far region keeps its precision.

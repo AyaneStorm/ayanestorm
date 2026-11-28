@@ -354,6 +354,8 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     tone.glow = renderGlow() ? llmax(F32(glowStrength()), 0.f) : 0.f;
     static LLCachedControl<F32> adaptation(gSavedSettings, "ASRendererExposureAdaptation", 0.7f);
     tone.adaptation = llclamp(F32(adaptation()), 0.f, 1.f);
+    static LLCachedControl<bool> edgeAA(gSavedSettings, "ASRendererEdgeAA", false);
+    tone.edgeAA = edgeAA();
 
     const LLSettingsSky::ptr_t current = LLEnvironment::instance().getCurrentSky(); // inside worldReady()
     if (!current)

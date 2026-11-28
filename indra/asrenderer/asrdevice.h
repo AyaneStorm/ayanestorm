@@ -103,6 +103,7 @@ struct ToneInput
     float bloom = 0.04f;                 // ASRendererBloomStrength
     float glow = 0.f;                     // RenderGlowStrength, 0 with RenderGlow off
     float adaptation = 0.7f;              // ASRendererExposureAdaptation
+    bool edgeAA = false;                 // ASRendererEdgeAA
 };
 
 // Shadow preferences, as OpenGL reads them.
@@ -112,6 +113,7 @@ struct ShadowInput
     float resolutionScale = 1.f;  // RenderShadowResolutionScale: see shadowMapSize() in asrscene.h
     float sunStep = 0.25f;        // ASRendererShadowSunStep, degrees: SHADOW_LIGHT_STEP; 0 follows the light every frame
     float interval = 30.f;        // ASRendererShadowInterval, milliseconds between shadow updates; 0 every frame
+    bool profileOpacityTiles = false; // standalone harness counts active mip workgroups
 };
 
 // The presented frame, read back for tests (asrenderer_test --screenshot): 8-bit RGBA, top row
@@ -167,6 +169,7 @@ struct SceneStats
     uint64_t lateClusters = 0;        // found by the second
     uint64_t shadowClusters = 0;      // static shadow list entries, redrawn into dirty tiles, every shadow view
     uint64_t shadowMovingClusters = 0; // moving ones, drawn every frame
+    uint32_t opacityMipTiles = 0;       // active workgroups in the last completed frame with --shadow-tiles
     // --audit only: shadow casters' triangles, static [0] and moving [1], per cascade, and
     // those drawn into more than one cascade, once per further cascade (GpuSceneCounts).
     uint64_t shadowViewTriangles[2][4] = {};

@@ -26,6 +26,9 @@ layout(local_size_x = 16, local_size_y = 16) in;
 // optical depth times depth (level 0 sums, so the mean depth stays weighted by them).
 shared vec3 sLevel[16 * 16];
 
+const uint64_t OPACITY_MIP_TILES_OFFSET = 2076ul; // GpuSceneCounts::opacityMipTiles
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer OpacityMipTilesRef { uint count; };
+
 void store(uint level, uvec2 texel, uint layer, uint resolution, vec3 v)
 {
     const float optical = -log(max(v.x, SHADOW_OPACITY_MIN_TRANSMISSION));
@@ -59,7 +62,7 @@ void main()
         read = (shadows.receivers[layer * SHADOW_TILES + uint(row)] & columns) != 0u;
     }
     // Reads of the next coarser cascade inside this one's window come from this map
-    // (shadowOpacityRead()): the tile is built too when that cascade has receivers within
+    // (shadowOpacityRedirect()): the tile is built too when that cascade has receivers within
     // SHADOW_OPACITY_REACH of it, in that cascade's texels (shadowFinePlace() backwards; audit
     // S8). Here once per tile: marking it from each pixel doubled the receivers pass on the M4.
     const uint coarser = layer + 1u;
@@ -84,6 +87,10 @@ void main()
     if (!read)
     {
         return; // the whole workgroup, before any barrier
+    }
+    if (push.phase != 0u && gl_LocalInvocationIndex == 0u)
+    {
+        atomicAdd(OpacityMipTilesRef(push.output_counts + OPACITY_MIP_TILES_OFFSET).count, 1u);
     }
 
     // Level 1: each thread its 2 by 2 of level 0.
