@@ -54,6 +54,58 @@ Checks, `--contact-test --sun-elevation 20` with the camera lines it prints:
 - Masked cards at colour alpha 0.6: cutoff 0.7 shows and casts nothing,
   cutoff 0.3 casts a solid shadow.
 
+### Fixed, 28 November 2026 afternoon (asrenderer_test, Vulkan and Metal; viewer unbuilt)
+
+From `ayanestorm-shadow-fixes-review-2026-11-28.md` and the user's viewer capture
+(tree shadow on a face: stair-stepped bands with rims).
+
+1. **Wide opacity penumbrae (capture):** `shadowOpacity()` read 4 taps of the full
+   map up to 17 texels apart, so leaves metres above showed 4 shifted copies of
+   their texels. New pass `shadow opacity levels` (`asrShadowOpacityMipsC.glsl`)
+   builds levels 1 to 5 into one atlas per cascade (3/4 by 1/2 of the map, bindings
+   24 written, 25 read). Each level keeps the optical depth of its texels' MEAN
+   transmission, and their depth-weighted mean depth. The filter reads the level
+   whose texel matches the penumbra, taps a texel apart (within 7% of flat, the
+   sun disc's spread), mixing two levels between; height from level 4. Taps average
+   transmission, not optical depth (section 3's edge darkening). Built only for
+   tiles within 64 texels of a receiver tile (`GpuShadowViews::receivers`).
+   Transparent pixels outside receiver tiles may read older levels, as they already
+   miss moving casters (item 6 of the measurement order).
+2. **Masked cutoff on texture alpha (review P1):** the masked shadow stages test
+   4 sub-samples of the shadow texel's footprint against the threshold, as the
+   visible pass does, and take the share that passes. Texture alpha 0.6 with colour
+   alpha 1 now casts nothing at cutoff 0.7 and solid at 0.3. The 'limit kept' of
+   item 3 above is gone.
+3. **Contact reach at the blend band (review P2):** the contact pass chooses the
+   cascade with the resolve's usable window (map less `SHADOW_FILTER_MARGIN`),
+   widened both ways by `SHADOW_NORMAL_OFFSET` as the normal is unknown there; a
+   cascade the resolve may skip or blend gives the next one's reach.
+   `SHADOW_NORMAL_OFFSET` moved to `asrSceneCommon.glsl`.
+4. **Selftest after the twins commit:** `skinnedInstances()` counted shadow twins
+   (now `mSkinnedInstances`, twins excluded), and the material-change test
+   expected 2 writes where 4 are right (instance and binding, and the twin's).
+5. **Metal converter:** `asrspirv2msl` keeps set 1 bindings 0 to 25 at their
+   numbers (was 0 to 23; binding 25 landed on texture 0).
+
+Not changed, review P2 on collapsed LODs: a binding without a twin casts the LOD
+it displays, chosen by camera distance on and off screen. Item 5 above holds for
+twins only; its sentence 'never a shadow LOD' is wrong for main bindings. Forcing a
+fine LOD off screen would change the shadow when the object comes into view.
+Awaiting the user's decision.
+
+Checks, `--contact-test --sun-elevation 50`:
+- Canopy (`canopy --camera` line): committed filter against new, same camera,
+  Windows: rims and texel stairs gone, one copy of each leaf. Skipping unread tiles
+  changed no pixel (difference 0). Mac image matches.
+- Texture-alpha cards: cutoff 0.7 invisible with no shadow, 0.3 white with a solid
+  shadow, as the colour-alpha pair. Windows and Mac.
+- `--selftest` 370 of 370, `--scene`, `--contact-test --validate`: no validation
+  errors or GPU faults on both. Windows under GPU-assisted validation fails 'no
+  frame took 100 ms during the stall' (every frame is slower there); it passes
+  without validation, and on the Mac with it.
+- `shadow opacity levels`, test scene: 3080 Ti 0.08 ms whole map, 0.04 ms with the
+  receiver skip; M4 0.51 then 0.27 ms. Test numbers, not the viewer's.
+
 ## Scope and verification limits
 
 Source audit of AyaneStorm's new Vulkan/Metal renderer against
