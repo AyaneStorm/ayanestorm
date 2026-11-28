@@ -17,6 +17,7 @@ layout(location = 4) out vec3 vary_toCamera; // world, for two-sided faces
 layout(location = 5) flat out uint vary_material;
 layout(location = 6) out vec2 vary_faceUV;    // before the material's transforms: its other maps take their own
 layout(location = 7) out vec4 vary_tangent;   // world; w: the bitangent's sign
+layout(location = 8) flat out uint vary_rank; // the face's layer rank: coplanar layers keep their order (audit M11)
 
 void main()
 {
@@ -33,6 +34,7 @@ void main()
     vary_material = 0u;
     vary_faceUV = vec2(0.0);
     vary_tangent = vec4(1.0, 0.0, 0.0, 1.0);
+    vary_rank = 0u;
     if (triangle >= cluster.triangles)
     {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
@@ -74,6 +76,7 @@ void main()
                         handedness);
 #endif
     vary_material = instance.material;
+    vary_rank = (instance.flags >> INSTANCE_RANK_SHIFT) & INSTANCE_RANK_MAX;
     const vec2 faceUV = vertexFaceUV(material, attributes, vertex, packed);
     vary_faceUV = faceUV;
     vary_uv = vec2(dot(material.uvRow0, vec3(faceUV, 1.0)), dot(material.uvRow1, vec3(faceUV, 1.0)));

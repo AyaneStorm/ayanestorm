@@ -258,6 +258,7 @@ public:
         {
             const uint32_t width = input.width;
             const uint32_t height = input.height;
+            mFramePresented = false; // until a drawable is presented
             if (width == 0 || height == 0)
             {
                 return true; // minimized
@@ -441,6 +442,7 @@ public:
                 }
             }
             [commands presentDrawable:drawable];
+            mFramePresented = true;
 
             dispatch_semaphore_t frameSlots = mFrameSlots;
             [commands addCompletedHandler:^(id<MTLCommandBuffer>) { dispatch_semaphore_signal(frameSlots); }];
@@ -1600,6 +1602,7 @@ private:
         view.selection = mOverlay.sceneMask ? addressOf(mOverlay.selectionList) : 0;
         view.hiddenSelections = input.hiddenSelections ? 1 : 0;
         view.outlineWidth = input.outlineWidth;
+        view.selectionStamp = uint32_t(mFrame % 0xFFFFFFFFu) + 1u; // never 0; the HUD view copies it
         memcpy(view.selectionColors, input.selectionColors, sizeof(view.selectionColors));
         if (!input.faceHighlights)
         {
@@ -1666,6 +1669,7 @@ private:
         [draw setFrontFacingWinding:MTLWindingCounterClockwise];
         [draw setFragmentBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         [draw setFragmentTexture:mDepthTarget atIndex:3];
+        [draw setFragmentTexture:mSelectionTiles atIndex:2];
         ScenePush push = mScenePush;
         if (mOverlay.sceneMask)
         {
@@ -1720,6 +1724,7 @@ private:
         [encoder setDepthStencilState:uiDepthState(UIDepth{})];
         [encoder setCullMode:MTLCullModeNone];
         [encoder setFragmentTexture:mSelectionMask atIndex:10];
+        [encoder setFragmentTexture:mSelectionTiles atIndex:2];
         setOverlayPush(encoder, push);
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
@@ -1762,6 +1767,7 @@ private:
             [encoder setRenderPipelineState:mOverlay.outline];
             [encoder setDepthStencilState:uiDepthState(UIDepth{})];
             [encoder setFragmentTexture:mSelectionMask atIndex:10];
+            [encoder setFragmentTexture:mSelectionTiles atIndex:2];
             setOverlayPush(encoder, push);
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
@@ -1790,8 +1796,10 @@ private:
         mLitTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8, "lit target");
         mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 8, "scene colour target");
         mSelectionMask = createTarget(MTLPixelFormatRGBA8Unorm, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "selection mask");
+        mSelectionTiles = createTarget(MTLPixelFormatR32Uint, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, (width + SELECTION_TILE - 1) / SELECTION_TILE,
+                                       (height + SELECTION_TILE - 1) / SELECTION_TILE, 4, "selection tiles");
         mBloomTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, bloomAtlasWidth(width), bloomAtlasHeight(height), 8, "bloom atlas");
-        if (!mLitTarget || !mSceneColorTarget || !mSelectionMask || !mBloomTarget || !createMacOITTargets(width, height))
+        if (!mLitTarget || !mSceneColorTarget || !mSelectionMask || !mSelectionTiles || !mBloomTarget || !createMacOITTargets(width, height))
         {
             return false;
         }
@@ -2238,11 +2246,12 @@ private:
         return true;
     }
 
-    bool passPyramid()
+    bool passPyramid(bool final)
     {
         id<MTLComputeCommandEncoder> encoder = beginCompute();
         [encoder setComputePipelineState:mPyramidPipeline];
         [encoder setTexture:mDepthTarget atIndex:3];
+        mScenePush.list = final ? PYRAMID_FINAL : 0;
         for (uint32_t source = 0; source < mPyramidLevels; source += PYRAMID_LEVELS_PER_DISPATCH)
         {
             if (source != 0)
@@ -2371,6 +2380,17 @@ private:
         mGraph.setBody(PassShadowFit, [this]() { return passShadowFit(); });
         mGraph.setBody(PassShadowDemand, [this]()
         {
+            if (!mFreshDemandSlots.empty())
+            {
+                // Slots holding another image since: their kept demand was the old one's (S7).
+                id<MTLBlitCommandEncoder> blit = beginBlit();
+                forEachSlotRun(mFreshDemandSlots, [&](uint32_t first, uint32_t count)
+                {
+                    [blit fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, demand) + NSUInteger(first) * 8, NSUInteger(count) * 8) value:0];
+                });
+                [blit updateFence:mSceneFence];
+                [blit endEncoding];
+            }
             id<MTLComputeCommandEncoder> encoder = beginCompute();
             [encoder setComputePipelineState:mShadowDemandPipeline];
             [encoder setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
@@ -2454,10 +2474,10 @@ private:
         mGraph.setBody(PassGroupsLate, [this]() { return passCull(CULL_GROUPS_LATE); });
         mGraph.setBody(PassAuditGroups, [this]() { return passCull(CULL_GROUPS_AUDIT); });
         mGraph.setBody(PassDrawEarly, [this]() { return passDraw(mVisibilityTarget, offsetof(GpuSceneCounts, early), false, false); });
-        mGraph.setBody(PassPyramidEarly, [this]() { return passPyramid(); });
+        mGraph.setBody(PassPyramidEarly, [this]() { return passPyramid(false); });
         mGraph.setBody(PassCullLate, [this]() { return passCull(CULL_LATE); });
         mGraph.setBody(PassDrawLate, [this]() { return passDraw(mVisibilityTarget, offsetof(GpuSceneCounts, late), true, true); });
-        mGraph.setBody(PassPyramidFinal, [this]() { return passPyramid(); });
+        mGraph.setBody(PassPyramidFinal, [this]() { return passPyramid(true); });
         mGraph.setBody(PassClassify, [this]() { return passClassify(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
@@ -2589,6 +2609,7 @@ private:
         mGraph.setSink(ResultFeedbackReadback, GraphAccess::CopyRead, readFeedback);
         // The mask only while something is selected and shown; the outline pass reads it.
         mGraph.setSink(ResultSelectionMask, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
+        mGraph.setSink(ResultSelectionTiles, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
         mRecordOverlay = &overlay;
         if (!mGraph.compile(mError) || (audit && !ensureAuditTargets(slot)))
         {
@@ -2774,7 +2795,8 @@ private:
 
     // A fullscreen depth write over the window: the scene depth (phase 0) or farthest (1).
     // The copy draws in the world view, the scene's size; farthest covers the window.
-    void writeUIDepth(id<MTLRenderCommandEncoder> encoder, uint32_t phase, uint32_t width, uint32_t height)
+    // Phase 1 clears inside `area` only (a scissored glClear, F12); the whole window by default.
+    void writeUIDepth(id<MTLRenderCommandEncoder> encoder, uint32_t phase, uint32_t width, uint32_t height, const UIRect* area = nullptr)
     {
         ScenePush push{};
         if (phase == 0)
@@ -2784,7 +2806,7 @@ private:
         else
         {
             [encoder setViewport:MTLViewport{ 0.0, 0.0, double(width), double(height), 0.0, 1.0 }];
-            [encoder setScissorRect:MTLScissorRect{ 0, 0, width, height }];
+            [encoder setScissorRect:area ? MTLScissorRect{ area->x, area->y, area->width, area->height } : MTLScissorRect{ 0, 0, width, height }];
         }
         UIDepth always;
         always.test = true;
@@ -2819,7 +2841,12 @@ private:
             const UIDraw& draw = draws[i];
             if (draw.clearDepth)
             {
-                writeUIDepth(encoder, 1, width, height);
+                UIRect area{ 0, 0, width, height };
+                if (draw.scissor.enabled && !resolveScissor(draw.scissor, ui.width(), ui.height(), width, height, area))
+                {
+                    continue;
+                }
+                writeUIDepth(encoder, 1, width, height, &area);
                 [encoder setViewport:viewport];
                 bound = nil;
                 continue;
@@ -3230,6 +3257,8 @@ private:
     }
 
     // Only what is left of the texture queue, for now: the rest of the parts are Vulkan's.
+    bool framePresented() const override { return mFramePresented; }
+
     FrameParts frameParts() const override
     {
         FrameParts parts;
@@ -3373,6 +3402,10 @@ private:
                 case TextureCommand::Type::Create:
                     createTexture(command, blit);
                     created = true;
+                    if (!command.replace && command.slot < SHADOW_DEMAND_SLOTS)
+                    {
+                        mFreshDemandSlots.push_back(command.slot); // another image: none of the old one's shadow demand (S7)
+                    }
                     break;
                 case TextureCommand::Type::Publish:
                     publishTexture(command.slot);
@@ -3631,6 +3664,7 @@ private:
     id<MTLBuffer> mInstanceLods = nil; // GpuSceneView::instanceLods
     bool mLodReset = true;
     id<MTLBuffer> mShadowViews = nil;
+    std::vector<uint32_t> mFreshDemandSlots; // slots given a new image since the last demand pass
     id<MTLBuffer> mContactShadows = nil; // ContactShadowsRef: the contact shadow pass's work list
     id<MTLComputePipelineState> mContactSetupPipeline = nil;
     id<MTLComputePipelineState> mContactShadowsPipeline = nil;
@@ -3698,6 +3732,8 @@ private:
     id<MTLTexture> mBloomTarget = nil;      // set 1 binding 19, see asrBloom.glsl
     id<MTLBuffer> mCaptureBuffer = nil;     // FrameCapture
     id<MTLTexture> mSelectionMask = nil;    // see ResultSelectionMask, set 1 binding 10
+    id<MTLTexture> mSelectionTiles = nil;   // see ResultSelectionTiles, set 1 binding 2
+    bool mFramePresented = false;           // see framePresented()
     MacOITResources mMacOIT;
     SkyTables mSky;
     OverlayResources mOverlay;

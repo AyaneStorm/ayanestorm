@@ -19,6 +19,9 @@
 layout(set = 0, binding = 0) uniform texture2D textures[65536];
 layout(set = 0, binding = 1) uniform sampler samplers[4];
 layout(set = 1, binding = 3) uniform texture2D depthImage;
+// A word per SELECTION_TILE square of the mask: the frame's stamp where something is selected.
+layout(set = 1, binding = 2, r32ui) uniform writeonly uimage2D selectionTiles;
+const uint SELECTION_TILE = 16u; // asrscene.h
 
 layout(location = 0) in vec2 vary_uv;
 layout(location = 1) flat in uint vary_texture;
@@ -44,6 +47,8 @@ void main()
             discard;
         }
     }
+    // Every writer of a tile stores the same stamp: no atomics, and no clear between frames.
+    imageStore(selectionTiles, ivec2(gl_FragCoord.xy) / int(SELECTION_TILE), uvec4(ViewRef(push.view).selectionStamp));
     // The colour's index, exact in 8 bits; the MAX blend keeps the higher, which wins.
     const uint index = (vary_flags & INSTANCE_OUTLINE_MASK) >> INSTANCE_OUTLINE_SHIFT;
     const bool outlined = index != 0u;

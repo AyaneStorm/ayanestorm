@@ -379,6 +379,7 @@ public:
                 case 3:
                     // Fullbright once, then LL's brightness and darkness bumps from the checker.
                     material.fullbright = i == 3;
+                    material.glow = i == 3 ? 1.f : 0.f; // a glowing sign beside its unglowing twins (audit M6)
                     material.legacyBump = i == 3 ? asr::LEGACY_BUMP_NONE : i % 8 == 7 ? asr::LEGACY_BUMP_BRIGHTNESS : asr::LEGACY_BUMP_DARKNESS;
                     break;
                 default:

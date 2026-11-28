@@ -104,9 +104,11 @@ public:
         {
             return false;
         }
-        // Its pixels are never read: EncodedImageScope gives the renderer the blocks, and
-        // keeps LLImageGL from analyzing them.
-        LLPointer<LLImageRaw> placeholder = new LLImageRaw(width, height, components);
+        // Only its size is read: EncodedImageScope gives the renderer the blocks, keeps
+        // LLImageGL from analyzing pixels, and the bridge never reads them (F9). So a token
+        // buffer, not the decoded size (64 MB for 4096 square RGBA).
+        LLPointer<LLImageRaw> placeholder = new LLImageRaw();
+        placeholder->allocateDataSize(width, height, components, 16);
         if (placeholder->isBufferInvalid())
         {
             return false;
@@ -381,37 +383,52 @@ void trim()
     }
 }
 
-void saveIndex()
+// A consistent copy of the entries, taken here; the file is written by the worker when it
+// runs (after every write posted before), else here, at the end (F9).
+void saveIndex(bool onWorker)
 {
     if (sFolder.empty())
     {
         return;
     }
-    const std::string path = indexPath();
-    const std::string temporary = path + ".tmp";
+    auto stored = std::make_shared<std::vector<IndexEntry>>();
+    stored->reserve(sEntries.size());
+    for (const auto& [id, entry] : sEntries)
     {
-        llofstream file(temporary.c_str(), std::ios::binary | std::ios::trunc);
-        if (!file.is_open())
-        {
-            return;
-        }
-        const U32 header[3] = { INDEX_VERSION, ENCODER_VERSION, U32(sEntries.size()) };
-        file.write(reinterpret_cast<const char*>(header), sizeof(header));
-        for (const auto& [id, entry] : sEntries)
-        {
-            IndexEntry stored{};
-            memcpy(stored.id, id.mData, 16);
-            stored.width = entry.width;
-            stored.height = entry.height;
-            stored.fullWidth = entry.fullWidth;
-            stored.fullHeight = entry.fullHeight;
-            stored.bytes = entry.bytes;
-            stored.lastUse = entry.lastUse;
-            file.write(reinterpret_cast<const char*>(&stored), sizeof(stored));
-        }
+        IndexEntry& out = stored->emplace_back();
+        memcpy(out.id, id.mData, 16);
+        out.width = entry.width;
+        out.height = entry.height;
+        out.fullWidth = entry.fullWidth;
+        out.fullHeight = entry.fullHeight;
+        out.bytes = entry.bytes;
+        out.lastUse = entry.lastUse;
     }
-    LLFile::remove(path, ENOENT);
-    LLFile::rename(temporary, path);
+    const std::string path = indexPath();
+    const auto writeFile = [path, stored]()
+    {
+        const std::string temporary = path + ".tmp";
+        {
+            llofstream file(temporary.c_str(), std::ios::binary | std::ios::trunc);
+            if (!file.is_open())
+            {
+                return;
+            }
+            const U32 header[3] = { INDEX_VERSION, ENCODER_VERSION, U32(stored->size()) };
+            file.write(reinterpret_cast<const char*>(header), sizeof(header));
+            file.write(reinterpret_cast<const char*>(stored->data()), std::streamsize(stored->size() * sizeof(IndexEntry)));
+        }
+        LLFile::remove(path, ENOENT);
+        LLFile::rename(temporary, path);
+    };
+    if (onWorker)
+    {
+        post(writeFile);
+    }
+    else
+    {
+        writeFile();
+    }
 }
 
 bool loadIndex()
@@ -540,7 +557,7 @@ bool cacheable(LLViewerFetchedTexture* texture)
 }
 
 // Main thread: an encode read back becomes a file, if the texture still shows that image.
-void write(const asr::TextureQueue::EncodedTexture& encoded, const Storing& storing)
+void write(asr::TextureQueue::EncodedTexture& encoded, const Storing& storing)
 {
     LLViewerFetchedTexture* texture = storing.texture.get();
     LLImageGL* image = texture ? texture->getGLTexture() : nullptr;
@@ -570,19 +587,11 @@ void write(const asr::TextureQueue::EncodedTexture& encoded, const Storing& stor
     header.height = U16(desc.height);
     header.fullWidth = U16(storing.fullWidth);
     header.fullHeight = U16(storing.fullHeight);
-    std::vector<U8> pick = ASRTextureCacheAccess::pickMask(image);
-    header.pickBytes = U32(pick.size());
-
-    auto bytes = std::make_shared<std::vector<U8>>();
-    bytes->reserve(sizeof(header) + pick.size() + encoded.blocks.size());
-    bytes->insert(bytes->end(), reinterpret_cast<const U8*>(&header), reinterpret_cast<const U8*>(&header) + sizeof(header));
-    bytes->insert(bytes->end(), pick.begin(), pick.end());
-    for (S32 level = S32(desc.mipLevels) - 1; level >= 0; --level) // smallest first
-    {
-        const std::ptrdiff_t offset = std::ptrdiff_t(asr::textureMipOffset(desc, U32(level), true));
-        const std::ptrdiff_t end = std::ptrdiff_t(asr::textureMipOffset(desc, U32(level) + 1, true));
-        bytes->insert(bytes->end(), encoded.blocks.begin() + offset, encoded.blocks.begin() + end);
-    }
+    auto pick = std::make_shared<std::vector<U8>>(ASRTextureCacheAccess::pickMask(image));
+    header.pickBytes = U32(pick->size());
+    // The blocks move to the worker, which lays out the file there: no copy of them here (F9).
+    auto blocks = std::make_shared<std::vector<U8>>(std::move(encoded.blocks));
+    const U64 fileBytes = sizeof(header) + pick->size() + blocks->size();
 
     if (existing != sEntries.end())
     {
@@ -593,14 +602,14 @@ void write(const asr::TextureQueue::EncodedTexture& encoded, const Storing& stor
     entry.height = U16(desc.height);
     entry.fullWidth = U16(storing.fullWidth);
     entry.fullHeight = U16(storing.fullHeight);
-    entry.bytes = U32(bytes->size());
+    entry.bytes = U32(fileBytes);
     entry.lastUse = now();
     sTotalBytes += entry.bytes;
     ++sWrites;
 
     const std::string folder = folderOf(id);
     const std::string path = pathOf(id);
-    post([folder, path, bytes]() {
+    post([folder, path, header, pick, blocks, desc]() {
         if (!LLFile::isdir(folder))
         {
             LLFile::mkdir(folder);
@@ -608,9 +617,19 @@ void write(const asr::TextureQueue::EncodedTexture& encoded, const Storing& stor
         const std::string temporary = path + ".tmp";
         {
             llofstream file(temporary.c_str(), std::ios::binary | std::ios::trunc);
-            if (!file.is_open() || !file.write(reinterpret_cast<const char*>(bytes->data()), std::streamsize(bytes->size())))
+            if (!file.is_open() || !file.write(reinterpret_cast<const char*>(&header), sizeof(header)) ||
+                !file.write(reinterpret_cast<const char*>(pick->data()), std::streamsize(pick->size())))
             {
                 return;
+            }
+            for (S32 level = S32(desc.mipLevels) - 1; level >= 0; --level) // smallest first
+            {
+                const U64 offset = asr::textureMipOffset(desc, U32(level), true);
+                const U64 end = asr::textureMipOffset(desc, U32(level) + 1, true);
+                if (!file.write(reinterpret_cast<const char*>(blocks->data() + offset), std::streamsize(end - offset)))
+                {
+                    return;
+                }
             }
         }
         LLFile::remove(path, ENOENT);
@@ -715,7 +734,7 @@ void ASRTextureCache::stop()
     {
         sWorker.join();
     }
-    saveIndex();
+    saveIndex(false); // the worker has stopped
     sStoring.clear();
     sLoading.clear();
     sReads.clear();
@@ -832,7 +851,7 @@ void ASRTextureCache::update()
     }
     std::vector<asr::TextureQueue::EncodedTexture> encoded;
     ASRViewer::device()->textures().takeEncoded(encoded);
-    for (const asr::TextureQueue::EncodedTexture& texture : encoded)
+    for (asr::TextureQueue::EncodedTexture& texture : encoded)
     {
         const auto storing = sStoring.find(texture.token);
         if (storing != sStoring.end())
@@ -853,9 +872,19 @@ void ASRTextureCache::update()
         std::lock_guard<std::mutex> lock(sMutex);
         reads.swap(sReads);
     }
-    for (Read& read : reads)
+    // A teleport's burst of hits spreads over frames: at least one a frame, then while the
+    // budget lasts; the rest go back to the front, in order (F9).
+    constexpr F64 READ_BUDGET_SECONDS = 0.002;
+    const F64 readStart = LLTimer::getTotalSeconds();
+    size_t made = 0;
+    while (made < reads.size() && (made == 0 || LLTimer::getTotalSeconds() - readStart < READ_BUDGET_SECONDS))
     {
-        make(read);
+        make(reads[made++]);
+    }
+    if (made < reads.size())
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        sReads.insert(sReads.begin(), std::make_move_iterator(reads.begin() + made), std::make_move_iterator(reads.end()));
     }
 
     if (seconds - sLoggedAt >= 60.0)
@@ -863,7 +892,7 @@ void ASRTextureCache::update()
         sLoggedAt = seconds;
         LL_INFOS("ASRenderer") << "texture cache: " << sHits << " hits, " << sMisses << " misses, " << sWrites << " written, " << sFailures
                                << " failed; " << sEntries.size() << " textures, " << sTotalBytes / (1024 * 1024) << " MB" << LL_ENDL;
-        saveIndex();
+        saveIndex(true);
     }
 }
 

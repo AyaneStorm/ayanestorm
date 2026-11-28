@@ -158,7 +158,8 @@ TextureQueue::TextureQueue(MemoryBudget* budget) : mBudget(budget)
     fill.command.slot = white;
     fill.command.width = 1;
     fill.command.height = 1;
-    fill.pixels.assign(pixel, pixel + 4);
+    fill.pieces.emplace_back(new uint8_t[4]);
+    memcpy(fill.pieces[0].get(), pixel, 4);
     fill.rowBytes = 4;
     mWaitingBytes += 4;
     mWaiting.push_back(std::move(fill));
@@ -330,17 +331,25 @@ void TextureQueue::sendPieces(const TextureCommand& upload, uint32_t rowBytes, u
 bool TextureQueue::writeRows(Waiting& upload)
 {
     const uint32_t height = upload.command.height;
-    const uint32_t rowsPerPiece = uint32_t(std::max<uint64_t>(mPieceBytes / upload.rowBytes, 1));
     while (upload.rowsDone < height)
     {
-        const uint32_t rows = std::min(rowsPerPiece, height - upload.rowsDone);
+        const uint32_t rows = std::min(upload.pieceRows, height - upload.rowsDone);
         const uint64_t bytes = uint64_t(rows) * upload.rowBytes;
         uint64_t position = 0;
         if (!reserve(bytes, position))
         {
             return false;
         }
-        memcpy(mRing + position % mRingSize, upload.pixels.data() + uint64_t(upload.rowsDone) * upload.rowBytes, bytes);
+        std::unique_ptr<uint8_t[]>& piece = upload.pieces[upload.rowsDone / upload.pieceRows];
+        if (piece)
+        {
+            memcpy(mRing + position % mRingSize, piece.get(), bytes);
+            piece.reset(); // in the ring now: its staging goes at once
+        }
+        else
+        {
+            memset(mRing + position % mRingSize, 0, bytes); // rows the producer never wrote
+        }
         sendPieces(upload.command, upload.rowBytes, upload.rowsDone, rows, position);
         upload.rowsDone += rows;
         mWaitingBytes -= bytes;
@@ -369,8 +378,8 @@ void TextureQueue::sendWaiting()
     }
 }
 
-uint8_t* TextureQueue::beginUpload(uint32_t slot, uint32_t level, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
-                                   uint32_t rowBytes)
+bool TextureQueue::beginUpload(uint32_t slot, uint32_t level, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+                               uint32_t rowBytes)
 {
     mProducer.lock(); // until finishUpload()
     mOpen = Waiting();
@@ -386,7 +395,7 @@ uint8_t* TextureQueue::beginUpload(uint32_t slot, uint32_t level, uint32_t x, ui
     if (slot == 0 || height == 0 || rowBytes == 0)
     {
         mOpen.command.slot = 0;
-        return nullptr;
+        return false;
     }
 
     // Straight into the ring when nothing waits before it and it fits in one run.
@@ -394,10 +403,32 @@ uint8_t* TextureQueue::beginUpload(uint32_t slot, uint32_t level, uint32_t x, ui
     if (mWaiting.empty() && reserve(bytes, mOpenPosition))
     {
         mOpenInRing = true;
-        return mRing + mOpenPosition % mRingSize;
+        return true;
     }
-    mOpen.pixels.resize(bytes);
-    return mOpen.pixels.data();
+    // Else staged in the pieces the ring will take it in, made as rows are written.
+    mOpen.pieceRows = uint32_t(std::max<uint64_t>(mPieceBytes / rowBytes, 1));
+    mOpen.pieces.resize((height + mOpen.pieceRows - 1) / mOpen.pieceRows);
+    return true;
+}
+
+uint8_t* TextureQueue::uploadRow(uint32_t row)
+{
+    if (mOpen.command.slot == 0 || row >= mOpen.command.height)
+    {
+        return nullptr;
+    }
+    if (mOpenInRing)
+    {
+        return mRing + mOpenPosition % mRingSize + uint64_t(row) * mOpen.rowBytes; // one run: no wrap inside
+    }
+    const uint32_t index = row / mOpen.pieceRows;
+    std::unique_ptr<uint8_t[]>& piece = mOpen.pieces[index];
+    if (!piece)
+    {
+        const uint32_t rows = std::min(mOpen.pieceRows, mOpen.command.height - index * mOpen.pieceRows);
+        piece.reset(new uint8_t[size_t(rows) * mOpen.rowBytes]);
+    }
+    return piece.get() + size_t(row - index * mOpen.pieceRows) * mOpen.rowBytes;
 }
 
 void TextureQueue::finishUpload()
@@ -410,7 +441,7 @@ void TextureQueue::finishUpload()
         }
         else
         {
-            mWaitingBytes += mOpen.pixels.size();
+            mWaitingBytes += uint64_t(mOpen.rowBytes) * mOpen.command.height;
             mWaiting.push_back(std::move(mOpen));
             sendWaiting();
         }
@@ -429,10 +460,12 @@ void TextureQueue::upload(uint32_t slot, uint32_t level, uint32_t x, uint32_t y,
                           const void* pixels, size_t bytes)
 {
     const uint32_t rowBytes = height != 0 ? uint32_t(bytes / height) : 0;
-    uint8_t* target = beginUpload(slot, level, x, y, width, height, rowBytes);
-    if (target)
+    if (beginUpload(slot, level, x, y, width, height, rowBytes))
     {
-        memcpy(target, pixels, size_t(rowBytes) * height);
+        for (uint32_t row = 0; row < height; ++row)
+        {
+            memcpy(uploadRow(row), static_cast<const uint8_t*>(pixels) + size_t(row) * rowBytes, rowBytes);
+        }
     }
     finishUpload();
 }

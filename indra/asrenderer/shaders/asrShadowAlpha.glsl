@@ -69,12 +69,31 @@ void main()
         const float step = max(max(max(dot(uvDx, uvDx), dot(uvDy, uvDy)) / (anisotropy * anisotropy), min(dot(uvDx, uvDx), dot(uvDy, uvDy))) * footprint,
                                1e-30);
         const uint level = uint(clamp(ceil(-0.5 * log2(step)), 0.0, float(FEEDBACK_MAX_LEVEL)));
-        const uint bit = 1u << ((vary_layer & 1u) * 16u + level);
-        ShadowViewsRef shadows = ShadowViewsRef(ViewRef(push.view).shadowViews);
-        const uint word = slot * 2u + (vary_layer >> 1);
-        if ((shadows.demand[word] & bit) == 0u)
+        if (push.phase == SHADOW_DRAW_MOVING)
         {
-            atomicOr(shadows.demand[word], bit);
+            // Drawn again every frame: this frame's feedback only, as a visible face gives it,
+            // so the demand ends with the caster (audit S7).
+            const uint feedback = ViewRef(push.view).feedback;
+            if (feedback != 0u)
+            {
+                const uint seenWord = ((feedback >> 4) << FEEDBACK_LEVEL_BITS) | (level + 1u);
+                FeedbackRef seen = FeedbackRef(push.feedback);
+                if (seen.words[slot] < seenWord)
+                {
+                    atomicMax(seen.words[slot], seenWord);
+                }
+            }
+        }
+        else
+        {
+            // Kept with the cached tiles it was drawn into (asrShadowDemandC.glsl).
+            const uint bit = 1u << ((vary_layer & 1u) * 16u + level);
+            ShadowViewsRef shadows = ShadowViewsRef(ViewRef(push.view).shadowViews);
+            const uint word = slot * 2u + (vary_layer >> 1);
+            if ((shadows.demand[word] & bit) == 0u)
+            {
+                atomicOr(shadows.demand[word], bit);
+            }
         }
     }
 #endif

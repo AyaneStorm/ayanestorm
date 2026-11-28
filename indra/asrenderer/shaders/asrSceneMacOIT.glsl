@@ -43,6 +43,7 @@ layout(location = 4) in vec3 vary_toCamera;
 layout(location = 5) flat in uint vary_material;
 layout(location = 6) in vec2 vary_faceUV;
 layout(location = 7) in vec4 vary_tangent;
+layout(location = 8) flat in uint vary_rank;
 
 #if MACOIT_PASS == 2
 layout(set = 1, binding = 4, rgba32f) uniform readonly image2D macoitMoments; // optical depth * (z, z^2, z^3, z^4)
@@ -71,7 +72,11 @@ float macoitDepth01()
     const float nearClip = view.projection.z;
     const float farClip = view.farClip > 0.0 ? view.farClip : 65536.0;
     const float distanceAlong = 1.0 / gl_FragCoord.w;
-    return clamp(log2(distanceAlong / nearClip) / log2(max(farClip / nearClip, 2.0)), 0.0, 1.0);
+    // A ranked layer is one key step nearer per rank: coplanar layers (makeup, decals) keep
+    // the viewer's order through the keys, the tail and the colour pass alike, as the rank
+    // orders them in the raster (scenePosition()). Unranked ties stay ties (audit M11).
+    const float rankOffset = float(vary_rank) / MACOIT_DEPTH_SCALE;
+    return clamp(log2(distanceAlong / nearClip) / log2(max(farClip / nearClip, 2.0)) - rankOffset, 0.0, 1.0);
 }
 
 uint macoitDepthBits(float depth01)
@@ -322,7 +327,9 @@ void main()
     macoit_target1 = vec4(opticalDepth, 0.0, 0.0, 0.0);
 #else
     const float weight = alpha * macoitFrontTransmittance(state, pixel, depth01, depthBits);
-    macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, 0.0);
+    // Its glow, weighted as its colour is: the resolve adds the sums (audit M6).
+    const float glow = MaterialsRef(push.materials).items[vary_material].glow;
+    macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, glow * weight);
     macoit_target1 = vec4(weight, macoitOpticalDepth(alpha), 0.0, 0.0);
     giveFeedback(ivec2(gl_FragCoord.xy), vary_texture & 0xFFFFFu, uvDx, uvDy);
 #endif

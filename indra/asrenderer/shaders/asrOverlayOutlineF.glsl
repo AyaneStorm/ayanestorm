@@ -13,6 +13,8 @@
 #include "asrSceneCommon.glsl"
 
 layout(set = 1, binding = 10, rgba8) uniform readonly image2D selectionMask;
+layout(set = 1, binding = 2, r32ui) uniform readonly uimage2D selectionTiles; // asrOverlayMaskF.glsl
+const uint SELECTION_TILE = 16u; // asrscene.h
 
 layout(location = 0) out vec4 frag_color;
 
@@ -46,6 +48,26 @@ void main()
     const ivec2 size = imageSize(selectionMask);
     const bool hud = push.phase == OVERLAY_OUTLINE_HUD;
     const bool hidden = view.hiddenSelections != 0u;
+    const float width = clamp(view.outlineWidth, 1.0, float(MAX_OUTLINE_RADIUS));
+    const int radius = int(ceil(width));
+
+    // Nothing selected in the tiles the search square touches (at most four): nothing to draw.
+    const ivec2 tiles = imageSize(selectionTiles);
+    const ivec2 first = clamp((pixel - radius) / int(SELECTION_TILE), ivec2(0), tiles - 1);
+    const ivec2 last = clamp((pixel + radius) / int(SELECTION_TILE), ivec2(0), tiles - 1);
+    bool tileSelected = false;
+    for (int y = first.y; y <= last.y; ++y)
+    {
+        for (int x = first.x; x <= last.x; ++x)
+        {
+            tileSelected = tileSelected || imageLoad(selectionTiles, ivec2(x, y)).r == view.selectionStamp;
+        }
+    }
+    if (!tileSelected)
+    {
+        discard;
+    }
+
     const vec4 own = imageLoad(selectionMask, pixel);
 
     uint ownColour = 0u;
@@ -61,8 +83,6 @@ void main()
     }
 
     // Outside: the nearest selected pixel within the band decides colour and fade.
-    const float width = clamp(view.outlineWidth, 1.0, float(MAX_OUTLINE_RADIUS));
-    const int radius = int(ceil(width));
     float best = width + 1.0;
     float strength = 0.0;
     uint colour = 0u;

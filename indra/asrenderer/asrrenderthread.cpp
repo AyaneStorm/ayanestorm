@@ -515,8 +515,8 @@ void RenderThread::run()
 
     while (!mStop.load(std::memory_order_relaxed))
     {
-        const FrameState& state = mState.read();
-        if (state.width == 0 || state.height == 0)
+        const FrameState& pacing = mState.read();
+        if (pacing.width == 0 || pacing.height == 0)
         {
             // Nothing to present into: no state yet, or the window is minimized.
             std::this_thread::sleep_for(MINIMIZED_SLEEP);
@@ -526,14 +526,25 @@ void RenderThread::run()
 
         // A frame limit spaces frames from when each was due, so the rate holds without
         // bursts. After a late frame the next one is due a full period on, not at once.
-        if (state.maxFramesPerSecond > 0.f)
+        if (pacing.maxFramesPerSecond > 0.f)
         {
-            if (frameDue > Clock::now())
+            const Clock::time_point now = Clock::now();
+            if (frameDue > now)
             {
                 std::this_thread::sleep_until(frameDue);
             }
-            const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / state.maxFramesPerSecond));
-            frameDue = std::max(frameDue + period, Clock::now());
+            const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / pacing.maxFramesPerSecond));
+            // On time, or late by less than a period: the next keeps the phase. Later: a period
+            // from this start, never at once (F10).
+            const Clock::time_point started = std::max(frameDue, now);
+            frameDue = started - frameDue < period ? frameDue + period : started + period;
+        }
+        // The newest state after the wait, not the one from before it (audit F6). Its size is
+        // the window's now; a minimize during the wait shows next loop.
+        const FrameState& state = mState.read();
+        if (state.width == 0 || state.height == 0)
+        {
+            continue;
         }
 
         const Clock::time_point frameStart = Clock::now();
@@ -647,7 +658,7 @@ void RenderThread::run()
         }
         previousFrame = frameEnd;
         mFrames.fetch_add(1, std::memory_order_relaxed);
-        mPresented.fetch_add(1, std::memory_order_relaxed);
+        mPresented.fetch_add(mDevice.framePresented() ? 1 : 0, std::memory_order_relaxed);
 
         if (frameEnd - lastMemoryRefresh >= MEMORY_REFRESH_PERIOD)
         {

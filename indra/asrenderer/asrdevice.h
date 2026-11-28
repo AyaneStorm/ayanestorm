@@ -333,6 +333,10 @@ public:
     // Render thread: the parts of the frame renderFrame() just drew.
     virtual FrameParts frameParts() const { return {}; }
 
+    // Render thread: whether the last renderFrame() handed an image to the screen. It can
+    // succeed without one: no drawable, a zero-sized or out-of-date surface (F10).
+    virtual bool framePresented() const { return true; }
+
     virtual const std::string& lastError() const = 0;
 
     // Errors reported by the validation layers. Always 0 on Metal.

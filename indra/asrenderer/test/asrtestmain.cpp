@@ -980,6 +980,17 @@ asr::UIVertex uiVertex(float x, float y, uint32_t texture)
 void testUIList()
 {
     using asr::UIGeometry;
+    {
+        // A depth clear as glClear: kept inside its scissor, none with the depth mask off (F12).
+        asr::UIList clears;
+        clears.setScissor({ true, 10, 20, 30, 40 });
+        clears.clearDepth();
+        clears.setDepthWrite(false);
+        clears.clearDepth();
+        expect(clears.draws().size() == 1 && clears.draws()[0].clearDepth && clears.draws()[0].scissor.enabled &&
+               clears.draws()[0].scissor.x == 10 && clears.draws()[0].scissor.width == 30,
+               "a UI depth clear keeps its scissor, and the depth mask off clears nothing");
+    }
     asr::UIList list;
     const asr::UIVertex quad[4] = { uiVertex(0, 0, 1), uiVertex(1, 0, 1), uiVertex(0, 1, 2), uiVertex(1, 1, 2) };
 
@@ -1173,7 +1184,7 @@ void testTextureQueue()
     queue.upload(first, 0, 0, 0, 1, 1, pixels, 4);
     queue.generateMips(first);
     queue.generateMips(0);
-    expect(queue.beginUpload(0, 0, 0, 0, 1, 1, 4) == nullptr, "slot 0 gives nowhere to write");
+    expect(!queue.beginUpload(0, 0, 0, 0, 1, 1, 4) && queue.uploadRow(0) == nullptr, "slot 0 gives nowhere to write");
     queue.finishUpload();
     queue.take(commands);
     expect(commands.size() == 2 && commands[1].type == Type::GenerateMips && commands[1].slot == first, "mips are queued after the pixels they come from");
@@ -1240,8 +1251,8 @@ void testTextureQueue()
         small.releaseRing(40);
         small.releaseRing(160);
         small.releaseRing(100); // an older end never moves the tail back
-        uint8_t* const direct = small.beginUpload(tall, 0, 0, 0, 16, 2, 16);
-        expect(direct == memory.data() + 64, "an upload with room goes straight into the ring, where the last one ended");
+        expect(small.beginUpload(tall, 0, 0, 0, 16, 2, 16) && small.uploadRow(0) == memory.data() + 64 && small.uploadRow(1) == memory.data() + 80,
+               "an upload with room goes straight into the ring, where the last one ended");
         small.finishUpload();
     }
 

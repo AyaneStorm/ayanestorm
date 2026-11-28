@@ -396,28 +396,29 @@ struct Interpolator
 };
 
 // Perspective-correct weights of the pixel inside the triangle, and how they change one
-// pixel to the right and one pixel down.
+// pixel to the right and one pixel down. In 2D homogeneous form: the pixel's (x, y, 1) is
+// the clip (x, y, w) of its point, so the weights are the inverse of the three vertices'
+// (x, y, w), summed to one. No vertex's w divides anything, so a triangle that crosses the
+// eye plane, cut by the raster's clipping, still gets finite weights where it shows (audit M8).
 Interpolator interpolator(vec4 p0, vec4 p1, vec4 p2, vec2 ndc, vec2 pixelStep)
 {
-    const vec3 invW = 1.0 / vec3(p0.w, p1.w, p2.w);
-    const vec2 n0 = p0.xy * invW.x;
-    const vec2 n1 = p1.xy * invW.y;
-    const vec2 n2 = p2.xy * invW.z;
-
-    const float invDet = 1.0 / determinant(mat2(n2 - n1, n0 - n1));
-    const vec3 dx = vec3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
-    const vec3 dy = vec3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
-    const float dxSum = dx.x + dx.y + dx.z;
-    const float dySum = dy.x + dy.y + dy.z;
-
-    const vec2 delta = ndc - n0;
-    const float pixelInvW = invW.x + delta.x * dxSum + delta.y * dySum;
-    const vec3 raw = vec3(invW.x, 0.0, 0.0) + delta.x * dx + delta.y * dy;
+    const mat3 corners = mat3(p0.xyw, p1.xyw, p2.xyw);
+    const mat3 toWeights = inverse(corners);
+    const vec3 here = toWeights * vec3(ndc, 1.0);
+    const vec3 right = toWeights * vec3(ndc.x + pixelStep.x, ndc.y, 1.0);
+    const vec3 down = toWeights * vec3(ndc.x, ndc.y + pixelStep.y, 1.0);
 
     Interpolator result;
-    result.weights = raw / pixelInvW;
-    result.ddx = (raw + dx * pixelStep.x) / (pixelInvW + dxSum * pixelStep.x) - result.weights;
-    result.ddy = (raw + dy * pixelStep.y) / (pixelInvW + dySum * pixelStep.y) - result.weights;
+    result.weights = here / dot(here, vec3(1.0));
+    result.ddx = right / dot(right, vec3(1.0)) - result.weights;
+    result.ddy = down / dot(down, vec3(1.0)) - result.weights;
+    if (any(isnan(result.weights)) || any(isinf(result.weights)) || any(isnan(result.ddx + result.ddy)) || any(isinf(result.ddx + result.ddy)))
+    {
+        // Degenerate (seen edge-on): the first corner, flat.
+        result.weights = vec3(1.0, 0.0, 0.0);
+        result.ddx = vec3(0.0);
+        result.ddy = vec3(0.0);
+    }
     return result;
 }
 
@@ -640,13 +641,14 @@ void main()
     const uint i0 =clusterIndex(cluster.indices, triangle * 3u);
     const uint i1 = clusterIndex(cluster.indices, triangle * 3u + 1u);
     const uint i2 = clusterIndex(cluster.indices, triangle * 3u + 2u);
-    const mat4 viewProjection = view.viewProjection;
     const mat3 world = mat3(transformPoint(instance.rows, packedPosition(cluster.positions, i0)),
                             transformPoint(instance.rows, packedPosition(cluster.positions, i1)),
                             transformPoint(instance.rows, packedPosition(cluster.positions, i2)));
-    const vec4 p0 = viewProjection * vec4(world[0], 1.0);
-    const vec4 p1 = viewProjection * vec4(world[1], 1.0);
-    const vec4 p2 = viewProjection * vec4(world[2], 1.0);
+    // Clip positions as the raster made them: camera-relative, so a far region's small
+    // separations survive (scenePosition(), whose rank moves z only, unused here) (audit M8).
+    const vec4 p0 = scenePosition(view, instance, packedPosition(cluster.positions, i0));
+    const vec4 p1 = scenePosition(view, instance, packedPosition(cluster.positions, i1));
+    const vec4 p2 = scenePosition(view, instance, packedPosition(cluster.positions, i2));
 
     const vec2 pixelStep = 2.0 * view.pixelSize.zw;
     const vec2 ndc = (vec2(pixel) + 0.5) * pixelStep - 1.0;
@@ -808,7 +810,7 @@ void main()
     surface.emissive = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u ? 1.0
                      : (material.flags & MATERIAL_FLAG_EMISSIVE_ALPHA) != 0u ? color.a : 0.0;
     surface.shadow = shadow;
-    vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint)), 0.0);
+    vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint)), material.glow); // the face's glow, for bloom (audit M6)
 #endif
     shown.rgb = applyAerial(atmosphere, shown.rgb, (vec2(pixel) + 0.5) * view.pixelSize.zw, distance(surfacePoint, view.camera.xyz));
     if (view.debugView == DEBUG_VIEW_NORMALS)

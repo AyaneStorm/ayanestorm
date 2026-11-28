@@ -136,9 +136,16 @@ void UIList::setViewport(int32_t x, int32_t y, int32_t width, int32_t height)
 
 void UIList::clearDepth()
 {
+    // As glClear: the depth mask off leaves the depth as it is, and the scissor (not the
+    // viewport) bounds what is cleared (F12).
+    if (!mDepthWrite)
+    {
+        return;
+    }
     UIDraw draw;
     draw.firstVertex = uint32_t(mVertices.size());
     draw.clearDepth = true;
+    draw.scissor = mScissor;
     mDraws.push_back(draw);
 }
 

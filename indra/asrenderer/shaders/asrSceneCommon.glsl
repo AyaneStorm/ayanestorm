@@ -194,7 +194,8 @@ struct Material
     MaterialMap maps[3]; // MATERIAL_MAP_*
     vec4 specular;       // legacy: sRGB colour and glossiness
     float envIntensity;  // legacy
-    float unused2[3];
+    float glow;          // GpuMaterial::glow
+    float unused2[2];
 };
 
 const uint MATERIAL_MAP_NORMAL = 0u;
@@ -302,7 +303,7 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint64_t instanceLods;   // see selectLod() in asrSceneCullC.glsl
     uint64_t contactShadows; // ContactShadowsRef in asrContactShadows.glsl
     float anisotropy;        // GpuSceneView::anisotropy
-    uint viewPad;
+    uint selectionStamp; // GpuSceneView::selectionStamp
 };
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw

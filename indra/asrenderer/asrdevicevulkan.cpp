@@ -80,7 +80,6 @@ constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see crea
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
 constexpr VkFormat SHADOW_OPACITY_FORMAT = VK_FORMAT_R16G16_SFLOAT; // optical depth and its depth sum: asrShadowAlpha.glsl
 constexpr uint32_t SCENE_IMAGE_BINDINGS = 26; // set 1, see createScene()
-constexpr uint32_t SCENE_FREE_BINDING = 2;    // not in the layout: was normals, which nothing read
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 21; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_OPACITY = 22; // asrShadow.glsl's sunOpacity
@@ -345,6 +344,7 @@ public:
     {
         const uint32_t width = input.width;
         const uint32_t height = input.height;
+        mFramePresented = false; // until the present is accepted
         if (width == 0 || height == 0)
         {
             return true; // minimized
@@ -468,6 +468,7 @@ public:
         present.pSwapchains = &mSwapchain;
         present.pImageIndices = &image;
         const VkResult shown = vkQueuePresentKHR(mQueue, &present);
+        mFramePresented = shown == VK_SUCCESS || shown == VK_SUBOPTIMAL_KHR; // suboptimal is still shown
         if (shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR)
         {
             mNeedSwapchain = true;
@@ -488,6 +489,7 @@ public:
     }
 
     FrameParts frameParts() const override { return mFrameParts; }
+    bool framePresented() const override { return mFramePresented; }
 
 private:
     bool check(VkResult result, const char* what)
@@ -850,13 +852,25 @@ private:
             error = "the window offers no surface format";
             return false;
         }
-        mSurfaceFormat = formats[0];
-        for (const VkSurfaceFormatKHR& format : formats)
+        // The composite, the HUD and the UI write display values (sRGB encoded) themselves, so the
+        // image must store them as they are: an 8-bit UNORM format in the sRGB colour space. An
+        // sRGB format would encode them a second time (audit F8).
+        bool found = false;
+        for (const VkFormat wanted : { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM })
         {
-            if (format.format == VK_FORMAT_B8G8R8A8_UNORM)
+            for (const VkSurfaceFormatKHR& format : formats)
             {
-                mSurfaceFormat = format;
+                if (!found && format.format == wanted && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+                {
+                    mSurfaceFormat = format;
+                    found = true;
+                }
             }
+        }
+        if (!found)
+        {
+            error = "the window offers no 8-bit UNORM sRGB surface format: colours would show encoded twice";
+            return false;
         }
         return true;
     }
@@ -1453,30 +1467,23 @@ private:
 
     bool createScene(std::string& error)
     {
-        // Visibility, the contact mask, a free number (SCENE_FREE_BINDING: was normals, which nothing
-        // read), then depth, which the pyramid reads, then Mac OIT's
+        // Visibility, the contact mask, the selection tiles (2), then depth, which the pyramid reads, then Mac OIT's
         // moments, tail depth, colour and weights, the lit image and the scene colour, the
         // selection mask, then the sky's tables written (11 to 14) and read (15 to 18), then
         // bloom's atlas (19).
         VkDescriptorSetLayoutBinding bindings[SCENE_IMAGE_BINDINGS]{};
-        uint32_t bindingCount = 0;
         for (uint32_t i = 0; i < SCENE_IMAGE_BINDINGS; ++i)
         {
-            if (i == SCENE_FREE_BINDING)
-            {
-                continue;
-            }
-            VkDescriptorSetLayoutBinding& binding = bindings[bindingCount++];
-            binding.binding = i;
-            binding.descriptorType = sceneBindingSampled(i) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            binding.descriptorCount = 1;
-            binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+            bindings[i].binding = i;
+            bindings[i].descriptorType = sceneBindingSampled(i) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         }
         VkDescriptorSetLayoutCreateInfo layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-        layout.bindingCount = bindingCount;
+        layout.bindingCount = SCENE_IMAGE_BINDINGS;
         layout.pBindings = bindings;
 
-        const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SCENE_IMAGE_BINDINGS - SCENE_SAMPLED_BINDINGS - 1 },
+        const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SCENE_IMAGE_BINDINGS - SCENE_SAMPLED_BINDINGS },
                                                 { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, SCENE_SAMPLED_BINDINGS } };
         VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         pool.maxSets = 1;
@@ -1547,6 +1554,7 @@ private:
         mResultImages[ResultMacOITColor] = &mMacOIT.color;
         mResultImages[ResultMacOITWeights] = &mMacOIT.weights;
         mResultImages[ResultSelectionMask] = &mSelectionMask;
+        mResultImages[ResultSelectionTiles] = &mSelectionTiles;
         mResultImages[ResultUIDepth] = &mUIDepth;
         mResultImages[ResultTransmittanceLut] = &mSky.transmittance;
         mResultImages[ResultMultiscatterLut] = &mSky.multiscatter;
@@ -1833,6 +1841,7 @@ private:
         destroyTarget(mSceneColorImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
+        destroyTarget(mSelectionTiles);
         destroyMacOITTargets();
         destroyBufferObject(mScenePyramid, MemoryCategory::RenderTargets);
         destroyBufferObject(mResolveTiles, MemoryCategory::RenderTargets);
@@ -1851,6 +1860,8 @@ private:
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
                           { bloomAtlasWidth(mSceneExtent.width), bloomAtlasHeight(mSceneExtent.height) }) ||
             !createTarget(mSelectionMask, SELECTION_MASK_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "selection mask") ||
+            !createTarget(mSelectionTiles, VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "selection tiles",
+                          { (mSceneExtent.width + SELECTION_TILE - 1) / SELECTION_TILE, (mSceneExtent.height + SELECTION_TILE - 1) / SELECTION_TILE }) ||
             !createMacOITTargets())
         {
             return false;
@@ -1872,7 +1883,7 @@ private:
     // Set 1: the screen's targets, the sky's tables and the shadow maps.
     bool writeSceneDescriptors()
     {
-        const VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   VK_NULL_HANDLE,        mDepthImage.view,
+        const VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   mSelectionTiles.view,  mDepthImage.view,
                                                           mMacOIT.moments.view,   mMacOIT.tailDepth.view, mMacOIT.color.view, mMacOIT.weights.view,
                                                           mLitImage.view,         mSceneColorImage.view,  mSelectionMask.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
@@ -1885,10 +1896,6 @@ private:
         uint32_t count = 0;
         for (uint32_t i = 0; i < SCENE_IMAGE_BINDINGS; ++i)
         {
-            if (i == SCENE_FREE_BINDING)
-            {
-                continue;
-            }
             images[count].imageView = views[i];
             images[count].imageLayout = sceneBindingDepth(i) ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
             writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -2207,6 +2214,7 @@ private:
         view.selection = mOverlay.selectionList.address;
         view.hiddenSelections = input.hiddenSelections ? 1 : 0;
         view.outlineWidth = input.outlineWidth;
+        view.selectionStamp = uint32_t(mFrame % 0xFFFFFFFFu) + 1u; // never 0; the HUD view copies it
         memcpy(view.selectionColors, input.selectionColors, sizeof(view.selectionColors));
         if (!input.faceHighlights)
         {
@@ -2804,6 +2812,7 @@ private:
         destroyTarget(mSceneColorImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
+        destroyTarget(mSelectionTiles);
         destroyTarget(mUIDepth);
         destroyMacOITTargets();
         destroyMacOITPipelines();
@@ -3803,6 +3812,10 @@ private:
                     {
                         return false;
                     }
+                    if (!command.replace && command.slot < SHADOW_DEMAND_SLOTS)
+                    {
+                        mFreshDemandSlots.push_back(command.slot); // another image: none of the old one's shadow demand (S7)
+                    }
                     ++mFrameParts.texturesCreated;
                     break;
                 case TextureCommand::Type::Upload:
@@ -3873,7 +3886,13 @@ private:
                 VkClearAttachment clear{};
                 clear.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
                 clear.clearValue.depthStencil.depth = 0.f; // farthest, in reversed depth
-                const VkClearRect rect{ { { 0, 0 }, mExtent }, 0, 1 };
+                // A scissored clear stays inside its scissor, as glClear (F12).
+                UIRect area{ 0, 0, mExtent.width, mExtent.height };
+                if (draw.scissor.enabled && !resolveScissor(draw.scissor, ui.width(), ui.height(), mExtent.width, mExtent.height, area))
+                {
+                    continue;
+                }
+                const VkClearRect rect{ { { int32_t(area.x), int32_t(area.y) }, { area.width, area.height } }, 0, 1 };
                 vkCmdClearAttachments(commands, 1, &clear, 1, &rect);
                 continue;
             }
@@ -4526,12 +4545,13 @@ private:
         return true;
     }
 
-    bool passPyramid()
+    bool passPyramid(bool final)
     {
         VkCommandBuffer commands = mRecordCommands;
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mPyramidPipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        mScenePush.list = final ? PYRAMID_FINAL : 0;
         for (uint32_t source = 0; source < mPyramidLevels; source += PYRAMID_LEVELS_PER_DISPATCH)
         {
             if (source != 0)
@@ -4640,6 +4660,16 @@ private:
         mGraph.setBody(PassShadowDemand, [this]()
         {
             VkCommandBuffer commands = mRecordCommands;
+            if (!mFreshDemandSlots.empty())
+            {
+                // Slots holding another image since: their kept demand was the old one's (S7).
+                forEachSlotRun(mFreshDemandSlots, [&](uint32_t first, uint32_t count)
+                {
+                    vkCmdFillBuffer(commands, mShadowViews.buffer, offsetof(GpuShadowViews, demand) + uint64_t(first) * 8, uint64_t(count) * 8, 0);
+                });
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            }
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mShadowDemandPipeline);
             pushScene(commands);
             vkCmdDispatch(commands, SHADOW_DEMAND_SLOTS / 256, 1, 1);
@@ -4693,10 +4723,10 @@ private:
         mGraph.setBody(PassGroupsLate, [this]() { return passCull(CULL_GROUPS_LATE); });
         mGraph.setBody(PassAuditGroups, [this]() { return passCull(CULL_GROUPS_AUDIT); });
         mGraph.setBody(PassDrawEarly, [this]() { return passDraw(mVisibilityImage.view, offsetof(GpuSceneCounts, early), false, false); });
-        mGraph.setBody(PassPyramidEarly, [this]() { return passPyramid(); });
+        mGraph.setBody(PassPyramidEarly, [this]() { return passPyramid(false); });
         mGraph.setBody(PassCullLate, [this]() { return passCull(CULL_LATE); });
         mGraph.setBody(PassDrawLate, [this]() { return passDraw(mVisibilityImage.view, offsetof(GpuSceneCounts, late), true, true); });
-        mGraph.setBody(PassPyramidFinal, [this]() { return passPyramid(); });
+        mGraph.setBody(PassPyramidFinal, [this]() { return passPyramid(true); });
         mGraph.setBody(PassContactShadows, [this]()
         {
             VkCommandBuffer commands = mRecordCommands;
@@ -4824,6 +4854,7 @@ private:
         mGraph.setSink(ResultFeedbackReadback, GraphAccess::CopyRead, readFeedback);
         // The mask only while something is selected and shown; the outline pass reads it.
         mGraph.setSink(ResultSelectionMask, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
+        mGraph.setSink(ResultSelectionTiles, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
         // The world part of the UI tests against the scene depth, copied into the UI depth.
         mGraph.setSink(ResultUIDepth, GraphAccess::DepthTarget, uiWorldDepth);
         mOverlay.depthCopied = uiWorldDepth;
@@ -5347,6 +5378,7 @@ private:
     GpuBuffer mResolveTiles; // GpuResolveTiles, sized with the scene
     GpuBuffer mShadowLists;  // the shadow lists, then the shadow group entries: SceneStore::shadowListBytes()
     GpuBuffer mShadowViews;  // GpuShadowViews, written by the shadow fit pass
+    std::vector<uint32_t> mFreshDemandSlots; // slots given a new image since the last demand pass
     TargetImage mSunShadow;  // a depth layer per cascade, mSunShadowSize across
     TargetImage mShadowCache; // the same, static casters alone, kept between frames
     TargetImage mSunOpacity;   // partly covering casters per cascade (asrShadowAlpha.glsl), drawn with the depth
@@ -5442,7 +5474,9 @@ private:
     VmaAllocation mCaptureAllocation = VK_NULL_HANDLE;
     void* mCaptureMapped = nullptr;
     uint64_t mCaptureBytes = 0;
+    bool mFramePresented = false; // see framePresented()
     TargetImage mSelectionMask; // see ResultSelectionMask
+    TargetImage mSelectionTiles; // see ResultSelectionTiles, set 1 binding 2
     Overlay mOverlay;
     const OverlayInput* mRecordOverlay = nullptr; // during one recordScene()
     MacOITResources mMacOIT;

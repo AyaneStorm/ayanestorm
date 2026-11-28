@@ -378,7 +378,11 @@ void ASR::setTextureImage(U32 name, S32 width, S32 height, U32 format, U32 type,
     const U32 mipLevels = mips ? fullMipCount(width, height) : 1;
     if (encoded && (encoded->storage == 0 || encoded->mipLevels != mipLevels))
     {
-        encoded = nullptr; // not this image's: the pixels, if any, are used
+        // Not this image's. The cache's pixels then are only a size, never an image (F9):
+        // a blank image, not a read past them.
+        LL_WARNS_ONCE("ASRenderer") << "cached blocks do not match their image: shown blank" << LL_ENDL;
+        encoded = nullptr;
+        pixels = nullptr;
     }
     const U8 storage = encoded ? encoded->storage
                      : compressible && pixels && CompressionScope::open() ? sLink->chooseStorage(width, height, layout, pixels) : 0;

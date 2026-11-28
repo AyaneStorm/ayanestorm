@@ -388,6 +388,7 @@ void SceneStore::applyMaterial(const MaterialCommand& command)
                      (command.desc.legacyBump == LEGACY_BUMP_DARKNESS ? MATERIAL_FLAG_BUMP_DARKNESS : 0);
     memcpy(material.specular, command.desc.specular, sizeof(material.specular));
     material.envIntensity = command.desc.envIntensity;
+    material.glow = command.desc.glow;
     const bool animated = (command.desc.anim.mode & TEXTURE_ANIM_ON) != 0 && command.desc.terrain == 0;
     // In the hash below: turning animation on or off redraws the cached casters once.
     material.flags |= animated ? MATERIAL_FLAG_ANIMATED_UV : 0;
@@ -2109,29 +2110,30 @@ void SceneStore::runRetired(SceneQueue& queue, uint64_t frame)
 
 bool SceneStore::applyTake(uint64_t room)
 {
-    // Lists in the order they were always applied: terrains, materials, geometries,
-    // skeletons, skins, morph sets, morphs. A crowd's morph sets alone reach hundreds of MB.
+    // Lists in this order: skeletons (fresh poses, which depend on nothing else here, so a
+    // burst of materials or morphs never holds them back: audit F6), terrains, materials,
+    // geometries, skins, morph sets, morphs. A crowd's morph sets alone reach hundreds of MB.
     constexpr uint32_t LISTS = 7;
     bool applied = false; // one command at least, whatever the room: a take always moves on
     for (; mTakeList < LISTS; ++mTakeList, mTakeIndex = 0)
     {
-        const size_t counts[LISTS] = { mCommands.terrains.size(), mCommands.materials.size(), mCommands.geometries.size(),
-                                       mCommands.skeletons.size(), mCommands.skins.size(), mCommands.morphSets.size(),
+        const size_t counts[LISTS] = { mCommands.skeletons.size(), mCommands.terrains.size(), mCommands.materials.size(),
+                                       mCommands.geometries.size(), mCommands.skins.size(), mCommands.morphSets.size(),
                                        mCommands.morphs.size() };
         for (; mTakeIndex < counts[mTakeList]; ++mTakeIndex)
         {
             // Geometry commands only queue: their data has its own gate, in the uploads below.
-            if (applied && mTakeList != 2 && mTableBytes.size() >= room)
+            if (applied && mTakeList != 3 && mTableBytes.size() >= room)
             {
                 return false; // the rest waits for the next update
             }
-            applied = applied || mTakeList != 2;
+            applied = applied || mTakeList != 3;
             switch (mTakeList)
             {
-            case 0: applyTerrain(mCommands.terrains[mTakeIndex]); break;
-            case 1: applyMaterial(mCommands.materials[mTakeIndex]); break;
-            case 2: applyGeometry(mCommands.geometries[mTakeIndex]); break;
-            case 3: applySkeleton(mCommands.skeletons[mTakeIndex]); break;
+            case 0: applySkeleton(mCommands.skeletons[mTakeIndex]); break;
+            case 1: applyTerrain(mCommands.terrains[mTakeIndex]); break;
+            case 2: applyMaterial(mCommands.materials[mTakeIndex]); break;
+            case 3: applyGeometry(mCommands.geometries[mTakeIndex]); break;
             case 4: applySkin(mCommands.skins[mTakeIndex]); break;
             case 5: applyMorphSet(mCommands.morphSets[mTakeIndex]); break;
             default: applyMorph(mCommands.morphs[mTakeIndex]); break;

@@ -190,7 +190,9 @@ uint chooseLod(ViewRef view, uint id, vec3 center, float size, uint paletteCount
 // The cascades are last frame's: this pass runs before the fit; their sizes change only with
 // the reach, and they are placed here around this frame's camera.
 const float SHADOW_LOD_TEXELS = 2.0;
-uint shadowLod(ViewRef view, uint id, vec3 center, uint mainChosen, uint paletteCount, vec4 lodWidth)
+// extent: bindingBox()'s half size on each axis, so a limb or attachment reaching into a
+// finer window than its centre's gets that window's texels (audit S10).
+uint shadowLod(ViewRef view, uint id, vec3 center, float extent, uint mainChosen, uint paletteCount, vec4 lodWidth)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     if (view.shadowCascades == 0u || shadows.count == 0u)
@@ -202,9 +204,13 @@ uint shadowLod(ViewRef view, uint id, vec3 center, uint mainChosen, uint palette
     for (uint v = 0u; v < shadows.count && v < SHADOW_CASCADES && texel == 0.0; ++v)
     {
         const mat4 m = shadows.views[v].viewProjection;
-        const vec2 across = vec2(dot(relative, normalize(vec3(m[0].x, m[1].x, m[2].x))), dot(relative, normalize(vec3(m[0].y, m[1].y, m[2].y))));
+        const vec3 axisU = normalize(vec3(m[0].x, m[1].x, m[2].x));
+        const vec3 axisV = normalize(vec3(m[0].y, m[1].y, m[2].y));
+        const vec2 across = vec2(dot(relative, axisU), dot(relative, axisV));
+        // The box's half width along each window axis.
+        const vec2 reach = extent * vec2(dot(abs(axisU), vec3(1.0)), dot(abs(axisV), vec3(1.0)));
         const float radius = shadows.views[v].lightDirection.w * view.shadowResolution * 0.5;
-        texel = all(lessThan(abs(across), vec2(radius))) ? shadows.views[v].lightDirection.w : 0.0;
+        texel = all(lessThan(abs(across), vec2(radius) + reach)) ? shadows.views[v].lightDirection.w : 0.0;
     }
     if (texel == 0.0)
     {
@@ -285,7 +291,8 @@ void bind(ViewRef view, uint id)
     // Outside the view: nothing to skin or draw this frame. bindingBox() bounds every
     // deformed vertex per axis, so its sphere is the box's half diagonal. One that comes
     // into the view is skinned in that same frame.
-    const bool seen = insideView(view, center, bindingBox(skeleton, binding) * 1.7321);
+    const float box = bindingBox(skeleton, binding);
+    const bool seen = insideView(view, center, box * 1.7321);
     // Without a twin (a chain with no coarser LOD to skin), the binding is its own shadow:
     // off screen it keeps a LOD, so the shadow cull can still admit it (only then is it skinned).
     const bool ownShadow = binding.twin == 0u && binding.twinOf == 0u;
@@ -293,7 +300,7 @@ void bind(ViewRef view, uint id)
     // A shadow twin shares its main binding's chain, size, palette and reach, so the main
     // binding's choice is the same here as there: the twin takes the coarser shadow LOD, or
     // nothing when that is the main one's. Off screen it may still cast into the view.
-    const uint chosen = binding.twinOf != 0u ? shadowLod(view, binding.source, center, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
+    const uint chosen = binding.twinOf != 0u ? shadowLod(view, binding.source, center, box, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
     const Geometry lod = GeometriesRef(push.geometries).items[chosen];
     Geometry own;
     own.firstGroup = binding.targetEntry;

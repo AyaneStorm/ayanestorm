@@ -115,6 +115,7 @@ constexpr uint32_t RETEST_GROUP = 0x80000000u;          // in GpuListEntry::clus
 constexpr uint32_t CULL_GROUP_SIZE = 64;
 constexpr uint32_t PYRAMID_GROUP_SIZE = 16;
 constexpr uint32_t PYRAMID_LEVELS_PER_DISPATCH = 3;
+constexpr uint32_t PYRAMID_FINAL = 1; // ScenePush::list of the final pyramid: it skips itself when nothing was drawn late (F5)
 constexpr uint32_t RESOLVE_GROUP_SIZE = 8;
 
 // Bloom (asrSceneBloomC.glsl): BLOOM_LEVELS halvings of the scene colour, from half its size,
@@ -475,7 +476,8 @@ struct GpuMaterial
     } maps[3];
     float specular[4]; // legacy: specular colour, sRGB, and glossiness (exponent / 255)
     float envIntensity; // legacy: environment reflection, 0 to 1
-    float unused2[3];
+    float glow;         // MaterialDesc::glow
+    float unused2[2];
 };
 static_assert(sizeof(GpuMaterial) == 208, "shaders read this layout");
 
@@ -871,8 +873,11 @@ struct GpuSceneView
     uint64_t instanceLods;    // a word per instance: the LOD every view draws it with, chosen by CULL_LOD; LOD_UNKNOWN when new
     uint64_t contactShadows;  // the contact shadow pass's work list: see asrContactShadows.glsl
     float anisotropy;         // the samplers' (RenderAnisotropicLevel), 1 for none: giveFeedback() asks for what they read
-    uint32_t viewPad;
+    uint32_t selectionStamp;  // this frame's mark in the selection tiles (asrOverlayMaskF.glsl), never 0
 };
+// The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
+// covers, and the outline searches only near them (F16).
+constexpr uint32_t SELECTION_TILE = 16;
 
 // The contact shadow pass's work list, as ContactShadowsRef: a 32-byte header, then up to
 // CONTACT_MAX_ENTRIES bands of 16 bytes. Its first 16 bytes are the main pass's indirect dispatch.
@@ -1079,6 +1084,7 @@ struct MaterialDesc
     } maps[MATERIAL_EXTRA_MAPS];
     float specular[4] = { 0.f, 0.f, 0.f, 0.f }; // legacy: sRGB colour and glossiness, 0 to 1
     float envIntensity = 0.f;
+    float glow = 0.f;           // the face's glow, 0 to 1 (LLTextureEntry::getGlow()): into the image's alpha for bloom
     bool fullbright = false;
     bool emissiveAlpha = false; // legacy DIFFUSE_ALPHA_MODE_EMISSIVE
     bool linearColor = false;   // glTF: color is linear, applied to the decoded texture (MATERIAL_FLAG_LINEAR_COLOR)

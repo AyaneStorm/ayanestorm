@@ -18,6 +18,7 @@ layout(set = 1, binding = 3) uniform texture2D depthImage;
 layout(buffer_reference, std430) buffer PyramidRef { float values[]; };
 
 const float NOTHING = 1.0; // the nearest value: past the image's edge it changes no minimum
+const uint PYRAMID_FINAL = 1u; // push.list: the pass after the late draws (PYRAMID_FINAL in asrscene.h)
 
 void main()
 {
@@ -27,6 +28,26 @@ void main()
     const uint source = push.phase;
     const uvec2 sourceSize = uvec2(pyramidLevelSize(size.x, source), pyramidLevelSize(size.y, source));
     const uvec2 texel = gl_GlobalInvocationID.xy;
+    if (push.list == PYRAMID_FINAL)
+    {
+        // Nothing drawn late: the depth is the early pass's, and so is the pyramid it already
+        // made, in this same buffer (audit F5). The late draws' instance counts, after the
+        // early ones (GpuSceneCounts: LISTS draw arguments of four words each).
+        WordsRef counts = WordsRef(push.output_counts);
+        uint late = 0u;
+        for (uint list = 0u; list < LISTS; ++list)
+        {
+            late |= counts.words[(LISTS + list) * 4u + 1u];
+        }
+        if (late == 0u)
+        {
+            return;
+        }
+    }
+    if (texel.x * 8u >= sourceSize.x || texel.y * 8u >= sourceSize.y)
+    {
+        return; // the whole footprint is outside the source, so are its targets; no barriers below
+    }
 
     float values[64];
     for (uint y = 0u; y < 8u; ++y)

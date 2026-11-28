@@ -34,6 +34,9 @@
 
 #include "asrframegraph.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace asr
 {
 
@@ -66,6 +69,7 @@ enum SceneResult : ResultId
     ResultMacOITWeights,  // sum of weight, and of optical depth
     ResultSelectionList,  // the early cull's clusters of selected instances
     ResultSelectionMask,  // where selections are, for the outline: see asrOverlayMaskF.glsl
+    ResultSelectionTiles, // which SELECTION_TILE squares of the mask hold any, stamped by the frame
     ResultUIDepth,        // window-sized: the scene depth in the world view, for the UI's world part
     ResultTransmittanceLut, // the sky's tables (asratmosphere.h): these two kept until the air changes, the rest every frame
     ResultMultiscatterLut,
@@ -150,6 +154,26 @@ enum ScenePass : PassId
 constexpr uint32_t MAX_SCENE_PASSES = PassCount;
 
 void declareSceneGraph(FrameGraph& graph);
+
+// Texture slots in runs of consecutive numbers, each once, for one fill per run; empties the
+// list (S7: the shadow demand of slots given a new image).
+template <typename Fill>
+void forEachSlotRun(std::vector<uint32_t>& slots, Fill fill)
+{
+    std::sort(slots.begin(), slots.end());
+    slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+    for (size_t at = 0; at < slots.size();)
+    {
+        size_t end = at + 1;
+        while (end < slots.size() && slots[end] == slots[end - 1] + 1)
+        {
+            ++end;
+        }
+        fill(slots[at], uint32_t(end - at));
+        at = end;
+    }
+    slots.clear();
+}
 
 struct GpuAtmosphere;
 

@@ -85,6 +85,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("macoit weights", ResultScope::Frame);
     graph.addResult("selection list", ResultScope::Frame);
     graph.addResult("selection mask", ResultScope::Frame);
+    graph.addResult("selection tiles", ResultScope::Frame); // stale words hold an older stamp: never cleared
     graph.addResult("ui depth", ResultScope::Frame);
     graph.addResult("transmittance lut", ResultScope::UntilChanged); // see invalidateAtmosphereTables()
     graph.addResult("multiscatter lut", ResultScope::UntilChanged);
@@ -126,7 +127,7 @@ void declareSceneGraph(FrameGraph& graph)
     // The cascades, before the cull that reads them.
     graph.addPass("shadow fit", { { ResultShadowViews, ComputeRead | ComputeWrite | Keep } });
     // What the cached maps show of each texture, into the texture feedback (asrShadowDemandC).
-    graph.addPass("shadow demand", { { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
+    graph.addPass("shadow demand", { { ResultShadowViews, CopyWrite | ComputeRead | ComputeWrite | Keep }, // clears new slots' demand first
                                      { ResultTextureFeedback, ComputeWrite | Keep } });
     // Each instance's LOD, read by every cull below; a changed one marks its cached shadow dirty.
     graph.addPass("lod select", { { ResultSceneData, ComputeRead },
@@ -186,7 +187,9 @@ void declareSceneGraph(FrameGraph& graph)
                                  { ResultVisibleClusters, VertexRead },
                                  { ResultVisibility, ColorTarget | Keep },
                                  { ResultDepth, DepthTarget | Keep } });
-    graph.addPass("pyramid final", { { ResultDepth, ComputeRead }, { ResultDepthPyramid, ComputeWrite | Keep } });
+    graph.addPass("pyramid final", { { ResultDepth, ComputeRead },
+                                     { ResultDrawArguments, ComputeRead | Keep }, // nothing drawn late: it skips itself
+                                     { ResultDepthPyramid, ComputeWrite | Keep } });
     // Moving casters after the final depth (asrShadowReceiversC.glsl): drawn into a cascade
     // only where a visible pixel reads it, then skinned if nothing else asked.
     graph.addPass("shadow receivers", { { ResultDepth, ComputeRead | Keep },
@@ -226,7 +229,8 @@ void declareSceneGraph(FrameGraph& graph)
                                      { ResultShadowViews, VertexRead | FragmentRead | FragmentWrite | Keep },
                                      { ResultShadowLists, VertexRead },
                                      { ResultSunShadow, DepthTarget | Keep },
-                                     { ResultSunOpacity, ColorTarget | Keep } });
+                                     { ResultSunOpacity, ColorTarget | Keep },
+                                     { ResultTextureFeedback, FragmentWrite | Keep } }); // moving casters' demand (S7)
     graph.addPass("shadow opacity levels", { { ResultShadowViews, ComputeRead }, // receivers: the tiles to build
                                              { ResultSunOpacity, ComputeRead },
                                              { ResultOpacityLevels, ComputeWrite } });
@@ -286,7 +290,8 @@ void declareSceneGraph(FrameGraph& graph)
                                       { ResultDrawArguments, Indirect | Keep },
                                       { ResultSelectionList, VertexRead },
                                       { ResultDepth, FragmentRead | Keep },
-                                      { ResultSelectionMask, ColorTarget } });
+                                      { ResultSelectionMask, ColorTarget },
+                                      { ResultSelectionTiles, FragmentWrite } });
     // The final opaque depth into the window-sized UI depth, in the world view, which the
     // UI's world part then tests against, as OpenGL's render_hud_elements() does.
     graph.addPass("ui depth", { { ResultDepth, FragmentRead | Keep }, { ResultUIDepth, DepthTarget } });

@@ -42,6 +42,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -212,12 +213,15 @@ public:
     // comes back only once the frames that may draw it have finished.
     uint32_t freeSlots();
 
-    // Main thread. Where to write an upload's rows, rowBytes each and tightly packed,
-    // usually straight into the ring. Write all of them, then call finishUpload(), with
-    // no other call to this queue in between. Returns nullptr for slot 0, which still
-    // needs its finishUpload().
-    uint8_t* beginUpload(uint32_t slot, uint32_t level, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
-                         uint32_t rowBytes);
+    // Main thread. Starts an upload of `height` rows, rowBytes each: write every row where
+    // uploadRow() says, then call finishUpload(), with no other call to this queue in
+    // between. Returns false for slot 0, which has nowhere to write but still needs its
+    // finishUpload().
+    bool beginUpload(uint32_t slot, uint32_t level, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+                     uint32_t rowBytes);
+    // Where row `row` of the open upload goes: usually straight into the ring; when it has
+    // no room, a ring piece's worth of staging, freed as soon as the ring takes it (F14).
+    uint8_t* uploadRow(uint32_t row);
     void finishUpload();
 
     // Main thread. Copies the pixels, so the caller can free them at once.
@@ -259,11 +263,13 @@ public:
     bool compressionSupported() const { return mCompression.load(std::memory_order_relaxed); }
 
 private:
-    // A command behind an upload that found no room, with that upload's pixels.
+    // A command behind an upload that found no room, with that upload's pixels: in pieces
+    // of pieceRows rows, as the ring takes them, each freed once it is in the ring.
     struct Waiting
     {
         TextureCommand command;
-        std::vector<uint8_t> pixels;
+        std::vector<std::unique_ptr<uint8_t[]>> pieces;
+        uint32_t pieceRows = 1;
         uint32_t rowBytes = 0;
         uint32_t rowsDone = 0;
     };

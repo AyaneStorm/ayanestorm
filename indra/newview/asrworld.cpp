@@ -242,7 +242,7 @@ struct MaterialKey
 {
     F32 values[40];
     U32 planar;
-    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8
+    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8 | glow (8 bits) << 16
     const LLViewerTexture* image;
     const LLViewerTexture* maps[asr::MATERIAL_EXTRA_MAPS];
     asr::TextureAnimDesc anim;
@@ -968,7 +968,8 @@ MaterialKey materialKey(const asr::MaterialDesc& desc, const LLViewerTexture* im
     add(&desc.envIntensity, 1);
     llassert(value == key.values + LL_ARRAY_SIZE(key.values));
     key.planar = desc.planar ? 1 : 0;
-    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2) | (desc.linearColor ? 1u << 8 : 0);
+    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2) | (desc.linearColor ? 1u << 8 : 0) |
+                   (U32(llround(llclamp(desc.glow, 0.f, 1.f) * 255.f)) << 16); // glow as the viewer stores it, in 8 bits
     key.image = image;
     for (U32 i = 0; i < asr::MATERIAL_EXTRA_MAPS; ++i)
     {
@@ -1487,6 +1488,8 @@ bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& ima
 
         fillLegacyLighting(material, maps, volume, index, te, params, flags);
     }
+    // The face's own glow, on every kind of face (audit M6): bloom reads it from the image's alpha.
+    material.glow = llclamp(te->getGlow(), 0.f, 1.f);
 
     // A surface that is fully transparent is there to be clicked, not seen. A glTF mask keeps
     // a texel whose alpha is not below its cutoff, so with cutoff 0 even alpha 0 is solid

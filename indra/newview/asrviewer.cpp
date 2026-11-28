@@ -586,10 +586,11 @@ public:
 
         // Written once, usually straight into the memory the GPU copies from.
         asr::TextureQueue& textures = sDevice->textures();
-        U8* target = textures.beginUpload(slot, level, x, y, width, height, U32(targetRow));
+        const bool open = textures.beginUpload(slot, level, x, y, width, height, U32(targetRow));
         const U8* source = static_cast<const U8*>(pixels);
-        for (U32 row = 0; target && row < height; ++row)
+        for (U32 row = 0; open && row < height; ++row)
         {
+            U8* target = textures.uploadRow(row); // the ring, or staging the ring frees as it takes it
             if (sourceBytes == targetBytes)
             {
                 memcpy(target, source, targetRow);
@@ -605,7 +606,6 @@ public:
                 }
             }
             source += sourceRow;
-            target += targetRow;
         }
         textures.finishUpload();
     }
