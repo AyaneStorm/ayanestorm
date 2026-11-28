@@ -69,7 +69,9 @@ constexpr uint32_t FRAMES_IN_FLIGHT = 2;
 constexpr uint64_t UPLOAD_ALIGNMENT = 16;
 
 // The UI samples textures in fragment shaders, and the scene resolve in compute.
-constexpr VkPipelineStageFlags2 TEXTURE_READ_STAGES = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+// Vertex too: star sprites test cloud cover in their vertex shader (asrSkyStarsV cloudShape).
+constexpr VkPipelineStageFlags2 TEXTURE_READ_STAGES = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                                                      | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
 constexpr VkFormat VISIBILITY_FORMAT = VK_FORMAT_R32_UINT;
 constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
@@ -135,8 +137,9 @@ bool hasRequiredFeatures(VkPhysicalDevice gpu)
     return v13.dynamicRendering && v13.synchronization2 && v13.shaderDemoteToHelperInvocation && v12.timelineSemaphore &&
            v12.descriptorIndexing && v12.bufferDeviceAddress && v12.descriptorBindingPartiallyBound &&
            v12.descriptorBindingSampledImageUpdateAfterBind && v12.shaderSampledImageArrayNonUniformIndexing && v12.shaderOutputLayer &&
-           limits.maxPerStageDescriptorUpdateAfterBindSampledImages >= MAX_TEXTURES &&
-           limits.maxDescriptorSetUpdateAfterBindSampledImages >= MAX_TEXTURES;
+           // The layout's whole count: set 0's table and set 1's sampled images.
+           limits.maxPerStageDescriptorUpdateAfterBindSampledImages >= MAX_TEXTURES + SCENE_SAMPLED_BINDINGS &&
+           limits.maxDescriptorSetUpdateAfterBindSampledImages >= MAX_TEXTURES + SCENE_SAMPLED_BINDINGS;
 }
 
 VkBlendFactor toVulkan(UIBlendFactor factor)
@@ -172,6 +175,7 @@ struct GpuChoice
 {
     VkPhysicalDevice gpu = VK_NULL_HANDLE;
     uint32_t queueFamily = 0;
+    uint32_t timestampBits = 0; // the queue's valid timer bits, 0 for no pass timers
     uint32_t memoryHeap = 0; // the largest device-local heap
     DeviceInfo info;
 };
@@ -204,7 +208,9 @@ GpuChoice chooseGpu(VkInstance instance, CanPresent canPresent)
         vkGetPhysicalDeviceQueueFamilyProperties(gpu, &queueCount, queues.data());
         for (uint32_t i = 0; i < queueCount; ++i)
         {
-            if ((queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && canPresent(gpu, i))
+            // One queue draws, computes and presents.
+            const VkQueueFlags needed = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+            if ((queues[i].queueFlags & needed) == needed && canPresent(gpu, i))
             {
                 const int score = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
                 if (score > bestScore)
@@ -212,6 +218,7 @@ GpuChoice chooseGpu(VkInstance instance, CanPresent canPresent)
                     bestScore = score;
                     choice.gpu = gpu;
                     choice.queueFamily = i;
+                    choice.timestampBits = queues[i].timestampValidBits;
                     choice.info.name = properties.deviceName;
                     choice.info.vendor = vendorName(properties.vendorID);
                 }
@@ -720,6 +727,7 @@ private:
         }
         mGpu = choice.gpu;
         mQueueFamily = choice.queueFamily;
+        mTimestampMask = choice.timestampBits >= 64 ? ~0ull : (1ull << choice.timestampBits) - 1ull;
         mMemoryHeap = choice.memoryHeap;
         mInfo = choice.info;
         return true;
@@ -4671,7 +4679,9 @@ private:
                 mSceneFrameStats.passCount = timed;
                 for (uint32_t i = 0; i < timed; ++i)
                 {
-                    recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], double(times[i + 1] - times[i]) * mTimestampMilliseconds, 0.0);
+                    // Masked, so a short timer that wraps still gives the time between.
+                    const uint64_t ticks = (times[i + 1] - times[i]) & mTimestampMask;
+                    recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], double(ticks) * mTimestampMilliseconds, 0.0);
                 }
             }
             vmaInvalidateAllocation(mAllocator, mSceneReadback[slot].allocation, 0, sizeof(GpuSceneCounts));
@@ -4702,6 +4712,10 @@ private:
             mSceneFrameStats.guardBits |= counts->guardBits;
             mSceneFrameStats.guardPixels += counts->guardPixels;
             mSceneFrameStats.guardValue = std::max(mSceneFrameStats.guardValue, counts->guardValue);
+            if (counts->dropped != 0 && mSceneFrameStats.droppedEntries == 0)
+            {
+                std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
+            }
             mSceneFrameStats.droppedEntries += counts->dropped;
             mSceneFrameStats.skinAuditSamples += counts->skinAuditSamples;
             mSceneFrameStats.skinAuditErrors += counts->skinAuditErrors;
@@ -4765,9 +4779,13 @@ private:
         mRecordTime = std::chrono::steady_clock::now(); // what avatars' motion is carried on to
 
         const uint32_t firstQuery = slot * (MAX_TIMED_PASSES + 1);
-        const uint32_t passes = std::min(mGraph.passCount(), MAX_TIMED_PASSES);
-        vkCmdResetQueryPool(commands, mSceneQueries, firstQuery, MAX_TIMED_PASSES + 1);
-        vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mSceneQueries, firstQuery);
+        // No pass timers on a queue without valid timer bits; the frame's counts still come back.
+        const uint32_t passes = mTimestampMask != 0 ? std::min(mGraph.passCount(), MAX_TIMED_PASSES) : 0;
+        if (passes != 0)
+        {
+            vkCmdResetQueryPool(commands, mSceneQueries, firstQuery, MAX_TIMED_PASSES + 1);
+            vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mSceneQueries, firstQuery);
+        }
         for (uint32_t i = 0; i < mGraph.passCount(); ++i)
         {
             mDiagnostics.checkpoint(commands, mGraph.passId(i), mGraph.passName(i));
@@ -5375,6 +5393,7 @@ private:
     float mUIWorldToWindow[16]{};  // this frame's, see uiWorldToWindow()
     VkQueryPool mSceneQueries = VK_NULL_HANDLE;
     float mTimestampMilliseconds = 0.f;
+    uint64_t mTimestampMask = 0; // the timer's valid bits; 0 when the queue has no timers
     float mMaxAnisotropy = 1.f; // the device's; 1 when it has no anisotropic filtering
     float mAnisotropy = 1.f;    // the samplers'
     SceneStats mSceneFrameStats;

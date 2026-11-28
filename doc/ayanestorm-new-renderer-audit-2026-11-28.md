@@ -138,4 +138,17 @@ The existing Vulkan harness also ran `--scene --contact-test --validate --second
 4. Measure opacity storage, cross-cascade filtering, OIT tail sparsity and skin caches on representative scenes before changing representations. Include low-sun hair, high canopy, transparent receivers over sky, crowds, 4K full sky, texture-streaming teleport and rapid UI/camera motion.
 5. Record GPU/driver/backend, drawable and world viewport size, resolution scale, cascade count/reach, sun angle, alpha content, exposure/AA, frame cap, warm-up and residency state. Use fixed camera paths and paired runs. Report per-pass GPU ms, presented-frame intervals and p50/p95/p99, main-thread/state age, upload queue age, CPU and GPU peak bytes including retired allocations, dropped work, and image differences. Whole-frame FPS alone cannot settle any one item. Do not accept a speedup obtained by silently dropping casters, lowering resident detail, or increasing input age.
 
+## Fixed, 28 November 2026 evening
+
+Each claim below was checked in the current code before changing it. Tested in `asrenderer_test` on Vulkan (3080 Ti) and Metal (M4): `--selftest` and `--scene --contact-test --validate`, all passed, 0 validation errors (Metal API and GPU validation). The viewer is not built.
+
+* **R2:** each kind's resolve groups fill rows of `RESOLVE_DISPATCH_WIDTH` (256): the classify keeps the true tile count in the header's fourth word and grows x and y with `atomicMax`; the resolve skips groups past the count. A 4K full sky is 507 rows. Not exercised against a 65,535 limit: the 3080 Ti allows 2³¹ along x.
+* **R3:** the twin material test now checks which four entries are written (main and twin instance and binding, no geometry table), that the twin points back to its main on the same chain with its own LOD, and that the twin's instance has the new material.
+* **R4:** `turnAway()` records the frame's first refusal in `GpuSceneCounts::droppedFirst` (site, cull phase, list, slot asked, room, instance, cluster or group); the viewer warning prints it.
+* **R5:** Metal binds the sky-view table at 17 in the Mac OIT colour encoder; the graph declares its fragment read.
+* **R6:** `TEXTURE_READ_STAGES` includes the vertex stage.
+* **R7:** Metal `createShadows` checks the three depth states, the contact buffer and every frame slot's dirty spheres, each with its own error.
+* **R8:** the queue must have compute too; pass timers are skipped when the queue has no valid timer bits, and wrap with a mask otherwise; the sampled-image limits are checked against the table plus set 1's 10.
+* **S3, S8, first part:** blended clusters the camera cull accepts mark their bound, with `SHADOW_RECEIVER_REACH`, into every cascade's receiver tiles (`markBlendedReceivers()`), so glass over the sky gets its moving casters and its opacity level tiles. Still open from S3: the receiver reach does not cover the opacity levels' trilinear footprint or a redirected read's coarser reach in the finer map.
+
 Earlier documents retain useful reproduction setups: [shadow comparison](ayanestorm-otherviewer-shadow-comparison-2026-11-28.md), [commit-specific shadow review](ayanestorm-shadow-fixes-review-2026-11-28.md), [renderer performance follow-up](ayanestorm-new-renderer-performance-followup.md), and [P4 implementation plan](ayanestorm-new-renderer-p4-plan.md). Recheck current code before carrying an older defect or timing forward.

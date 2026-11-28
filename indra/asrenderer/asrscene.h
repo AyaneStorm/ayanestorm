@@ -585,8 +585,12 @@ struct GpuSceneCounts
     // more than one cascade, once per further cascade (asrenderer_test's shadow line).
     uint32_t shadowViewTriangles[2][SHADOW_CASCADES];
     uint32_t shadowRepeatTriangles[2];
+    // The frame's first refusal by a full list (turnAway() in asrSceneCullC.glsl): site
+    // (bits 0-7, DROP_*), cull phase (8-15) and list (16-), then the slot asked for, the
+    // room, the instance and the cluster or group. [5] is unused.
+    uint32_t droppedFirst[6];
 };
-static_assert(sizeof(GpuSceneCounts) == 2056, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2080, "shaders read this layout");
 
 // One shadow view, written by the shadow fit pass. Positions are relative to the camera, as
 // scenePosition() places vertices, so a far region keeps its precision.

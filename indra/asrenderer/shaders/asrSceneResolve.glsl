@@ -564,7 +564,13 @@ vec4 terrainColor(ivec2 pixel, Terrain terrain, vec3 region, vec3 regionDx, vec3
 void main()
 {
     ViewRef view = ViewRef(push.view);
-    const uint packedTile = ResolveTilesRef(view.resolveTiles).tiles[RESOLVE_KIND * tileCapacity(view) + gl_WorkGroupID.x];
+    ResolveTilesRef tiles = ResolveTilesRef(view.resolveTiles);
+    const uint tile = gl_WorkGroupID.y * RESOLVE_DISPATCH_WIDTH + gl_WorkGroupID.x;
+    if (tile >= tiles.dispatches[RESOLVE_KIND * 4u + 3u]) // the last row's end
+    {
+        return;
+    }
+    const uint packedTile = tiles.tiles[RESOLVE_KIND * tileCapacity(view) + tile];
     const ivec2 pixel = ivec2(uvec2(packedTile & 0xFFFFu, packedTile >> 16) * RESOLVE_GROUP_SIZE + gl_LocalInvocationID.xy);
     if (pixel.x >= int(view.pixelSize.x) || pixel.y >= int(view.pixelSize.y))
     {

@@ -4453,7 +4453,12 @@ void logCounts()
         }
         if (stats.droppedEntries != 0)
         {
-            LL_WARNS("ASRenderer") << "full cull lists turned away " << stats.droppedEntries << " entries since the start" << LL_ENDL;
+            // The first: site (1 draw, 2 selected, 3 retest, 4 group, 5 shadow, 6 shadow group),
+            // cull phase and list, then the slot asked for against the room, and the entry.
+            const uint32_t* first = stats.droppedFirst;
+            LL_WARNS("ASRenderer") << "full cull lists turned away " << stats.droppedEntries << " entries since the start; first: site "
+                                   << (first[0] & 0xFF) << " phase " << ((first[0] >> 8) & 0xFF) << " list " << (first[0] >> 16)
+                                   << " slot " << first[1] << " of " << first[2] << ", instance " << first[3] << " id " << first[4] << LL_ENDL;
         }
         size_t terrainPatches = 0;
         U32 terrainDrawn = 0;

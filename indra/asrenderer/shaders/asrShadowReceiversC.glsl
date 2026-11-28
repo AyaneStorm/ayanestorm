@@ -7,8 +7,8 @@
  * surface reads in that cascade is not drawn there. A workgroup gathers its marks in shared
  * memory, then adds them with one atomic per word.
  *
- * Mac OIT's layers are not in the depth: a blended layer over the sky marks nothing, so a
- * moving caster's shadow on it alone is not drawn.
+ * Mac OIT's layers are not in the depth: the camera cull marks their clusters' bounds
+ * before this pass (markBlendedReceivers() in asrSceneCullC.glsl).
  */
 #version 460
 #extension GL_GOOGLE_include_directive : require

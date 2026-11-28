@@ -77,6 +77,7 @@ layout(buffer_reference, std430) buffer CountsRef
     WorkCount shadowMovingGroups;
     uint shadowViewTriangles[2][SHADOW_CASCADES]; // see drawShadow()
     uint shadowRepeatTriangles[2];
+    uint droppedFirst[6]; // see GpuSceneCounts
 };
 
 const uint MACOIT_GATE = 6u;
@@ -195,9 +196,25 @@ float scaleBoundOf(Instance instance)
 // twice: the count is at the room or above while any thread is taking an add back.
 const uint TAKE_BACK = 0xFFFFFFFFu; // adds as minus one
 
-void turnAway(CountsRef counts)
+// Where a refusal happened, GpuSceneCounts::droppedFirst.
+const uint DROP_DRAW = 1u;
+const uint DROP_SELECTED = 2u;
+const uint DROP_RETEST = 3u;
+const uint DROP_GROUP = 4u;
+const uint DROP_SHADOW = 5u;
+const uint DROP_SHADOW_GROUP = 6u;
+
+// The first refusal of the frame also records what was refused and where (audit R4).
+void turnAway(CountsRef counts, uint site, uint list, uint slot, uint room, uint instanceIndex, uint id)
 {
-    atomicAdd(counts.dropped, 1u);
+    if (atomicAdd(counts.dropped, 1u) == 0u)
+    {
+        counts.droppedFirst[0] = site | (push.phase << 8) | (list << 16);
+        counts.droppedFirst[1] = slot;
+        counts.droppedFirst[2] = room;
+        counts.droppedFirst[3] = instanceIndex;
+        counts.droppedFirst[4] = id;
+    }
 }
 
 // Where a list's room ends: where the next one starts.
@@ -221,7 +238,7 @@ void draw(ViewRef view, Instance instance, uint instanceIndex, uint clusterId, u
         if (slot >= room - earlyCount)
         {
             atomicAdd(counts.late[list].instanceCount, TAKE_BACK);
-            turnAway(counts);
+            turnAway(counts, DROP_DRAW, list, earlyCount + slot, room, instanceIndex, clusterId);
             return;
         }
         if (slot == 0u)
@@ -236,7 +253,7 @@ void draw(ViewRef view, Instance instance, uint instanceIndex, uint clusterId, u
         if (slot >= room)
         {
             atomicAdd(counts.early[list].instanceCount, TAKE_BACK);
-            turnAway(counts);
+            turnAway(counts, DROP_DRAW, list, slot, room, instanceIndex, clusterId);
             return;
         }
         visible.items[view.listBase[list] + slot] = ListEntry(instanceIndex, clusterId);
@@ -255,7 +272,7 @@ void addSelected(ViewRef view, Instance instance, uint instanceIndex, Geometry g
     if (stored < geometry.clusterCount)
     {
         atomicAdd(counts.selection.instanceCount, stored - geometry.clusterCount); // gives the rest back
-        turnAway(counts);
+        turnAway(counts, DROP_SELECTED, 0u, first + geometry.clusterCount, view.selectionEnd, instanceIndex, geometry.clusterCount);
     }
     ListWriteRef selection = ListWriteRef(view.selection);
     for (uint i = 0u; i < stored; ++i)
@@ -272,7 +289,7 @@ void retest(ViewRef view, uint instanceIndex, uint clusterId)
     if (slot >= view.visibleEnd + view.groupEnd + view.instanceEnd)
     {
         atomicAdd(counts.retest.entries, TAKE_BACK);
-        turnAway(counts);
+        turnAway(counts, DROP_RETEST, 0u, slot, view.visibleEnd + view.groupEnd + view.instanceEnd, instanceIndex, clusterId);
         return;
     }
     if ((slot & 63u) == 0u)
@@ -293,7 +310,7 @@ void addGroup(ViewRef view, uint instanceIndex, uint groupId)
     if (slot >= view.groupEnd - base)
     {
         atomicAdd(counts.groupWork[work].entries, TAKE_BACK);
-        turnAway(counts);
+        turnAway(counts, DROP_GROUP, 0u, base + slot, view.groupEnd, instanceIndex, groupId);
         return;
     }
     if (slot % GROUPS_PER_WORKGROUP == 0u)
@@ -340,6 +357,31 @@ uint chooseGeometry(ViewRef view, Instance instance, float scaleBound)
     return geometryAtDistance(view, instance, scaleBound, distance(center, view.camera.xyz));
 }
 
+// A blended cluster the camera shows: Mac OIT shades its layers with the shadow maps, but
+// they are not in the depth asrShadowReceiversC.glsl reads, so glass over the sky marked
+// nothing, its moving casters were not drawn and its opacity levels not built (audit S3,
+// S8). Its bound marks the receiver tiles of every cascade it touches, with the filter's
+// reach. The shadow fit cleared them before this cull.
+void markBlendedReceivers(ViewRef view, vec3 relative, float radius)
+{
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    const uint count = view.shadowCascades == 0u ? 0u : min(shadows.count, SHADOW_CASCADES);
+    const float size = view.shadowResolution;
+    const float tile = size / float(SHADOW_TILES);
+    for (uint v = 0u; v < count; ++v)
+    {
+        const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
+        const float reach = radius / shadows.views[v].lightDirection.w + SHADOW_RECEIVER_REACH;
+        const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
+        const int first = max(int(floor((at.y - reach) / tile)), 0);
+        const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
+        for (int row = first; row <= last && columns != 0u; ++row)
+        {
+            atomicOr(shadows.receivers[v * SHADOW_TILES + uint(row)], columns);
+        }
+    }
+}
+
 void testCluster(ViewRef view, Instance instance, uint instanceIndex, uint clusterId, vec3 camera, float scaleBound)
 {
     const Cluster cluster = ClustersRef(push.clusters).items[clusterId];
@@ -356,6 +398,10 @@ void testCluster(ViewRef view, Instance instance, uint instanceIndex, uint clust
     if (!hiddenByPyramid(view, center, radius))
     {
         draw(view, instance, instanceIndex, clusterId, cluster.triangles);
+        if ((instance.flags & INSTANCE_BLENDED) != 0u && (earlyPhase() || latePhase()))
+        {
+            markBlendedReceivers(view, center - view.camera.xyz, radius);
+        }
     }
     else if (earlyPhase())
     {
@@ -486,7 +532,7 @@ void drawShadow(ViewRef view, Instance instance, uint instanceIndex, uint cluste
     if (used + wanted > room)
     {
         atomicAdd(counts.shadowUsed[list], 0u - wanted);
-        turnAway(counts);
+        turnAway(counts, DROP_SHADOW, list, used + wanted, room, instanceIndex, clusterId);
         return;
     }
     const bool moving = movingCaster(instance);
@@ -529,7 +575,7 @@ void addShadowGroup(ViewRef view, uint instanceIndex, uint groupId, uint views, 
         {
             atomicAdd(counts.shadowGroups.entries, TAKE_BACK);
         }
-        turnAway(counts);
+        turnAway(counts, DROP_SHADOW_GROUP, moving ? 1u : 0u, slot + staticUsed, view.shadowGroupEnd, instanceIndex, groupId);
         return;
     }
     if (slot % GROUPS_PER_WORKGROUP == 0u)

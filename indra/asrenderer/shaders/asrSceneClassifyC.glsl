@@ -68,11 +68,13 @@ void main()
     {
         if ((sharedKinds & (1u << kind)) != 0u)
         {
-            const uint slot = atomicAdd(tiles.dispatches[kind * 4u], 1u);
+            const uint slot = atomicAdd(tiles.dispatches[kind * 4u + 3u], 1u);
             tiles.tiles[kind * capacity + slot] = packed;
-            // Every tile writes the same 1s, so the order does not matter.
-            tiles.dispatches[kind * 4u + 1u] = 1u;
-            tiles.dispatches[kind * 4u + 2u] = 1u;
+            // The largest slot sets the grid: full rows of RESOLVE_DISPATCH_WIDTH, the last
+            // one partial, which the resolve skips past the count.
+            atomicMax(tiles.dispatches[kind * 4u], min(slot + 1u, RESOLVE_DISPATCH_WIDTH));
+            atomicMax(tiles.dispatches[kind * 4u + 1u], slot / RESOLVE_DISPATCH_WIDTH + 1u);
+            atomicMax(tiles.dispatches[kind * 4u + 2u], 1u);
         }
     }
 }

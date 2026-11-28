@@ -737,8 +737,29 @@ private:
         for (id<MTLBuffer> __strong& spheres : mShadowDirty)
         {
             spheres = createSceneBuffer(SHADOW_MAX_DIRTY * 16, MemoryCategory::Staging, "shadow dirty spheres", true);
+            if (!spheres)
+            {
+                error = "cannot create the shadow dirty spheres";
+                return false;
+            }
         }
-        return mShadowPipeline && mShadowMaskedPipeline && mShadowOpacityPipeline && mShadowShiftPipeline && mShadowViews && mShadowDirty[FRAMES_IN_FLIGHT - 1];
+        if (!mShadowPipeline || !mShadowMaskedPipeline || !mShadowOpacityPipeline || !mShadowShiftPipeline)
+        {
+            return false; // the pipeline said why
+        }
+        // Every frame records all of these, the contact buffer too (asrContactSetupC writes its
+        // header before it looks at the light).
+        if (!mShadowOpacityDepthState || !mShadowDepthState || !mShadowShiftDepthState)
+        {
+            error = "cannot create the shadow depth states";
+            return false;
+        }
+        if (!mShadowViews || !mContactShadows)
+        {
+            error = !mShadowViews ? "cannot create the shadow views" : "cannot create the contact shadow buffer";
+            return false;
+        }
+        return true;
     }
 
     // The working map and the static cache, mWantedShadowSize across; remade when that
@@ -1369,6 +1390,7 @@ private:
             // air in front over each layer, from the aerial perspective volume.
             [draw setFragmentTexture:mMacOIT.moments atIndex:4];
             [draw setFragmentTexture:mMacOIT.tailDepth atIndex:5];
+            [draw setFragmentTexture:mSky.skyView atIndex:17]; // shiny layers reflect the sky
             [draw setFragmentTexture:mSky.aerial atIndex:18];
             [draw setFragmentTexture:mSunShadow atIndex:20]; // asrShadow.glsl
             [draw setFragmentTexture:mSunOpacity atIndex:22];
@@ -2501,6 +2523,10 @@ private:
             mSceneFrameStats.guardBits |= counts->guardBits;
             mSceneFrameStats.guardPixels += counts->guardPixels;
             mSceneFrameStats.guardValue = std::max(mSceneFrameStats.guardValue, counts->guardValue);
+            if (counts->dropped != 0 && mSceneFrameStats.droppedEntries == 0)
+            {
+                std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
+            }
             mSceneFrameStats.droppedEntries += counts->dropped;
             mSceneFrameStats.skinAuditSamples += counts->skinAuditSamples;
             mSceneFrameStats.skinAuditErrors += counts->skinAuditErrors;

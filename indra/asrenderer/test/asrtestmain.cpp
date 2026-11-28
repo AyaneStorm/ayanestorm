@@ -2550,6 +2550,23 @@ void testSkinStore()
     tubeEntry = writtenEntry<asr::GpuInstance>(store, asr::SceneTable::Instances, tubeId);
     expect(tubeEntry && tubeEntry->binding == bindingId && tubeEntry->material == 3, "a skinned instance set again keeps its binding");
     expect(store.writes().size() == 4, "and writes only its instance and binding, and its shadow twin's");
+    // Which four: the main's and the twin's instance and binding, nothing of the geometry.
+    bool onlyEntries = true;
+    for (const asr::SceneWrite& write : store.writes())
+    {
+        onlyEntries = onlyEntries && (write.table == asr::SceneTable::Instances || write.table == asr::SceneTable::Bindings);
+    }
+    expect(onlyEntries, "no geometry is written again for a new material");
+    const asr::GpuBinding* mainBinding = writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, bindingId);
+    const asr::GpuBinding* twinBinding = mainBinding && mainBinding->twin != 0
+                                             ? writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, mainBinding->twin) : nullptr;
+    expect(twinBinding && twinBinding->twinOf == bindingId && twinBinding->source == mainBinding->source &&
+               twinBinding->target != mainBinding->target,
+           "the twin binding points back to its main, on the same chain, with its own LOD");
+    const asr::GpuInstance* twinInstance = twinBinding && twinBinding->instance != tubeId
+                                               ? writtenEntry<asr::GpuInstance>(store, asr::SceneTable::Instances, twinBinding->instance) : nullptr;
+    expect(twinInstance && twinInstance->material == 3 && twinInstance->binding == mainBinding->twin,
+           "the twin's own instance casts with the new material");
 
     // Out of view, an avatar gives back its skinned copies; back in view it gets them again.
     const uint64_t liveBefore = store.rangeLive(asr::SceneTable::SkinnedPositions);

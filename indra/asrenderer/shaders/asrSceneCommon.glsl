@@ -379,10 +379,13 @@ const uint RESOLVE_KIND_TERRAIN = 2u;
 const uint RESOLVE_KINDS = 3u;
 const uint RESOLVE_KIND_SLOTS = 4u;   // dispatches the header holds
 const uint RESOLVE_GROUP_SIZE = 8u;   // a tile's side, as asrscene.h
+// A kind's groups fill rows of this many: one row of a 4K sky's 129,600 tiles would pass
+// the 65,535 groups a device may allow along x.
+const uint RESOLVE_DISPATCH_WIDTH = 256u;
 layout(buffer_reference, std430) buffer ResolveTilesRef
 {
-    // Per kind, 4 words: tiles, then 1 and 1 once there is one, then unused. Plain words, as
-    // Metal has no atomics on a vector's element.
+    // Per kind, 4 words: groups along x, rows, 1 once there is a tile, then the tile count.
+    // Plain words, as Metal has no atomics on a vector's element.
     uint dispatches[RESOLVE_KIND_SLOTS * 4u];
     uint tiles[];
 };

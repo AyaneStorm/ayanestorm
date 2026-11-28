@@ -98,7 +98,8 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addPass("cull early", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
                                   { ResultInstanceLods, ComputeRead },
                                   { ResultDepthPyramid, ComputeRead | PreviousFrame },
-                                  { ResultShadowViews, ComputeRead },
+                                  // Blended clusters in view mark receivers (markBlendedReceivers).
+                                  { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
                                   { ResultDrawArguments, ComputeWrite | Keep },
                                   { ResultVisibleClusters, ComputeWrite },
                                   { ResultRetestList, ComputeWrite },
@@ -108,6 +109,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addPass("groups early", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
                                     { ResultDepthPyramid, ComputeRead | PreviousFrame },
                                     { ResultGroupList, ComputeRead },
+                                    { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
                                     { ResultDrawArguments, Indirect | ComputeWrite | Keep },
                                     { ResultVisibleClusters, ComputeWrite | Keep },
                                     { ResultRetestList, ComputeWrite | Keep } });
@@ -130,12 +132,14 @@ void declareSceneGraph(FrameGraph& graph)
                                  { ResultInstanceLods, ComputeRead },
                                  { ResultDepthPyramid, ComputeRead },
                                  { ResultRetestList, ComputeRead },
+                                 { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
                                  { ResultDrawArguments, Indirect | ComputeWrite | Keep },
                                  { ResultVisibleClusters, ComputeWrite | Keep },
                                  { ResultGroupList, ComputeWrite | Keep } });
     graph.addPass("groups late", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
                                    { ResultDepthPyramid, ComputeRead },
                                    { ResultGroupList, ComputeRead },
+                                   { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
                                    { ResultDrawArguments, Indirect | ComputeWrite | Keep },
                                    { ResultVisibleClusters, ComputeWrite | Keep } });
     graph.addPass("skin vertices late", { { ResultSceneData, ComputeRead | ComputeWrite | Keep } });
@@ -310,6 +314,7 @@ void declareMacOIT(FrameGraph& graph)
                                     { ResultMacOITTailDepth, FragmentRead },
                                     { ResultExposure, FragmentRead },
                                     { ResultAerialLut, FragmentRead },
+                                    { ResultSkyViewLut, FragmentRead }, // shiny layers reflect the sky
                                     { ResultShadowViews, FragmentRead },
                                     { ResultSunShadow, FragmentRead },
                                     { ResultSunOpacity, FragmentRead },
