@@ -475,7 +475,7 @@ vec4 sampleLayer(ivec2 pixel, TerrainLayer layer, vec2 at, vec2 atDx, vec2 atDy)
     const vec2 uv = vec2(dot(layer.uvRow0, vec3(at, 1.0)), dot(layer.uvRow1, vec3(at, 1.0)));
     const vec2 uvDx = vec2(dot(layer.uvRow0.xy, atDx), dot(layer.uvRow1.xy, atDx));
     const vec2 uvDy = vec2(dot(layer.uvRow0.xy, atDy), dot(layer.uvRow1.xy, atDy));
-    return sampleBits(pixel, layer.texture, uv, uvDx, uvDy) * layer.color;
+    return tintBaseColor(sampleBits(pixel, layer.texture, uv, uvDx, uvDy), layer.color, true); // a glTF factor
 }
 
 // As pbrterrainUtilF.glsl's triplanar sampling: each plane's coordinates, flipped on the
@@ -517,7 +517,8 @@ vec4 sampleLayerPlanes(ivec2 pixel, Terrain terrain, uint index, vec3 region, ve
         {
             const uint slot = layer.texture & 0xFFFFFu;
             const uint sampler_index = (layer.texture >> 28) & 3u;
-            color += weight.z * textureLod(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(sampler_index)]), vec2(0.0), 0.0) * layer.color;
+            color += weight.z * tintBaseColor(textureLod(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(sampler_index)]), vec2(0.0), 0.0),
+                                              layer.color, true);
         }
     }
     return color;
@@ -707,7 +708,8 @@ void main()
         const vec2 faceDy = uvs * bary.ddy;
         const vec2 uvDx = vec2(dot(material.uvRow0.xy, faceDx), dot(material.uvRow1.xy, faceDx));
         const vec2 uvDy = vec2(dot(material.uvRow0.xy, faceDy), dot(material.uvRow1.xy, faceDy));
-        color = material.color * sampleBits(pixel, material.texture, uv, uvDx, uvDy);
+        color = tintBaseColor(sampleBits(pixel, material.texture, uv, uvDx, uvDy), material.color,
+                              (material.flags & MATERIAL_FLAG_LINEAR_COLOR) != 0u);
         if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
         {
             normalSample = sampleMap(pixel, material.maps[MATERIAL_MAP_NORMAL], faceUV, faceDx, faceDy);
@@ -775,17 +777,20 @@ void main()
         vec3 t0 = attributeNormal(tangentWords.x);
         vec3 t1 = attributeNormal(tangentWords.y);
         vec3 t2 = attributeNormal(tangentWords.z);
+        float jointSide = 1.0;
         if (skinned)
         {
             const Binding binding = BindingsRef(view.skinTables[SKIN_TABLE_BINDINGS]).items[instance.binding];
-            t0 = skinNormal(view, binding, i0, t0);
-            t1 = skinNormal(view, binding, i1, t1);
-            t2 = skinNormal(view, binding, i2, t2);
+            const vec4 s0 = skinTangent(view, binding, i0, t0);
+            t0 = s0.xyz;
+            t1 = skinTangent(view, binding, i1, t1).xyz;
+            t2 = skinTangent(view, binding, i2, t2).xyz;
+            jointSide = s0.w; // the first corner's: one side per triangle
         }
         const vec3 objectTangent = mat3(t0, t1, t2) * bary.weights;
         const vec3 worldTangent = vec3(dot(instance.rows[0].xyz, objectTangent), dot(instance.rows[1].xyz, objectTangent),
                                        dot(instance.rows[2].xyz, objectTangent));
-        float handedness = (tangentWords.x & 0x10000u) != 0u ? -1.0 : 1.0;
+        float handedness = ((tangentWords.x & 0x10000u) != 0u ? -1.0 : 1.0) * jointSide;
         handedness = (instance.flags & INSTANCE_FLIPPED) != 0u ? -handedness : handedness;
         worldNormal = applyNormalMap(worldNormal, worldTangent, handedness, normalSample.xyz * 2.0 - 1.0);
     }

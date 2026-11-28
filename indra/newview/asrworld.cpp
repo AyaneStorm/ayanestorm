@@ -91,6 +91,7 @@ bool get_hud_matrices(glm::mat4& proj, glm::mat4& model); // llviewerdisplay.cpp
 #include "llvosurfacepatch.h"
 #include "llvovolume.h"
 #include "llworld.h"
+#include "llenvironment.h"
 #include "noise.h"
 
 #include <algorithm>
@@ -240,7 +241,7 @@ struct MaterialKey
 {
     F32 values[40];
     U32 planar;
-    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2
+    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8
     const LLViewerTexture* image;
     const LLViewerTexture* maps[asr::MATERIAL_EXTRA_MAPS];
     asr::TextureAnimDesc anim;
@@ -963,7 +964,7 @@ MaterialKey materialKey(const asr::MaterialDesc& desc, const LLViewerTexture* im
     add(&desc.envIntensity, 1);
     llassert(value == key.values + LL_ARRAY_SIZE(key.values));
     key.planar = desc.planar ? 1 : 0;
-    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2);
+    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2) | (desc.linearColor ? 1u << 8 : 0);
     key.image = image;
     for (U32 i = 0; i < asr::MATERIAL_EXTRA_MAPS; ++i)
     {
@@ -1299,6 +1300,7 @@ void setMapTransform(asr::MaterialDesc::Map& map, const asr::MaterialDesc& mater
     {
         memcpy(map.uvRow0, material.uvRow0, sizeof(map.uvRow0));
         memcpy(map.uvRow1, material.uvRow1, sizeof(map.uvRow1));
+        map.animated = true; // the renderer animates these rows with the colour's
         return;
     }
     asr::uvTransformRows(cosf(rotation), sinf(rotation), repeatS, repeatT, offsetS, offsetT, map.uvRow0, map.uvRow1);
@@ -1395,6 +1397,7 @@ bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& ima
     {
         image = gltf->mBaseColorTexture.get();
         memcpy(material.color, gltf->mBaseColor.mV, sizeof(material.color));
+        material.linearColor = true; // glTF's factor is linear (audit M1)
         if (gltf->mAlphaMode == LLGLTFMaterial::ALPHA_MODE_OPAQUE)
         {
             // glTF's opaque mode ignores alpha, and OpenGL draws such a face whatever its
@@ -1437,7 +1440,11 @@ bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& ima
         // HUD groups: any alpha in texture or colour blends, never cut or dropped.
         const LLMaterialPtr params = volume->isHUDAttachment() ? LLMaterialPtr() : te->getMaterialParams();
         const U8 alphaMode = params.notNull() ? params->getDiffuseAlphaMode() : U8(LLMaterial::DIFFUSE_ALPHA_MODE_BLEND);
-        const bool textureAlpha = image && image->getComponents() == 4;
+        // As LLPipeline::getPoolTypeFromTE(): luminance-alpha images have alpha too (their
+        // second component samples as alpha, see textureDesc()), media faces' alpha is not used
+        // to blend (audit M9).
+        const bool textureAlpha = image && ((image->getComponents() == 4 && image->getType() != LLViewerTexture::MEDIA_TEXTURE) ||
+                                            image->getComponents() == 2);
         if (alphaMode == LLMaterial::DIFFUSE_ALPHA_MODE_MASK)
         {
             flags |= asr::INSTANCE_MASKED;
@@ -1471,8 +1478,11 @@ bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& ima
         fillLegacyLighting(material, maps, volume, index, te, params, flags);
     }
 
-    // A surface that is fully transparent is there to be clicked, not seen.
-    if (material.color[3] <= 0.f)
+    // A surface that is fully transparent is there to be clicked, not seen. A glTF mask keeps
+    // a texel whose alpha is not below its cutoff, so with cutoff 0 even alpha 0 is solid
+    // (audit M10): it is empty only when the factor alone is below the cutoff.
+    const bool gltfMask = gltf && (flags & asr::INSTANCE_MASKED) != 0;
+    if (gltfMask ? material.color[3] < material.alphaCutoff : material.color[3] <= 0.f)
     {
         return false;
     }
@@ -1817,6 +1827,43 @@ bool skinnable(const ShapeFace& face, const WorldObject& object)
 // smoothly and never overshoot. One seated on something moving keeps a short period and
 // is carried on instead: late, it would trail its seat.
 // LLVOAvatar::computeNeedsUpdate() reads these through ASRWorld::animationPeriod().
+// An avatar out of view whose shadow can still fall inside it (audit S1): its bound swept away
+// from the light that casts (the sun, else the moon) down to the land below it, tested
+// against the frustum in at most 16 steps, each sphere grown to close the gaps between them.
+// Not past the cascades' reach. A floor above the land only shortens the real shadow.
+bool shadowInView(LLViewerCamera* camera, const LLVector3& middle, F32 radius)
+{
+    static LLCachedControl<S32> shadowDetail(gSavedSettings, "RenderShadowDetail", 2);
+    if (shadowDetail() <= 0)
+    {
+        return false;
+    }
+    LLEnvironment& environment = LLEnvironment::instance();
+    LLVector3 light = environment.getSunDirection(); // towards the light
+    if (light.mV[VZ] <= 0.f)
+    {
+        light = environment.getMoonDirection();
+    }
+    if (light.mV[VZ] <= 0.f)
+    {
+        return false;
+    }
+    const F32 top = middle.mV[VZ] + radius - LLWorld::getInstance()->resolveLandHeightAgent(middle);
+    const F32 length = llmin(llmax(top, 0.f) / light.mV[VZ], asr::SHADOW_DISTANCE);
+    constexpr S32 MAX_STEPS = 16;
+    const S32 steps = llclamp(S32(ceilf(length / radius)), 1, MAX_STEPS);
+    const F32 step = length / F32(steps);
+    const F32 grown = radius + step * 0.5f;
+    for (S32 i = 1; i <= steps; ++i)
+    {
+        if (camera->sphereInFrustum(middle - light * (step * (F32(i) - 0.5f)), grown) != 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void setAnimationPeriods()
 {
     static LLCachedControl<U32> fullRate(gSavedSettings, "ASRendererFullRateAvatars", 16);
@@ -1861,8 +1908,11 @@ void setAnimationPeriods()
             inView = camera->sphereInFrustum(middle, radius) != 0;
 
             // Keep a margin for render-thread camera turns between viewer updates.
+            // Its shadow too, or a caster behind the camera under a low sun left its shadow
+            // on the floor in view parked (audit S1).
             const bool wanted = inView || avatar->isSelf() || !park || distance <= radius ||
-                sAvatarResidency.nearView((to / distance) * camera->getAtAxis(), radius / distance, halfCorner);
+                sAvatarResidency.nearView((to / distance) * camera->getAtAxis(), radius / distance, halfCorner) ||
+                shadowInView(camera, middle, radius);
             const bool resident = sAvatarResidency.keepResident(wanted, gFrameTimeSeconds, skeleton.nearViewAt);
             if (resident != skeleton.resident && skeleton.id != 0)
             {

@@ -62,8 +62,12 @@ void main()
 #ifndef OPACITY
     if (slot != 0u && vary_layer < 4u)
     {
-        // The level read, as giveFeedback() counts it: texels across the texture.
-        const float step = max(max(dot(uvDx, uvDx), dot(uvDy, uvDy)), 1e-30);
+        // The level read, as giveFeedback() counts it: texels across the texture. A masked
+        // caster reads 4 samples with half the gradients (below), so one level finer (audit M5).
+        const float footprint = vary_alpha.y > 0.0 && vary_alpha.y <= 1.0 ? 0.25 : 1.0;
+        const float anisotropy = max(ViewRef(push.view).anisotropy, 1.0);
+        const float step = max(max(max(dot(uvDx, uvDx), dot(uvDy, uvDy)) / (anisotropy * anisotropy), min(dot(uvDx, uvDx), dot(uvDy, uvDy))) * footprint,
+                               1e-30);
         const uint level = uint(clamp(ceil(-0.5 * log2(step)), 0.0, float(FEEDBACK_MAX_LEVEL)));
         const uint bit = 1u << ((vary_layer & 1u) * 16u + level);
         ShadowViewsRef shadows = ShadowViewsRef(ViewRef(push.view).shadowViews);

@@ -70,16 +70,17 @@ void main()
         corner = 3u - corner;
     }
     const uint vertex = clusterIndex(cluster.indices, triangle * 3u + corner);
+    const vec3 packed = packedPosition(cluster.positions, vertex);
 #ifdef SHADOW
-    gl_Position = shadowPosition(view, shadow.viewProjection, instance, packedPosition(cluster.positions, vertex));
+    gl_Position = shadowPosition(view, shadow.viewProjection, instance, packed);
 #else
-    gl_Position = scenePosition(view, instance, packedPosition(cluster.positions, vertex));
+    gl_Position = scenePosition(view, instance, packed);
 #endif
 
 #ifdef MASKED
     const Material material = MaterialsRef(push.materials).items[instance.material];
     WordsRef attributes = WordsRef(cluster.attributes);
-    const vec3 faceUV = vec3(uintBitsToFloat(attributes.words[vertex * 4u + 2u]), uintBitsToFloat(attributes.words[vertex * 4u + 3u]), 1.0);
+    const vec3 faceUV = vec3(vertexFaceUV(material, attributes, vertex, packed), 1.0);
     vary_uv = vec2(dot(material.uvRow0, faceUV), dot(material.uvRow1, faceUV));
     vary_texture = material.texture;
     vary_alpha = vec2(material.color.a, material.alphaCutoff);

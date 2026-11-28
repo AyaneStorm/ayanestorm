@@ -77,12 +77,21 @@ void declareSceneGraph(FrameGraph& graph)
 
     // The group passes read their dispatch size from the counts, so they take the draw
     // arguments as Indirect too.
-    graph.addPass("upload", { { ResultSceneData, CopyWrite | Keep }, { ResultDrawArguments, CopyWrite } });
+    // The upload also empties the shadow views when the maps are new (mShadowReset).
+    graph.addPass("upload", { { ResultSceneData, CopyWrite | Keep }, { ResultDrawArguments, CopyWrite },
+                              { ResultShadowViews, CopyWrite | Keep } });
 
     // Joint-derived conservative bounds need no deformed positions. Culling can therefore
     // decide demand before spending vertex bandwidth; late depth rejection has recovery.
     for (const char* name : { "skin pose", "skin palette", "skin bind", "skin morph", "skin clusters", "skin groups" })
     {
+        if (std::string_view(name) == "skin bind")
+        {
+            // Shadow twins choose their LOD from the last frame's cascades (shadowLod()), so
+            // after the upload's reset, before the fit replaces them (audit S9).
+            graph.addPass(name, { { ResultSceneData, ComputeRead | ComputeWrite | Keep }, { ResultShadowViews, ComputeRead } });
+            continue;
+        }
         graph.addPass(name, { { ResultSceneData, ComputeRead | ComputeWrite | Keep } });
     }
     // The cascades, before the cull that reads them.

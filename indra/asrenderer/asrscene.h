@@ -491,6 +491,8 @@ constexpr uint32_t MATERIAL_FLAG_EMISSIVE_ALPHA = 8; // legacy: the diffuse alph
 constexpr uint32_t MATERIAL_FLAG_BUMP_IMAGE = 16;     // the normal map is an LL built-in bump image: its alpha is not glossiness
 constexpr uint32_t MATERIAL_FLAG_BUMP_BRIGHTNESS = 32; // LL's brightness bump: a normal map from the colour texture's luminance
 constexpr uint32_t MATERIAL_FLAG_BUMP_DARKNESS = 64;   // the same, from its inverse
+constexpr uint32_t MATERIAL_FLAG_LINEAR_COLOR = 128;   // glTF: the colour factor is linear, applied to the decoded texture
+constexpr uint32_t MATERIAL_FLAG_ANIMATED_UV = 256;    // its UVs animate: masked and blended users cast as moving casters
 
 // MaterialDesc::legacyBump: LL's built-in bump maps (the edit window's Bumpiness).
 constexpr uint32_t LEGACY_BUMP_NONE = 0;
@@ -868,7 +870,8 @@ struct GpuSceneView
     uint32_t shadowUpdate;    // 1: the shadow maps are redrawn this frame; 0: every reader uses the last ones (ASRendererShadowInterval)
     uint64_t instanceLods;    // a word per instance: the LOD every view draws it with, chosen by CULL_LOD; LOD_UNKNOWN when new
     uint64_t contactShadows;  // the contact shadow pass's work list: see asrContactShadows.glsl
-    uint32_t viewPad[2];
+    float anisotropy;         // the samplers' (RenderAnisotropicLevel), 1 for none: giveFeedback() asks for what they read
+    uint32_t viewPad;
 };
 
 // The contact shadow pass's work list, as ContactShadowsRef: a 32-byte header, then up to
@@ -1072,11 +1075,13 @@ struct MaterialDesc
         uint32_t texture = 0;
         float uvRow0[3] = { 1.f, 0.f, 0.f };
         float uvRow1[3] = { 0.f, 1.f, 0.f };
+        bool animated = false; // with TEXTURE_ANIM_ON: its rows are the colour texture's, animated with them
     } maps[MATERIAL_EXTRA_MAPS];
     float specular[4] = { 0.f, 0.f, 0.f, 0.f }; // legacy: sRGB colour and glossiness, 0 to 1
     float envIntensity = 0.f;
     bool fullbright = false;
     bool emissiveAlpha = false; // legacy DIFFUSE_ALPHA_MODE_EMISSIVE
+    bool linearColor = false;   // glTF: color is linear, applied to the decoded texture (MATERIAL_FLAG_LINEAR_COLOR)
     uint32_t legacyBump = LEGACY_BUMP_NONE;
 };
 

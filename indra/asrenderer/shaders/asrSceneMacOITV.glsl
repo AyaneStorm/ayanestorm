@@ -57,23 +57,22 @@ void main()
     vec3 objectNormal = attributeNormal(attributes.words[vertex * 4u]);
     const uint tangentWord = attributes.words[vertex * 4u + 1u];
     vec3 objectTangent = attributeNormal(tangentWord);
+    float jointSide = 1.0; // skinTangent()'s w
     if ((instance.flags & INSTANCE_SKINNED) != 0u)
     {
         const Binding binding = BindingsRef(view.skinTables[SKIN_TABLE_BINDINGS]).items[instance.binding];
         objectNormal = skinNormal(view, binding, vertex, objectNormal);
-        objectTangent = skinNormal(view, binding, vertex, objectTangent);
+        const vec4 skinned = skinTangent(view, binding, vertex, objectTangent);
+        objectTangent = skinned.xyz;
+        jointSide = skinned.w;
     }
     vary_normal = worldNormalOf(instance, objectNormal);
     // As the resolve: the tangent goes with the instance rows, a flipped instance swaps the bitangent.
-    const float handedness = ((tangentWord & 0x10000u) != 0u) != ((instance.flags & INSTANCE_FLIPPED) != 0u) ? -1.0 : 1.0;
+    const float handedness = (((tangentWord & 0x10000u) != 0u) != ((instance.flags & INSTANCE_FLIPPED) != 0u) ? -1.0 : 1.0) * jointSide;
     vary_tangent = vec4(dot(instance.rows[0].xyz, objectTangent), dot(instance.rows[1].xyz, objectTangent), dot(instance.rows[2].xyz, objectTangent),
                         handedness);
     vary_material = instance.material;
-    vec2 faceUV = vec2(uintBitsToFloat(attributes.words[vertex * 4u + 2u]), uintBitsToFloat(attributes.words[vertex * 4u + 3u]));
-    if (material.mapping == MATERIAL_PLANAR)
-    {
-        faceUV = planarUV(attributeNormal(attributes.words[vertex * 4u]), packed * material.planarScale + material.planarOffset);
-    }
+    const vec2 faceUV = vertexFaceUV(material, attributes, vertex, packed);
     vary_faceUV = faceUV;
     vary_uv = vec2(dot(material.uvRow0, vec3(faceUV, 1.0)), dot(material.uvRow1, vec3(faceUV, 1.0)));
     vary_texture = material.texture;

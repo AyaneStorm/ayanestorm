@@ -1847,6 +1847,17 @@ private:
     bool passUpload()
     {
         const uint32_t slot = mRecordSlot;
+        if (mShadowReset)
+        {
+            // New maps hold nothing: no view is valid, so every cascade is redrawn. Here, the
+            // first pass, as the skin bind reads the last cascades before the fit (audit S9).
+            id<MTLBlitCommandEncoder> clear = [mRecordCommands blitCommandEncoder];
+            [clear waitForFence:mSceneFence];
+            [clear fillBuffer:mShadowViews range:NSMakeRange(0, sizeof(GpuShadowViews)) value:0];
+            [clear updateFence:mSceneFence];
+            [clear endEncoding];
+            mShadowReset = false;
+        }
         while (!mRetiredBuffers.empty() && mRetiredBuffers.front().frame <= mFrame)
         {
             releaseSceneBuffer(mRetiredBuffers.front().buffer, mRetiredBuffers.front().category);
@@ -1973,6 +1984,7 @@ private:
             mLastShadowUpdate = mRecordTime;
         }
         view.shadowUpdate = mShadowUpdate ? 1 : 0;
+        view.anisotropy = std::max(mAnisotropy, 1.f);
         view.shadowDirtyCount = mShadowUpdate ? fillShadowDirty(mShadowGathered, mShadowGatheredRebake, static_cast<float*>(mShadowDirty[slot].contents)) : 0;
         view.shadowDirty = addressOf(mShadowDirty[slot]);
         view.userExposure = mRecordTone.exposure;
@@ -2112,16 +2124,6 @@ private:
 
     bool passShadowFit()
     {
-        if (mShadowReset)
-        {
-            // New maps hold nothing: no view is valid, so every cascade is redrawn.
-            id<MTLBlitCommandEncoder> clear = [mRecordCommands blitCommandEncoder];
-            [clear waitForFence:mSceneFence];
-            [clear fillBuffer:mShadowViews range:NSMakeRange(0, sizeof(GpuShadowViews)) value:0];
-            [clear updateFence:mSceneFence];
-            [clear endEncoding];
-            mShadowReset = false;
-        }
         id<MTLComputeCommandEncoder> fit = beginCompute();
         [fit setComputePipelineState:mShadowFitPipeline];
         [fit setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];

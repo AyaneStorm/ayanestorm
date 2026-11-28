@@ -101,7 +101,8 @@ vec4 surfaceColor(out vec2 uvDx, out vec2 uvDy)
     uvDy = dFdy(vary_uv);
     const uint slot = vary_texture & 0xFFFFFu;
     const uint samplerIndex = (vary_texture >> 28) & 3u;
-    return vary_color * texture(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv);
+    const bool linearColor = (MaterialsRef(push.materials).items[vary_material].flags & MATERIAL_FLAG_LINEAR_COLOR) != 0u;
+    return tintBaseColor(texture(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv), vary_color, linearColor);
 }
 
 #if MACOIT_PASS == 2

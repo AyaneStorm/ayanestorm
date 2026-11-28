@@ -382,13 +382,21 @@ void SceneStore::applyMaterial(const MaterialCommand& command)
     material.flags = (command.desc.maps[MATERIAL_MAP_NORMAL].texture != 0 ? MATERIAL_FLAG_NORMAL_MAP : 0) |
                      (command.desc.maps[MATERIAL_MAP_SPECULAR].texture != 0 ? MATERIAL_FLAG_SPECULAR_MAP : 0) |
                      (command.desc.fullbright ? MATERIAL_FLAG_FULLBRIGHT : 0) | (command.desc.emissiveAlpha ? MATERIAL_FLAG_EMISSIVE_ALPHA : 0) |
+                     (command.desc.linearColor ? MATERIAL_FLAG_LINEAR_COLOR : 0) |
                      (command.desc.legacyBump == LEGACY_BUMP_IMAGE ? MATERIAL_FLAG_BUMP_IMAGE : 0) |
                      (command.desc.legacyBump == LEGACY_BUMP_BRIGHTNESS ? MATERIAL_FLAG_BUMP_BRIGHTNESS : 0) |
                      (command.desc.legacyBump == LEGACY_BUMP_DARKNESS ? MATERIAL_FLAG_BUMP_DARKNESS : 0);
     memcpy(material.specular, command.desc.specular, sizeof(material.specular));
     material.envIntensity = command.desc.envIntensity;
     const bool animated = (command.desc.anim.mode & TEXTURE_ANIM_ON) != 0 && command.desc.terrain == 0;
-    setAnimated(command.id, animated ? &material : nullptr, command.desc.anim);
+    // In the hash below: turning animation on or off redraws the cached casters once.
+    material.flags |= animated ? MATERIAL_FLAG_ANIMATED_UV : 0;
+    uint32_t animatedMaps = 0;
+    for (uint32_t i = 0; i < MATERIAL_EXTRA_MAPS; ++i)
+    {
+        animatedMaps |= command.desc.maps[i].animated ? 1u << i : 0u;
+    }
+    setAnimated(command.id, animated ? &material : nullptr, command.desc.anim, animatedMaps);
     writeEntry(SceneTable::Materials, command.id, &material, sizeof(material));
 
     // The static shadow cache: a changed material redraws its casters, and its colour
@@ -431,19 +439,19 @@ void SceneStore::applyMaterial(const MaterialCommand& command)
     }
 }
 
-void SceneStore::setAnimated(uint32_t id, const GpuMaterial* material, const TextureAnimDesc& anim)
+void SceneStore::setAnimated(uint32_t id, const GpuMaterial* material, const TextureAnimDesc& anim, uint32_t animatedMaps)
 {
     const auto found = mAnimatedIndex.find(id);
     if (material)
     {
         if (found != mAnimatedIndex.end())
         {
-            mAnimatedMaterials[found->second] = { id, *material, anim };
+            mAnimatedMaterials[found->second] = { id, *material, anim, animatedMaps };
         }
         else
         {
             mAnimatedIndex.emplace(id, uint32_t(mAnimatedMaterials.size()));
-            mAnimatedMaterials.push_back({ id, *material, anim });
+            mAnimatedMaterials.push_back({ id, *material, anim, animatedMaps });
         }
     }
     else if (found != mAnimatedIndex.end())
@@ -471,7 +479,18 @@ void SceneStore::animateMaterials(std::chrono::steady_clock::time_point time)
         {
             memcpy(animated.material.uvRow0, row0, sizeof(row0));
             memcpy(animated.material.uvRow1, row1, sizeof(row1));
+            // Normal and specular maps set to follow keep their place on the colour (audit M3).
+            for (uint32_t i = 0; i < MATERIAL_EXTRA_MAPS; ++i)
+            {
+                if ((animated.animatedMaps >> i) & 1u)
+                {
+                    memcpy(animated.material.maps[i].uvRow0, row0, sizeof(row0));
+                    memcpy(animated.material.maps[i].uvRow1, row1, sizeof(row1));
+                }
+            }
             writeEntry(SceneTable::Materials, animated.id, &animated.material, sizeof(animated.material));
+            // Its cutouts' shadows move too: they cast as moving casters (MATERIAL_FLAG_ANIMATED_UV,
+            // movingCaster() in asrSceneCullC.glsl), never from the cache.
         }
     }
 }
@@ -2192,7 +2211,7 @@ void SceneStore::update(SceneQueue& queue, SceneChunks& chunks, uint64_t frame, 
         mCommands.removedGeometries.clear();
         for (uint32_t id : mCommands.removedMaterials)
         {
-            setAnimated(id, nullptr, TextureAnimDesc());
+            setAnimated(id, nullptr, TextureAnimDesc(), 0);
             mRetired.push_back({ Retired::Type::MaterialId, id, 0, 0, frame + mFreeDelay });
         }
         mCommands.removedMaterials.clear();

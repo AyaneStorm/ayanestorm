@@ -505,9 +505,17 @@ uint shadowViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
 }
 
 // Moving casters are drawn every frame; static ones only into their views' dirty tiles.
+// Moved lately, skinned, or a cutout whose texture animates: its holes move across the light,
+// so a cached shadow would keep an old frame (audit M3). A solid caster casts without its
+// texture, so its animated colour stays cached.
 bool movingCaster(Instance instance)
 {
-    return (instance.flags & (INSTANCE_MOVING | INSTANCE_BOUND)) != 0u;
+    if ((instance.flags & (INSTANCE_MOVING | INSTANCE_BOUND)) != 0u)
+    {
+        return true;
+    }
+    return (instance.flags & (INSTANCE_MASKED | INSTANCE_BLENDED)) != 0u &&
+           (MaterialsRef(push.materials).items[instance.material].flags & MATERIAL_FLAG_ANIMATED_UV) != 0u;
 }
 
 // The views of `candidates` where the sphere touches a dirty tile.

@@ -496,10 +496,11 @@ private:
         uint32_t id;
         GpuMaterial material;
         TextureAnimDesc anim;
+        uint32_t animatedMaps; // a bit per MATERIAL_MAP_* whose rows follow the animation
     };
     std::vector<AnimatedMaterial> mAnimatedMaterials;
     std::unordered_map<uint32_t, uint32_t> mAnimatedIndex; // material id to its place there
-    void setAnimated(uint32_t id, const GpuMaterial* material, const TextureAnimDesc& anim); // null: not animated
+    void setAnimated(uint32_t id, const GpuMaterial* material, const TextureAnimDesc& anim, uint32_t animatedMaps); // null: not animated
     void animateMaterials(std::chrono::steady_clock::time_point time);
 
     uint64_t mUpdate = 0;

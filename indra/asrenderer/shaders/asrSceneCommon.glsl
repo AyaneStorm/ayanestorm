@@ -207,6 +207,8 @@ const uint MATERIAL_FLAG_EMISSIVE_ALPHA = 8u;
 const uint MATERIAL_FLAG_BUMP_IMAGE = 16u;
 const uint MATERIAL_FLAG_BUMP_BRIGHTNESS = 32u;
 const uint MATERIAL_FLAG_BUMP_DARKNESS = 64u;
+const uint MATERIAL_FLAG_LINEAR_COLOR = 128u; // asrscene.h
+const uint MATERIAL_FLAG_ANIMATED_UV = 256u;
 
 const uint MATERIAL_FACE_UV = 0u;
 const uint MATERIAL_PLANAR = 1u;
@@ -299,7 +301,8 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint shadowUpdate;       // GpuSceneView::shadowUpdate
     uint64_t instanceLods;   // see selectLod() in asrSceneCullC.glsl
     uint64_t contactShadows; // ContactShadowsRef in asrContactShadows.glsl
-    uint viewPad[2];
+    float anisotropy;        // GpuSceneView::anisotropy
+    uint viewPad;
 };
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw
@@ -430,6 +433,19 @@ vec3 linearToSrgb(vec3 c)
 {
     c = clamp(c, 0.0, 1.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
+}
+
+// A base colour factor on an encoded texel, kept encoded for shadeLegacy()'s decode. A
+// legacy face's colour tints the encoded texel, as OpenGL does; a glTF factor is linear, so
+// it multiplies the decoded texel (white at factor 0.5 was 0.214 instead of 0.5, audit M1).
+// Alpha is linear either way.
+vec4 tintBaseColor(vec4 texel, vec4 factor, bool linearFactor)
+{
+    if (linearFactor && any(lessThan(factor.rgb, vec3(1.0))))
+    {
+        return vec4(linearToSrgb(srgbToLinear(texel.rgb) * factor.rgb), texel.a * factor.a);
+    }
+    return texel * factor;
 }
 
 const uint DEBUG_VIEW_NORMALS = 1u;
@@ -633,6 +649,43 @@ vec3 skinNormal(ViewRef view, Binding binding, uint vertex, vec3 normal)
     return dot(turned, turned) > 0.0 ? normalize(turned) : normal;
 }
 
+// A tangent lies in the surface, so it follows the deformation itself, not its inverse
+// transpose: under a joint stretched (2, 1, 1) a diagonal tangent becomes (2, 1, 0), where
+// skinNormal() gave (0.5, 1, 0), off the surface (audit M4). Each share normalized as there.
+// w: -1 when the joint with the largest share mirrors, which swaps the bitangent as an
+// INSTANCE_FLIPPED instance does.
+vec4 skinTangent(ViewRef view, Binding binding, uint vertex, vec3 tangent)
+{
+    uvec4 joints;
+    vec4 amounts;
+    skinWeights(binding.weights, vertex, joints, amounts);
+    RowsRef palette = RowsRef(view.skinTables[SKIN_TABLE_PALETTE]);
+    vec3 turned = vec3(0.0);
+    float side = 1.0;
+    float largest = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        if (amounts[i] > 0.0)
+        {
+            const Rows rows = palette.items[binding.palette + joints[i]];
+            const vec3 a = rows.r[0].xyz;
+            const vec3 b = rows.r[1].xyz;
+            const vec3 c = rows.r[2].xyz;
+            const vec3 joint = vec3(dot(a, tangent), dot(b, tangent), dot(c, tangent));
+            if (dot(joint, joint) > 0.0)
+            {
+                turned += amounts[i] * normalize(joint);
+            }
+            if (amounts[i] > largest)
+            {
+                largest = amounts[i];
+                side = dot(a, cross(b, c)) < 0.0 ? -1.0 : 1.0;
+            }
+        }
+    }
+    return vec4(dot(turned, turned) > 0.0 ? normalize(turned) : tangent, side);
+}
+
 // An object normal in the world: the cofactor of the instance rows, which stays right
 // under any stretch. GLSL's mat3() takes columns, so the normal goes on the left.
 vec3 worldNormalOf(Instance instance, vec3 objectNormal)
@@ -640,7 +693,11 @@ vec3 worldNormalOf(Instance instance, vec3 objectNormal)
     const vec3 row0 = instance.rows[0].xyz;
     const vec3 row1 = instance.rows[1].xyz;
     const vec3 row2 = instance.rows[2].xyz;
-    return normalize(objectNormal * mat3(cross(row1, row2), cross(row2, row0), cross(row0, row1)));
+    const vec3 cofactor0 = cross(row1, row2);
+    // The cofactor is the inverse transpose times the determinant: a mirrored instance
+    // (INSTANCE_FLIPPED, its winding swapped) would turn every normal inward (audit M4).
+    const float side = dot(row0, cofactor0) < 0.0 ? -1.0 : 1.0;
+    return side * normalize(objectNormal * mat3(cofactor0, cross(row2, row0), cross(row0, row1)));
 }
 
 vec3 attributeNormal(uint word)
@@ -663,6 +720,19 @@ vec2 planarUV(vec3 normal, vec3 position)
     }
     const vec3 tangent = cross(binormal, normal);
     return vec2(1.0 + dot(binormal, position) * 2.0 - 0.5, -(dot(tangent, position) * 2.0 - 0.5));
+}
+
+// A vertex's face UV, before the material's transform: the stored one, or for a planar face
+// the one from its packed position and stored normal, as the resolve finds it. Every pass
+// that samples the colour texture takes it from here, so cutout holes, shadows and outlines
+// match the shaded texture (audit M2).
+vec2 vertexFaceUV(Material material, WordsRef attributes, uint vertex, vec3 packed)
+{
+    if (material.mapping == MATERIAL_PLANAR)
+    {
+        return planarUV(attributeNormal(attributes.words[vertex * 4u]), packed * material.planarScale + material.planarOffset);
+    }
+    return vec2(uintBitsToFloat(attributes.words[vertex * 4u + 2u]), uintBitsToFloat(attributes.words[vertex * 4u + 3u]));
 }
 
 vec3 transformPoint(vec4 rows[3], vec3 p)
@@ -715,7 +785,13 @@ void giveFeedback(ivec2 pixel, uint slot, vec2 uvDx, vec2 uvDy)
     const uint feedback = ViewRef(push.view).feedback;
     if (feedback != 0u && slot != 0u && ((uint(pixel.x) & 3u) | ((uint(pixel.y) & 3u) << 2)) == (feedback & 15u))
     {
-        const float step = max(max(dot(uvDx, uvDx), dot(uvDy, uvDy)), 1e-30);
+        // The mip an anisotropic sampler reads: the longer axis over the anisotropy, but no
+        // coarser than the shorter axis. The longer one alone streamed a grazing floor too
+        // coarse across its narrow footprint (audit M5).
+        const float longest = max(dot(uvDx, uvDx), dot(uvDy, uvDy));
+        const float shortest = min(dot(uvDx, uvDx), dot(uvDy, uvDy));
+        const float anisotropy = max(ViewRef(push.view).anisotropy, 1.0);
+        const float step = max(max(longest / (anisotropy * anisotropy), shortest), 1e-30);
         const uint level = uint(clamp(ceil(-0.5 * log2(step)), 0.0, float(FEEDBACK_MAX_LEVEL)));
         const uint word = ((feedback >> 4) << FEEDBACK_LEVEL_BITS) | (level + 1u);
         FeedbackRef seen = FeedbackRef(push.feedback);

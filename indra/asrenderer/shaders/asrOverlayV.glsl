@@ -45,11 +45,7 @@ void main()
 
     const Material material = MaterialsRef(push.materials).items[instance.material];
     WordsRef attributes = WordsRef(cluster.attributes);
-    vec2 faceUV = vec2(uintBitsToFloat(attributes.words[vertex * 4u + 2u]), uintBitsToFloat(attributes.words[vertex * 4u + 3u]));
-    if (material.mapping == MATERIAL_PLANAR)
-    {
-        faceUV = planarUV(attributeNormal(attributes.words[vertex * 4u]), packed * material.planarScale + material.planarOffset);
-    }
+    const vec2 faceUV = vertexFaceUV(material, attributes, vertex, packed);
     vary_uv = vec2(dot(material.uvRow0, vec3(faceUV, 1.0)), dot(material.uvRow1, vec3(faceUV, 1.0)));
     vary_texture = material.texture;
     vary_color = material.color;

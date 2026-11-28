@@ -4071,6 +4071,14 @@ private:
     {
         VkCommandBuffer commands = mRecordCommands;
         const uint32_t slot = mRecordSlot;
+        if (mShadowReset)
+        {
+            // New maps hold nothing: no view is valid, so every cascade is redrawn. Here, the
+            // first pass, as the skin bind reads the last cascades before the fit (audit S9);
+            // the graph orders that read after this write.
+            vkCmdFillBuffer(commands, mShadowViews.buffer, 0, VK_WHOLE_SIZE, 0);
+            mShadowReset = false;
+        }
         while (!mRetiredBuffers.empty() && mRetiredBuffers.front().frame <= mFrame)
         {
             destroyBufferObject(mRetiredBuffers.front().buffer);
@@ -4211,6 +4219,7 @@ private:
             mLastShadowUpdate = mRecordTime;
         }
         view.shadowUpdate = mShadowUpdate ? 1 : 0;
+        view.anisotropy = std::max(mAnisotropy, 1.f);
         view.shadowDirtyCount = mShadowUpdate ? fillShadowDirty(mShadowGathered, mShadowGatheredRebake, static_cast<float*>(mShadowDirty[slot].mapped)) : 0;
         vmaFlushAllocation(mAllocator, mShadowDirty[slot].allocation, 0, uint64_t(view.shadowDirtyCount) * 16);
         address.buffer = mShadowDirty[slot].buffer;
@@ -4354,14 +4363,6 @@ private:
     bool passShadowFit()
     {
         VkCommandBuffer commands = mRecordCommands;
-        if (mShadowReset)
-        {
-            // New maps hold nothing: no view is valid, so every cascade is redrawn.
-            vkCmdFillBuffer(commands, mShadowViews.buffer, 0, VK_WHOLE_SIZE, 0);
-            memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-            mShadowReset = false;
-        }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mShadowFitPipeline);
         pushScene(commands);
         vkCmdDispatch(commands, 1, 1, 1);
