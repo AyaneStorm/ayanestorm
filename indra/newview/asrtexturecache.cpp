@@ -39,6 +39,7 @@
 #include "asrdevice.h"
 #include "asrgltable.h"
 #include "asrviewer.h"
+#include "asrworld.h"
 #include "lldir.h"
 #include "llfile.h"
 #include "llimage.h"
@@ -147,7 +148,8 @@ namespace
 {
 constexpr char MAGIC[4] = { 'A', 'S', 'B', 'C' };
 // Raise when the encoders or the file change: older entries then miss and are encoded again.
-constexpr U32 ENCODER_VERSION = 1;
+// 2: colour textures' mips made in linear light (FileHeader::color).
+constexpr U32 ENCODER_VERSION = 2;
 constexpr U32 INDEX_VERSION = 1;
 
 #pragma pack(push, 1)
@@ -159,6 +161,7 @@ struct FileHeader
     U8 components;
     U8 mipLevels;
     U8 mask;        // LLImageGL::mIsMask
+    U8 color;       // asr::TextureDesc::color: its mips were averaged in linear light
     U16 width;      // the largest mip kept
     U16 height;
     U16 fullWidth;  // the texture's own size
@@ -562,6 +565,7 @@ void write(const asr::TextureQueue::EncodedTexture& encoded, const Storing& stor
     header.components = U8(storing.components);
     header.mipLevels = U8(desc.mipLevels);
     header.mask = ASRTextureCacheAccess::isMask(image) ? 1 : 0;
+    header.color = desc.color ? 1 : 0;
     header.width = U16(desc.width);
     header.height = U16(desc.height);
     header.fullWidth = U16(storing.fullWidth);
@@ -630,6 +634,11 @@ void make(Read& read)
     {
         ++sFailures;
         removeEntry(texture->getID()); // fetched as usual from now on
+        return;
+    }
+    if (read.header.mipLevels > 1 && (read.header.color != 0) != !ASRWorld::isDataTexture(texture))
+    {
+        removeEntry(texture->getID()); // its mips were made for its other role: encoded again
         return;
     }
     if (texture->getNumRefs() <= 1)

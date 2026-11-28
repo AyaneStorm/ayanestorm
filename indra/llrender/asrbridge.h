@@ -90,6 +90,11 @@ namespace ASR
         // Makes the smaller mips; for a compressed texture, also encodes it. cacheOwner is
         // CompressionScope::owner(): the texture whose blocks the disk cache may keep.
         virtual void generateMips(U32 slot, const void* cacheOwner) = 0;
+        // Whether the texture being made holds colour, whose mips are averaged in linear
+        // light (asr::TextureDesc::color), or data such as normal maps. owner is
+        // CompressionScope::owner(), null for images that are not fetched textures (data).
+        // The texture calls made in the same scope give the same answer.
+        virtual bool colorTexture(const void* owner) = 0;
         // A compressed texture from blocks encoded before (the disk cache): every mip
         // through uploadBlocks(), then generateMips() puts them in place.
         virtual U32 createEncodedTexture(U32 width, U32 height, U32 mipLevels, PixelLayout layout, U8 storage) = 0;

@@ -97,6 +97,9 @@ namespace ASRWorld
     S32 avatarDetailDiscard(LLViewerFetchedTexture* image);
     // In view and near the camera: always allowed to update, even past the texture limit.
     bool isNearTexture(LLViewerFetchedTexture* image);
+    // Used by a material as data (a normal map, glTF's ORM): its mips are plain averages,
+    // where colour textures' are made in linear light (asr::TextureDesc::color).
+    bool isDataTexture(const LLViewerFetchedTexture* image);
     // Near surfaces always, and far ones at high screen demand when they fit, refine above the soft target.
     bool canRefineVisibleTexture(LLViewerFetchedTexture* image, S32 discard);
     // Crowd detail ranking: the factor on the LOD factor for the meshes an avatar wears.

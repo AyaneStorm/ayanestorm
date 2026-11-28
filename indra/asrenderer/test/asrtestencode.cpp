@@ -452,6 +452,100 @@ int runEncodeTest(const asr::DeviceOptions& options)
         okay = okay && pass;
     }
 
+    // Colour mips in linear light (audit M5): a black and white checker's mip 1 is linear
+    // 0.5, encoded 188, for colour; 128 for data, and for alpha always. Uncompressed ones
+    // come from the blit through an sRGB format, compressed ones from asrTextureMipC.glsl.
+    {
+        struct MipCase
+        {
+            const char* name;
+            asr::TextureFormat format;
+            asr::TextureSwizzle swizzle;
+            uint32_t bytes; // a texel as uploaded
+        };
+        const MipCase mipCases[] = {
+            { "RGBA8", asr::TextureFormat::RGBA8, asr::TextureSwizzle::Identity, 4 },
+            { "R8 luminance", asr::TextureFormat::R8, asr::TextureSwizzle::Luminance, 1 },
+            { "BC1", asr::TextureFormat::BC1, asr::TextureSwizzle::Identity, 4 },
+            { "BC7", asr::TextureFormat::BC7, asr::TextureSwizzle::Identity, 4 },
+            { "BC4 luminance", asr::TextureFormat::BC4, asr::TextureSwizzle::Luminance, 4 },
+        };
+        constexpr uint32_t SIDE = 64;
+        struct Made
+        {
+            const MipCase* c;
+            bool color;
+            uint32_t slot;
+        };
+        std::vector<Made> made;
+        for (const MipCase& c : mipCases)
+        {
+            std::vector<uint8_t> pixels(size_t(SIDE) * SIDE * c.bytes);
+            for (uint32_t y = 0; y < SIDE; ++y)
+                for (uint32_t x = 0; x < SIDE; ++x)
+                    for (uint32_t ch = 0; ch < c.bytes; ++ch)
+                    {
+                        // BC1 keeps alpha opaque: its one-bit alpha would cut the checker out.
+                        const bool opaque = ch == 3 && c.format == asr::TextureFormat::BC1;
+                        pixels[(size_t(y) * SIDE + x) * c.bytes + ch] = opaque || ((x + y) & 1) ? 255 : 0;
+                    }
+            for (const bool color : { true, false })
+            {
+                asr::TextureDesc desc;
+                desc.width = SIDE;
+                desc.height = SIDE;
+                desc.mipLevels = 7;
+                desc.format = c.format;
+                desc.swizzle = c.swizzle;
+                desc.color = color;
+                const uint32_t slot = textures.create(desc);
+                textures.upload(slot, 0, 0, 0, SIDE, SIDE, pixels.data(), pixels.size());
+                textures.generateMips(slot);
+                made.push_back({ &c, color, slot });
+            }
+        }
+        if (!settle())
+        {
+            printf("FAIL the checker mips did not finish\n");
+            return 1;
+        }
+        for (const Made& m : made)
+        {
+            std::vector<uint8_t> data;
+            if (!device->readTextureData(m.slot, 1, data))
+            {
+                printf("SKIP checker mips %s: this device cannot read a texture back\n", m.c->name);
+                continue;
+            }
+            const uint32_t side = SIDE / 2;
+            const bool compressed = asr::textureCompressed(m.c->format);
+            const std::vector<uint8_t> texels = compressed ? decodeBlocks(m.c->format, data, side, side) : data;
+            const uint32_t stride = compressed ? 4 : m.c->bytes;
+            // Colour channels: R for luminance, RGB otherwise; alpha where the format keeps it.
+            const uint32_t colorChannels = m.c->swizzle == asr::TextureSwizzle::Luminance ? 1 : 3;
+            const bool hasAlpha = m.c->format == asr::TextureFormat::RGBA8 || m.c->format == asr::TextureFormat::BC7;
+            int worst = 0;
+            for (size_t t = 0; t < size_t(side) * side; ++t)
+            {
+                for (uint32_t ch = 0; ch < colorChannels; ++ch)
+                    worst = std::max(worst, std::abs(int(texels[t * stride + ch]) - (m.color ? 188 : 128)));
+                if (hasAlpha)
+                    worst = std::max(worst, std::abs(int(texels[t * stride + 3]) - 128));
+            }
+            constexpr int TOLERANCE = 4; // rounding, and BC1's 5:6:5 endpoints
+            // R8 sRGB blits are optional in Vulkan (NVIDIA lacks the destination): there,
+            // uncompressed luminance keeps plain averages.
+            if (m.color && m.c->format == asr::TextureFormat::R8 && worst > TOLERANCE && std::abs(int(texels[0]) - 128) <= TOLERANCE)
+            {
+                printf("note  checker mip 1, R8 luminance as colour: plain averages, this device has no R8 sRGB blits\n");
+                continue;
+            }
+            const bool pass = worst <= TOLERANCE;
+            printf("%s checker mip 1, %s as %s: off by %d at most\n", pass ? "ok   " : "FAIL ", m.c->name, m.color ? "colour" : "data", worst);
+            okay = okay && pass;
+        }
+    }
+
     // The disk cache's round trip: an encode read back, then a texture made from those
     // blocks with no encoding, which must hold the very same blocks at every mip.
     {

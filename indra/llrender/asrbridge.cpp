@@ -59,6 +59,7 @@ struct Texture
     U8 sampler = SAMPLER_WRAP; // GL's default for a new texture
     bool mips = false;
     U8 storage = 0; // RendererLink::chooseStorage()'s, 0 when kept as its layout
+    bool color = false; // RendererLink::colorTexture()'s when made: its mips are made in linear light
 };
 
 thread_local U32 sCompressionScopes = 0;
@@ -381,9 +382,12 @@ void ASR::setTextureImage(U32 name, S32 width, S32 height, U32 format, U32 type,
     }
     const U8 storage = encoded ? encoded->storage
                      : compressible && pixels && CompressionScope::open() ? sLink->chooseStorage(width, height, layout, pixels) : 0;
+    // A texture found to be another role keeps its slot but gets a new image, as its
+    // mips are made another way (RendererLink::colorTexture()).
+    const bool color = mips && sLink->colorTexture(CompressionScope::open() ? CompressionScope::owner() : nullptr);
     bool replacing = false;
     if (texture->slot == 0 || texture->width != width || texture->height != height || texture->layout != layout || texture->mips != mips ||
-        texture->storage != storage || storage != 0)
+        texture->storage != storage || storage != 0 || texture->color != color)
     {
         if (texture->slot == 0)
         {
@@ -418,6 +422,7 @@ void ASR::setTextureImage(U32 name, S32 width, S32 height, U32 format, U32 type,
         texture->layout = layout;
         texture->mips = mips;
         texture->storage = storage;
+        texture->color = color;
     }
 
     if (encoded)

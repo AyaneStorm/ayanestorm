@@ -179,6 +179,17 @@ Tested in `asrenderer_test` on Vulkan and Metal: `--selftest`, `--scene --contac
 * **S2:** no change, as agreed: a main binding's shadow follows the LOD on screen; twins keep the collapsed-LOD guard.
 * **S9:** the shadow views' reset moved from the fit into the upload pass, the frame's first, on both backends. The graph declares the upload's write and the skin bind's read, so the bind sees an empty set (no twin LOD) on the first frame and after a map tier change, never stale or undefined views.
 
+## Fixed, 28 November 2026 evening: M5 colour-correct mips
+
+Done because it is more accurate (the user's call), not faster: the cost is once per texture, when its mips are made. Tested in `asrenderer_test` on Vulkan (3080 Ti) and Metal (M4): `--encode --validate` with a new checker test, `--selftest`, `--scene --contact-test --validate`, 0 validation errors. On Vulkan under GPU-assisted validation, the scene test's "no frame took 100 ms during the stall" failed twice; without validation the worst frame is 4 ms and all pass. The viewer parts (`asrworld.cpp`, `asrviewer.cpp`, `asrtexturecache.cpp`, `asrbridge.cpp`) build with the viewer.
+
+* **Role.** `asr::TextureDesc::color`. A fetched texture is colour unless a material uses it as a normal map or as glTF's ORM (`ASRWorld::isDataTexture()`, a session set of UUIDs filled in `useMaterial()`). Legacy specular maps are colour: the resolve and Mac OIT decode them. `LLGLTexture::BOOST_BUMP` could not serve: one call site, no material or PBR normal maps. A texture used both ways is data, so its colour use keeps plain averages, as today and as OpenGL. Images that are not fetched textures (UI, media, generated bump images) stay data. The bridge asks `RendererLink::colorTexture()` and makes a new image when a texture's role changes; a role learnt after a texture's last image applies from its next one (another discard level or a reload).
+* **Which channels.** `textureDecodeMask()`: RGB for colour of three or four channels, R for luminance (and luminance-alpha, whose G is alpha), none for data. Alpha is always a plain average.
+* **Compressed path.** `asrTextureMipC.glsl` decodes the masked channels with the exact sRGB curve, averages, and encodes (mask in `push.geometries`), on both backends.
+* **Uncompressed path.** Vulkan: a colour image is created in the sRGB format (`MUTABLE_FORMAT` with a two-format list), so `vkCmdBlitImage` filters in linear light; shaders read a UNORM view. Metal: `generateMipmapsForTexture` on an `_sRGB` view. Known limits: RG8 luminance-alpha has no format that keeps G linear, and NVIDIA has no R8 sRGB blit destination (the test notes it); these uncompressed images, only without compression or under 8 texels, keep plain averages.
+* **Disk cache.** `ENCODER_VERSION` 2, and `FileHeader::color`: an entry made for the other role is removed and encoded again.
+* **Test.** `--encode`: a 64 by 64 black and white checker as RGBA8, R8 luminance, BC1, BC7 and BC4 luminance, colour and data. Mip 1 reads 188 (linear 0.5) as colour, 128 as data and for alpha, within 4.
+
 ## Mac viewer frame time, 28 November 2026
 
 The user's Mac viewer (M4, commit 71deefd6c9): 18 to 25 FPS. Its log gives a GPU frame of 30 to 38 ms. The largest passes are resolve 10.6 to 11.3 ms, shadow draw 3.9 ms (10.6 ms on a static update), bloom 2.0 ms, Mac OIT 2.5 ms, groups late 1.2 to 1.4 ms, the two pyramids 1.4 ms and contact shadows 0.8 to 1.0 ms. The viewer's drawable size is not logged.

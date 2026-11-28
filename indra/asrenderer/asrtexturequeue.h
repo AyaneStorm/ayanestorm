@@ -89,7 +89,16 @@ struct TextureDesc
     uint32_t mipLevels = 1;
     TextureFormat format = TextureFormat::RGBA8;
     TextureSwizzle swizzle = TextureSwizzle::Identity;
+    // Colour: its colour channels hold sRGB-encoded values, so its mips average them in
+    // linear light (OpenGL's glGenerateMipmap averages the encoded values). Data (normal
+    // maps, ORM, anything not known to be colour): plain averages. Alpha is always plain.
+    bool color = false;
 };
+
+// Which of the RGBA8 texels' channels a texture's mips decode before averaging (bit 0 R
+// to bit 3 A): RGB for a colour image of three or four channels, R for luminance, none
+// for data. Used by the compressed path's mip shader (asrTextureMipC.glsl).
+uint32_t textureDecodeMask(const TextureDesc& desc);
 
 // Bytes of one texel as uploaded: a compressed format takes RGBA8, which the GPU encodes.
 uint32_t textureBytesPerPixel(TextureFormat format);

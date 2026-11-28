@@ -33,6 +33,28 @@
 namespace asr
 {
 
+uint32_t textureDecodeMask(const TextureDesc& desc)
+{
+    if (!desc.color || desc.swizzle == TextureSwizzle::AlphaOnly)
+    {
+        return 0;
+    }
+    if (desc.swizzle == TextureSwizzle::Luminance || desc.swizzle == TextureSwizzle::LuminanceAlpha)
+    {
+        return 1u; // the luminance, in R; LuminanceAlpha's alpha (G) stays plain
+    }
+    switch (desc.format)
+    {
+        case TextureFormat::R8:
+        case TextureFormat::RG8:
+        case TextureFormat::BC4:
+        case TextureFormat::BC5:
+            return 0; // one or two channels that are not luminance: data
+        default:
+            return 7u;
+    }
+}
+
 uint32_t textureBytesPerPixel(TextureFormat format)
 {
     return format == TextureFormat::R8 ? 1 : format == TextureFormat::RG8 ? 2 : 4;

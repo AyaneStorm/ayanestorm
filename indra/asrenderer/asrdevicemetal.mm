@@ -3181,6 +3181,7 @@ private:
         const uint64_t texelsAt = addressOf(texture.encodeTexels);
         const uint64_t blocksAt = addressOf(texture.encodeBlocks);
         ScenePush push{};
+        push.geometries = textureDecodeMask(texture.desc); // see asrTextureMipC.glsl
         id<MTLComputeCommandEncoder> compute = [commands computeCommandEncoder];
         compute.label = @"texture encoding";
         [compute waitForFence:mEncodeFence];
@@ -3425,7 +3426,18 @@ private:
                     }
                     else if (texture && texture.mipmapLevelCount > 1)
                     {
-                        [blit generateMipmapsForTexture:texture];
+                        // A colour image's mips are made in linear light, through an sRGB view
+                        // (which needs no pixel format view usage); shaders keep the UNORM
+                        // texture and decode it themselves. Luminance with alpha has no such
+                        // format (RG8 sRGB would decode the alpha too): plain averages, as
+                        // only without compression.
+                        const MTLPixelFormat srgb = texture.pixelFormat == MTLPixelFormatRGBA8Unorm ? MTLPixelFormatRGBA8Unorm_sRGB
+                                                  : texture.pixelFormat == MTLPixelFormatBGRA8Unorm ? MTLPixelFormatBGRA8Unorm_sRGB
+                                                  : texture.pixelFormat == MTLPixelFormatR8Unorm    ? MTLPixelFormatR8Unorm_sRGB
+                                                                                                    : MTLPixelFormatInvalid;
+                        const bool decode = textureDecodeMask(target.desc) != 0 && srgb != MTLPixelFormatInvalid;
+                        id<MTLTexture> mips = decode ? [texture newTextureViewWithPixelFormat:srgb] : texture;
+                        [blit generateMipmapsForTexture:mips ? mips : texture];
                     }
                     break;
                 case TextureCommand::Type::Destroy:

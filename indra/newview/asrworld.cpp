@@ -416,6 +416,9 @@ bool alwaysRenderedFully(LLVOAvatar* avatar)
 
 std::map<ShapeKey, std::unique_ptr<Shape>> sShapes;
 std::unordered_map<const void*, TrackedTexture> sTextures; // by LLImageGL, which is what reports a change
+// Textures a material used as data (ASRWorld::isDataTexture()), kept for the session so a
+// texture keeps its role while unused: 16 bytes each, one per normal or ORM map seen.
+std::unordered_set<LLUUID> sDataTextures;
 
 // Texture feedback, from the GPU's slots back to textures. Slot 0 is the white texture, and
 // many share it, so it has no owner.
@@ -1026,6 +1029,12 @@ SharedMaterial* useMaterial(const asr::MaterialDesc& desc, LLViewerTexture* imag
     for (U32 i = 0; i < asr::MATERIAL_EXTRA_MAPS; ++i)
     {
         mapTextures[i] = maps && maps[i] ? useTexture(maps[i], drawable, eye) : nullptr;
+        // Normal maps and glTF's ORM are data; legacy specular maps are colour (the resolve
+        // decodes them). A texture also used as colour stays data: plain mips, as before.
+        if (mapTextures[i] && (i == asr::MATERIAL_MAP_NORMAL || (i == asr::MATERIAL_MAP_SPECULAR && desc.linearColor)))
+        {
+            sDataTextures.insert(maps[i]->getID());
+        }
     }
     const MaterialKey key = materialKey(desc, image, maps);
     auto found = sMaterials.find(key);
@@ -4916,6 +4925,13 @@ bool ASRWorld::isNearTexture(LLViewerFetchedTexture* image)
     const F32 distance = nearestUse(texture);
     const asr::MemoryBudget& memory = ASRViewer::device()->memoryBudget();
     return distance <= NEAREST_RANGE || (distance <= sNearMetres && memory.totalUsed() < memory.budget());
+}
+
+bool ASRWorld::isDataTexture(const LLViewerFetchedTexture* image)
+{
+    // Asked when the texture's image is made, before the world may have seen it: a role
+    // learnt later applies from its next image (another discard level, or a reload).
+    return sDataTextures.count(image->getID()) != 0;
 }
 
 bool ASRWorld::canRefineVisibleTexture(LLViewerFetchedTexture* image, S32 discard)

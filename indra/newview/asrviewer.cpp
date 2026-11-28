@@ -499,6 +499,13 @@ U32 sourcePixelBytes(ASR::PixelLayout layout)
     }
 }
 
+// A fetched texture is colour unless the world uses it as data (ASRWorld::isDataTexture()).
+// Other images, the bridge's owner null, stay data: plain mip averages, as before.
+bool colorOwner(const void* owner)
+{
+    return owner && !ASRWorld::isDataTexture(static_cast<const LLViewerFetchedTexture*>(owner));
+}
+
 asr::TextureDesc textureDesc(U32 width, U32 height, U32 mipLevels, ASR::PixelLayout layout, U8 storage = 0)
 {
     if (storage != 0)
@@ -541,6 +548,8 @@ asr::TextureDesc textureDesc(U32 width, U32 height, U32 mipLevels, ASR::PixelLay
             desc.swizzle = asr::TextureSwizzle::LuminanceAlpha;
             break;
     }
+    // Made inside the bridge's scope, which names the fetched texture (see colorTexture()).
+    desc.color = mipLevels > 1 && ASR::CompressionScope::open() && colorOwner(ASR::CompressionScope::owner());
     return desc;
 }
 
@@ -606,6 +615,11 @@ public:
         // The disk cache may keep what is encoded: it hands a token to read the blocks back.
         LLViewerFetchedTexture* owner = static_cast<LLViewerFetchedTexture*>(const_cast<void*>(cacheOwner));
         sDevice->textures().generateMips(slot, owner ? ASRTextureCache::store(owner) : 0);
+    }
+
+    bool colorTexture(const void* owner) override
+    {
+        return colorOwner(owner);
     }
 
     U32 createEncodedTexture(U32 width, U32 height, U32 mipLevels, ASR::PixelLayout layout, U8 storage) override

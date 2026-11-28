@@ -1902,6 +1902,21 @@ private:
         uint32_t starCount = 0; // this frame's
     };
 
+    // Whether R8 sRGB images can be blitted with linear filtering, for luminance mips
+    // (optional in Vulkan); asked once.
+    bool r8SrgbBlits()
+    {
+        if (mR8SrgbBlits < 0)
+        {
+            VkFormatProperties features{};
+            vkGetPhysicalDeviceFormatProperties(mGpu, VK_FORMAT_R8_SRGB, &features);
+            const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            mR8SrgbBlits = (features.optimalTilingFeatures & need) == need ? 1 : 0;
+        }
+        return mR8SrgbBlits != 0;
+    }
+
     bool createSky(std::string& error)
     {
         // The sky's tables hold light per unit of sunlight; deep twilight and night fall far
@@ -3135,6 +3150,26 @@ private:
                      : command.desc.format == TextureFormat::BC5   ? VK_FORMAT_BC5_UNORM_BLOCK
                      : command.desc.format == TextureFormat::BC7   ? VK_FORMAT_BC7_UNORM_BLOCK
                                                                    : VK_FORMAT_R8G8B8A8_UNORM;
+        // A colour image's mips come from blits in linear light: the image has the sRGB
+        // format, which the blit filters through, and shaders read it through a UNORM view,
+        // as they decode it themselves. RGBA and BGRA sRGB blits are always supported, R8's
+        // are asked. Luminance with alpha has no such format (RG8 sRGB would decode the
+        // alpha too) and keeps plain averages, as without compression only.
+        const VkFormat sampledFormat = image.format;
+        const VkFormat blitFormat = sampledFormat == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_R8G8B8A8_SRGB
+                                  : sampledFormat == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_SRGB
+                                  : sampledFormat == VK_FORMAT_R8_UNORM && r8SrgbBlits() ? VK_FORMAT_R8_SRGB
+                                                                                       : VK_FORMAT_UNDEFINED;
+        const VkFormat viewFormats[2] = { sampledFormat, blitFormat };
+        VkImageFormatListCreateInfo formatList{ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+        if (command.desc.mipLevels > 1 && textureDecodeMask(command.desc) != 0 && blitFormat != VK_FORMAT_UNDEFINED)
+        {
+            image.format = blitFormat;
+            image.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+            formatList.viewFormatCount = 2;
+            formatList.pViewFormats = viewFormats; // lets drivers keep their colour compression
+            image.pNext = &formatList;
+        }
         image.extent = { command.desc.width, command.desc.height, 1 };
         image.mipLevels = command.desc.mipLevels;
         image.arrayLayers = 1;
@@ -3179,7 +3214,7 @@ private:
         VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         view.image = texture.image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = image.format;
+        view.format = sampledFormat;
         view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, command.desc.mipLevels, 0, 1 };
         if (command.desc.swizzle == TextureSwizzle::AlphaOnly)
         {
@@ -3444,6 +3479,7 @@ private:
             return uint32_t(std::max(texture.width >> level, 1u)) | (uint32_t(std::max(texture.height >> level, 1u)) << 16);
         };
         ScenePush push{};
+        push.geometries = textureDecodeMask(texture.desc); // see asrTextureMipC.glsl
 
         memoryBarrier(commands, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
@@ -5348,6 +5384,7 @@ private:
     VkPipeline mClassifyPipeline = VK_NULL_HANDLE;
     VkPipeline mResolvePipelines[RESOLVE_KINDS] = {}; // RESOLVE_KIND_*
     VkPipeline mSkinPipeline = VK_NULL_HANDLE;
+    int8_t mR8SrgbBlits = -1; // see r8SrgbBlits()
     VkPipeline mTextureMipPipeline = VK_NULL_HANDLE; // texture compression: see encodeTexture()
     VkPipeline mEncodeBC1Pipeline = VK_NULL_HANDLE;
     VkPipeline mEncodeBC45Pipeline = VK_NULL_HANDLE;
