@@ -70,6 +70,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("shadow cache", ResultScope::Persistent);
     graph.addResult("sun opacity", ResultScope::Persistent);
     graph.addResult("opacity cache", ResultScope::Persistent);
+    graph.addResult("opacity levels", ResultScope::Frame);
     graph.addResult("instance lods", ResultScope::Persistent);
     graph.addResult("contact shadows", ResultScope::Frame);
     graph.addResult("sun shadow mask", ResultScope::Frame);
@@ -184,6 +185,9 @@ void declareSceneGraph(FrameGraph& graph)
                                      { ResultShadowLists, VertexRead },
                                      { ResultSunShadow, DepthTarget | Keep },
                                      { ResultSunOpacity, ColorTarget | Keep } });
+    graph.addPass("shadow opacity levels", { { ResultShadowViews, ComputeRead }, // receivers: the tiles to build
+                                             { ResultSunOpacity, ComputeRead },
+                                             { ResultOpacityLevels, ComputeWrite } });
     // The sky's tables, rebuilt every frame since EEP skies blend: each reads the ones before.
     graph.addPass("transmittance lut", { { ResultTransmittanceLut, ComputeWrite } });
     graph.addPass("multiscatter lut", { { ResultTransmittanceLut, ComputeRead }, { ResultMultiscatterLut, ComputeWrite } });
@@ -218,6 +222,7 @@ void declareSceneGraph(FrameGraph& graph)
                                { ResultShadowViews, ComputeRead },
                                { ResultSunShadow, ComputeRead },
                                { ResultSunOpacity, ComputeRead },
+                               { ResultOpacityLevels, ComputeRead },
                                { ResultNormals, ComputeWrite },
                                { ResultLit, ComputeWrite },
                                { ResultTextureFeedback, ComputeWrite | Keep } });
@@ -308,6 +313,7 @@ void declareMacOIT(FrameGraph& graph)
                                     { ResultShadowViews, FragmentRead },
                                     { ResultSunShadow, FragmentRead },
                                     { ResultSunOpacity, FragmentRead },
+                                    { ResultOpacityLevels, FragmentRead },
                                     { ResultMacOITColor, ColorTarget },
                                     { ResultMacOITWeights, ColorTarget },
                                     { ResultTextureFeedback, FragmentWrite | Keep } });

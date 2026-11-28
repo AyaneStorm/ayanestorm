@@ -610,8 +610,11 @@ public:
     //   shadows cross it: one LOD only, a coarse LOD collapsed to 8 triangles, and two LODs.
     // - at `cardSpot`, 0.5 m up: a 50% blended card, with a box on its side edge that
     //   comes and goes every half second (dirty tiles next to clean ones), and two masked
-    //   cards of colour alpha 0.6: cutoff 0.7 (shown nowhere, no shadow) and 0.3 (solid).
-    void addShadowChecks(asr::TextureQueue& textures, const float sun[3], float tubeSpot[3], float cardSpot[3])
+    //   cards of colour alpha 0.6: cutoff 0.7 (shown nowhere, no shadow) and 0.3 (solid);
+    //   beyond them, the same two with TEXTURE alpha 0.6 and colour alpha 1.
+    // - at `canopySpot`, 9 m down-sun: the shadow of a 3 m blended canopy 8 m up, leaves of
+    //   alpha 0.8 with gaps, as a tree's over an avatar (wide opacity penumbra).
+    void addShadowChecks(asr::TextureQueue& textures, const float sun[3], float tubeSpot[3], float cardSpot[3], float canopySpot[3])
     {
         const float top = 200.1f;
         const float flatLength = std::max(std::sqrt(sun[0] * sun[0] + sun[1] * sun[1]), 1e-6f);
@@ -619,6 +622,7 @@ public:
         const float s[2] = { -f[1], f[0] };
         tubeSpot[0] = s[0] * 6.f; tubeSpot[1] = s[1] * 6.f; tubeSpot[2] = top;
         cardSpot[0] = -s[0] * 6.f; cardSpot[1] = -s[1] * 6.f; cardSpot[2] = top;
+        canopySpot[0] = -f[0] * 9.f; canopySpot[1] = -f[1] * 9.f; canopySpot[2] = top;
 
         std::vector<asr::SkinWeights> weights;
         const Mesh fine = makeTube(64, 24, weights);
@@ -662,6 +666,28 @@ public:
         place(mBoxFaces[4], half, cx, cy, top + lift, 2.f, 2.f, 1.f, false, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_BLENDED);
         place(mBoxFaces[4], hidden, cx + s[0] * 1.8f, cy + s[1] * 1.8f, top + lift, 0.8f, 0.8f, 1.f, false, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_MASKED);
         place(mBoxFaces[4], solid, cx - s[0] * 1.8f, cy - s[1] * 1.8f, top + lift, 0.8f, 0.8f, 1.f, false, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_MASKED);
+        // The cutoff on the texture's own alpha (review P1): uniform 0.6, colour alpha 1.
+        asr::MaterialDesc textured;
+        textured.texture = filled(textures, 16, [](uint32_t, uint32_t) { return 0x99FFFFFFu; });
+        textured.alphaCutoff = 0.7f;
+        const uint32_t texHidden = mScene.addMaterial(textured);
+        textured.alphaCutoff = 0.3f;
+        const uint32_t texSolid = mScene.addMaterial(textured);
+        place(mBoxFaces[4], texHidden, cx + s[0] * 3.f, cy + s[1] * 3.f, top + lift, 0.8f, 0.8f, 1.f, false, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_MASKED);
+        place(mBoxFaces[4], texSolid, cx - s[0] * 3.f, cy - s[1] * 3.f, top + lift, 0.8f, 0.8f, 1.f, false, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_MASKED);
+
+        // The canopy: irregular leaf blobs from two crossed waves, 128 texels over 3 m.
+        asr::MaterialDesc leaves;
+        leaves.texture = filled(textures, 128, [](uint32_t x, uint32_t y)
+        {
+            const float v = std::sin(float(x) * 0.41f) * std::sin(float(y) * 0.37f) + std::sin(float(x + 2 * y) * 0.13f);
+            return v > 0.35f ? 0xCC3A7A2Au : 0x00000000u;
+        });
+        const uint32_t leafMaterial = mScene.addMaterial(leaves);
+        const float canopyLift = 8.f; // a tree's leaves over a face: about 7 texels of penumbra in cascade 0
+        const float canopyBack = canopyLift * flatLength / std::max(sun[2], 1e-3f);
+        place(mBoxFaces[4], leafMaterial, canopySpot[0] + f[0] * canopyBack, canopySpot[1] + f[1] * canopyBack, top + canopyLift, 3.f, 3.f, 1.f, false,
+              asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_BLENDED);
         // On the card's own edge, so the tiles it dirties hold part of the card in any sun.
         mShadowBox[0] = cx + s[0] * 0.85f;
         mShadowBox[1] = cy + s[1] * 0.85f;
@@ -909,6 +935,31 @@ private:
             for (uint32_t x = 0; x < SIZE; ++x)
             {
                 pixels[y * SIZE + x] = ((x / cell + y / cell) & 1) ? 0xFFFFFFFFu : dark;
+            }
+        }
+        const uint32_t slot = textures.create(desc);
+        textures.upload(slot, 0, 0, 0, SIZE, SIZE, pixels.data(), pixels.size() * sizeof(uint32_t));
+        textures.generateMips(slot);
+        return slot;
+    }
+
+    // A SIZE by SIZE texture of `pixel(x, y)` (RGBA, alpha in the top byte), with mips.
+    template <typename Pixel> static uint32_t filled(asr::TextureQueue& textures, uint32_t SIZE, Pixel pixel)
+    {
+        asr::TextureDesc desc;
+        desc.width = SIZE;
+        desc.height = SIZE;
+        desc.mipLevels = 1;
+        while ((SIZE >> desc.mipLevels) != 0)
+        {
+            ++desc.mipLevels;
+        }
+        std::vector<uint32_t> pixels(SIZE * SIZE);
+        for (uint32_t y = 0; y < SIZE; ++y)
+        {
+            for (uint32_t x = 0; x < SIZE; ++x)
+            {
+                pixels[y * SIZE + x] = pixel(x, y);
             }
         }
         const uint32_t slot = textures.create(desc);

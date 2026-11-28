@@ -705,7 +705,8 @@ private:
         mShadowDemandPipeline = mShadowReceiversPipeline ? createComputePipeline(shaderDir, "asrShadowDemandC", error) : nil;
         mContactSetupPipeline = mShadowDemandPipeline ? createComputePipeline(shaderDir, "asrContactSetupC", error) : nil;
         mContactShadowsPipeline = mContactSetupPipeline ? createComputePipeline(shaderDir, "asrContactShadowsC", error) : nil;
-        if (!mContactShadowsPipeline)
+        mShadowOpacityLevelsPipeline = mContactShadowsPipeline ? createComputePipeline(shaderDir, "asrShadowOpacityMipsC", error) : nil;
+        if (!mShadowOpacityLevelsPipeline)
         {
             return false;
         }
@@ -748,14 +749,18 @@ private:
         {
             return true;
         }
-        // Depth (2 bytes) and opacity (4 bytes), each working and cached.
-        const uint64_t bytes = uint64_t(mShadowSize) * mShadowSize * SHADOW_CASCADES * 2 * (2 + 4);
+        // Depth (2 bytes) and opacity (4 bytes), each working and cached, and the opacity levels' atlas.
+        const auto shadowBytes = [](uint32_t size)
+        {
+            return uint64_t(size) * size * SHADOW_CASCADES * 2 * (2 + 4) +
+                   uint64_t(shadowOpacityAtlasWidth(size)) * shadowOpacityAtlasHeight(size) * SHADOW_CASCADES * 4;
+        };
         if (mSunShadow)
         {
-            mMemoryBudget.release(MemoryCategory::Shadows, bytes);
+            mMemoryBudget.release(MemoryCategory::Shadows, shadowBytes(mShadowSize));
         }
         mShadowSize = mWantedShadowSize;
-        mMemoryBudget.reserveAnyway(MemoryCategory::Shadows, uint64_t(mShadowSize) * mShadowSize * SHADOW_CASCADES * 2 * (2 + 4));
+        mMemoryBudget.reserveAnyway(MemoryCategory::Shadows, shadowBytes(mShadowSize));
         MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth16Unorm
                                                                                               width:mShadowSize height:mShadowSize mipmapped:NO];
         descriptor.textureType = MTLTextureType2DArray;
@@ -769,8 +774,12 @@ private:
         mOpacityCache = [mDevice newTextureWithDescriptor:descriptor];
         descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         mSunOpacity = [mDevice newTextureWithDescriptor:descriptor];
+        descriptor.width = shadowOpacityAtlasWidth(mShadowSize);
+        descriptor.height = shadowOpacityAtlasHeight(mShadowSize);
+        descriptor.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+        mOpacityLevels = [mDevice newTextureWithDescriptor:descriptor];
         mShadowReset = true;
-        if (!mSunShadow || !mShadowCache || !mSunOpacity || !mOpacityCache)
+        if (!mSunShadow || !mShadowCache || !mSunOpacity || !mOpacityCache || !mOpacityLevels)
         {
             mError = "cannot create the sun's shadow maps";
             return false;
@@ -1363,6 +1372,7 @@ private:
             [draw setFragmentTexture:mSky.aerial atIndex:18];
             [draw setFragmentTexture:mSunShadow atIndex:20]; // asrShadow.glsl
             [draw setFragmentTexture:mSunOpacity atIndex:22];
+            [draw setFragmentTexture:mOpacityLevels atIndex:25];
         }
         for (uint32_t kind = SCENE_BLENDED_KIND; kind < SCENE_KINDS; ++kind)
         {
@@ -2244,6 +2254,7 @@ private:
         [resolve setTexture:mLitTarget atIndex:8];
         [resolve setTexture:mSunShadow atIndex:20]; // asrShadow.glsl
         [resolve setTexture:mSunOpacity atIndex:22];
+        [resolve setTexture:mOpacityLevels atIndex:25];
         bindSkyTables(resolve); // the background
         // Each kind writes only its own pixels, so the dispatches need nothing between them.
         for (uint32_t kind = 0; kind < RESOLVE_KINDS; ++kind)
@@ -2394,6 +2405,23 @@ private:
         mGraph.setBody(PassShadowDraw, [this]() { return passShadowDraw(SHADOW_DRAW_STATIC); });
         mGraph.setBody(PassShadowStore, [this]() { return passShadowStore(); });
         mGraph.setBody(PassShadowMoving, [this]() { return passShadowDraw(SHADOW_DRAW_MOVING); });
+        mGraph.setBody(PassShadowOpacityLevels, [this]()
+        {
+            if (mShadowSize < SHADOW_OPACITY_TILE)
+            {
+                return true; // no shadows: nothing reads them
+            }
+            id<MTLComputeCommandEncoder> encoder = beginCompute();
+            [encoder setComputePipelineState:mShadowOpacityLevelsPipeline];
+            [encoder setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [encoder setTexture:mSunOpacity atIndex:22];
+            [encoder setTexture:mOpacityLevels atIndex:24];
+            [encoder dispatchThreadgroups:MTLSizeMake(mShadowSize / SHADOW_OPACITY_TILE, mShadowSize / SHADOW_OPACITY_TILE, SHADOW_CASCADES)
+                    threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+            [encoder updateFence:mSceneFence];
+            [encoder endEncoding];
+            return true;
+        });
         mGraph.setBody(PassCullEarly, [this]() { return passCull(CULL_EARLY); });
         mGraph.setBody(PassGroupsEarly, [this]() { return passCull(CULL_GROUPS_EARLY); });
         mGraph.setBody(PassGroupsLate, [this]() { return passCull(CULL_GROUPS_LATE); });
@@ -3560,12 +3588,14 @@ private:
     id<MTLBuffer> mContactShadows = nil; // ContactShadowsRef: the contact shadow pass's work list
     id<MTLComputePipelineState> mContactSetupPipeline = nil;
     id<MTLComputePipelineState> mContactShadowsPipeline = nil;
+    id<MTLComputePipelineState> mShadowOpacityLevelsPipeline = nil; // the opacity map's coarser levels
     id<MTLTexture> mContactMask = nil; // the sun shadow mask: contact shadows, R8
     id<MTLBuffer> mShadowDirty[FRAMES_IN_FLIGHT] = {};
     id<MTLTexture> mSunShadow = nil;   // the working map, a layer per cascade
     id<MTLTexture> mShadowCache = nil; // static casters alone, kept between frames
     id<MTLTexture> mSunOpacity = nil;  // partly covering casters per cascade (asrShadowAlpha.glsl), drawn with the depth
     id<MTLTexture> mOpacityCache = nil; // the same, static casters alone
+    id<MTLTexture> mOpacityLevels = nil; // mSunOpacity's levels 1 to 5, an atlas per cascade (asrShadowOpacityMipsC.glsl)
     id<MTLComputePipelineState> mShadowFitPipeline = nil;
     id<MTLComputePipelineState> mShadowReceiversPipeline = nil;
     id<MTLComputePipelineState> mShadowDemandPipeline = nil;

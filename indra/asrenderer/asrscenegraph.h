@@ -81,6 +81,7 @@ enum SceneResult : ResultId
     ResultShadowCache,   // their static casters alone, kept between frames
     ResultSunOpacity,    // partly covering casters per cascade, drawn with the depth (asrShadowAlpha.glsl)
     ResultOpacityCache,  // their static ones alone, kept between frames
+    ResultOpacityLevels, // the sun opacity's coarser levels, one atlas per cascade (asrShadowOpacityMipsC.glsl)
     ResultInstanceLods,  // each instance's LOD, kept to see it change
     ResultContactShadows, // the contact shadow pass's work list (asrContactShadows.glsl)
     ResultSunShadowMask, // contact shadows for the opaque pixels, read by the resolve
@@ -119,6 +120,7 @@ enum ScenePass : PassId
     PassShadowDraw,    // static casters into dirty tiles, every shadow view in one draw per list
     PassShadowStore,   // the working map back into the cache
     PassShadowMoving,  // moving casters on top
+    PassShadowOpacityLevels, // the opacity map's coarser levels, for wide penumbrae
     PassTransmittanceLut,
     PassMultiscatterLut,
     PassSkyViewLut,

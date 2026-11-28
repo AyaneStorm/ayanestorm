@@ -57,7 +57,7 @@ void main()
     const uint sampler_index = (vary_texture >> 28) & 3u;
     const vec2 uvDx = dFdx(vary_uv);
     const vec2 uvDy = dFdy(vary_uv);
-    float coverage = textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(sampler_index)]), vary_uv, uvDx, uvDy).a;
+    float coverage;
 
 #ifndef OPACITY
     if (slot != 0u && vary_layer < 4u)
@@ -76,15 +76,34 @@ void main()
 #endif
 
     // Blended: the filtered alpha times the colour's. Masked (vary_alpha.y, the texture alpha
-    // a shown texel reaches): its alpha is near 0 or 1 per texel, so the filtered alpha is the
-    // share of shown texels the shadow texel covers; none past 1, all at 0. A texture of even
-    // partial alpha is still read as that share.
+    // a shown texel reaches, as asrSceneMaskedF.glsl tests it): the share of 4 samples, each a
+    // quarter of the shadow texel's footprint, that pass that test; none past 1, all at 0. So a
+    // texture of uniform alpha 0.6 casts nothing at cutoff 0.7 and solid at 0.3 (review P1,
+    // 28 November), while a shadow texel on a leaf's edge stays partly covered.
     const float threshold = vary_alpha.y;
     if (threshold > 1.0)
     {
         discard;
     }
-    coverage = threshold < 0.0 ? coverage * vary_alpha.x : threshold == 0.0 ? 1.0 : coverage;
+    if (threshold < 0.0)
+    {
+        coverage = textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(sampler_index)]), vary_uv, uvDx, uvDy).a * vary_alpha.x;
+    }
+    else if (threshold == 0.0)
+    {
+        coverage = 1.0;
+    }
+    else
+    {
+        float shown = 0.0;
+        for (uint i = 0u; i < 4u; ++i)
+        {
+            const vec2 offset = ((i & 1u) != 0u ? 0.25 : -0.25) * uvDx + ((i & 2u) != 0u ? 0.25 : -0.25) * uvDy;
+            shown += step(threshold, textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(sampler_index)]),
+                                                 vary_uv + offset, uvDx * 0.5, uvDy * 0.5).a);
+        }
+        coverage = shown * 0.25;
+    }
 #ifdef OPACITY
     if (coverage >= SHADOW_ALPHA_SOLID || coverage < SHADOW_ALPHA_FAINT)
     {

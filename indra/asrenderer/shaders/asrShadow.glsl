@@ -13,9 +13,10 @@ layout(set = 1, binding = 20) uniform texture2DArray sunShadow;
 // Partly covering casters (hair, lace, leaf edges): optical depth and optical depth times
 // depth, summed per texel (asrShadowAlpha.glsl).
 layout(set = 1, binding = 22) uniform texture2DArray sunOpacity;
+// Its levels 1 to SHADOW_OPACITY_LEVELS, in one atlas per cascade (asrShadowOpacityMipsC.glsl).
+layout(set = 1, binding = 25) uniform texture2DArray sunOpacityLevels;
 
 const uint SHADOW_GATHER_SAMPLER = 0u; // UISampler::LinearClamp: gathers read whole texels
-const float SHADOW_NORMAL_OFFSET = 1.5; // texels
 const float SHADOW_DEPTH_BIAS = 1.0;    // texels, as depth
 const float SHADOW_FADE = 0.1;          // the share of the reach over which shadows fade out
 // PCSS: an edge widens with its blocker's height above the receiver, as the sun's disc makes
@@ -209,41 +210,86 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, vec2 steepness, flo
     return mix(box, disc, clamp((radius - SHADOW_BOX_RADIUS) / (SHADOW_BOX_RADIUS * 0.5), 0.0, 1.0));
 }
 
+// One bilinear read of the opacity map at `level` (0: the map itself) of cascade `layer`, at
+// level 0 texel position `at`, kept inside that level's rectangle of the atlas.
+vec2 shadowOpacityLevel(uint level, vec2 at, float layer, float resolution)
+{
+    if (level == 0u)
+    {
+        return textureLod(sampler2DArray(sunOpacity, samplers[SHADOW_GATHER_SAMPLER]), vec3(at / resolution, layer), 0.0).rg;
+    }
+    const float texel = float(1u << level);
+    const vec2 place = clamp(at / texel, vec2(0.5), vec2(resolution / texel - 0.5)) + vec2(shadowOpacityAtlasOrigin(level, uint(resolution)));
+    return textureLod(sampler2DArray(sunOpacityLevels, samplers[SHADOW_GATHER_SAMPLER]),
+                      vec3(place / vec2(resolution * 0.75, resolution * 0.5), layer), 0.0).rg;
+}
+
+// As shadowOpacityLevel(), from the finer cascade where shadowGather() reads it (moving
+// casters are drawn only there), at the level as wide in its texels; its depth sum moved to
+// this cascade's depth.
+vec2 shadowOpacityRead(ShadowRedirect redirect, uint level, vec2 at, float layer, float resolution)
+{
+    if (redirect.on)
+    {
+        const uint fineLevel = level == 0u ? 0u : min(level + uint(max(round(log2(redirect.scale)), 0.0)), SHADOW_OPACITY_LEVELS);
+        const float reach = max(redirect.scale, float(1u << fineLevel));
+        const vec2 fine = shadowFinePlace(redirect, at, resolution);
+        if (all(greaterThanEqual(fine - reach, vec2(0.0))) && all(lessThan(fine + reach, vec2(resolution))))
+        {
+            vec2 tap = shadowOpacityLevel(fineLevel, fine, redirect.layer, resolution);
+            tap.y = (tap.y - tap.x * redirect.depthFrom) * redirect.depthScale + tap.x * redirect.depthTo;
+            return tap;
+        }
+    }
+    return shadowOpacityLevel(level, at, layer, resolution);
+}
+
+// A read's transmission to a receiver at `depth`: a receiver behind the casters' mean depth
+// takes their optical depth, one in front does not, over `spread`.
+float shadowOpacityLight(vec2 tap, float depth, float spread)
+{
+    const float mean = tap.x > 0.0 ? tap.y / tap.x : 0.0;
+    return exp(-tap.x * clamp((mean - depth) / spread + 0.5, 0.0, 1.0));
+}
+
 // The share of light partly covering casters let through to a receiver at texel position
-// `at`, depth `depth`. Each texel holds their summed optical depth and its mean depth: a
-// receiver behind that mean takes it, one in front does not, over SHADOW_OPACITY_SPREAD (the
-// casters' own depth inside a head of hair). 4 bilinear taps on a fixed diagonal, a texel out
-// at least (the depth map's box: with one tap a sheet's edge showed its texel stairs), wider
-// with the casters' height above the receiver as PCSS's edges, so neighbours agree.
+// `at`, depth `depth`. Each texel holds their summed optical depth and its mean depth, which
+// the receiver takes over SHADOW_OPACITY_SPREAD (the casters' own depth inside a head of hair).
+// The penumbra's radius R grows with the casters' height above the receiver as PCSS's edges,
+// a texel at least. 4 bilinear taps on a fixed diagonal at r/2 (r = 0.71 R) read the level
+// whose texel is r wide, so they sit a texel apart: each is a box of that texel then a tent,
+// a bump 3 texels wide, and four of them a texel apart sum to within 7% of flat, with the
+// spread of the light's disc (std R/2 per axis). At level 0, taps 2r apart showed a canopy
+// metres above as 4 shifted copies of its texels, rimmed (28 November); a texel r wide with
+// taps 2r apart still dipped 3.5 times between them. Between two levels, both are read and mixed. The height comes from
+// SHADOW_OPACITY_HEIGHT_LEVEL, casters around the point, so the width does not jump from texel
+// to texel through gaps in the leaves. Transmissions are averaged, not optical depths, which
+// darkened half covered edges.
 const float SHADOW_OPACITY_SPREAD = 0.02; // metres
+const uint SHADOW_OPACITY_HEIGHT_LEVEL = 4u; // 16 texels, over the widest filter's reach once bilinear
 float shadowOpacity(ShadowView shadow, vec2 at, float depth, float resolution)
 {
     const float layer = float(shadow.layer);
     const float spread = SHADOW_OPACITY_SPREAD / shadow.depthRange;
-    const vec2 centre = textureLod(sampler2DArray(sunOpacity, samplers[SHADOW_GATHER_SAMPLER]), vec3(at / resolution, layer), 0.0).rg;
+    const ShadowRedirect redirect = shadowRedirect(shadow);
+    const vec2 centre = shadowOpacityRead(redirect, SHADOW_OPACITY_HEIGHT_LEVEL, at, layer, resolution);
     const float height = centre.x > 0.0 ? max(centre.y / centre.x - depth, 0.0) * shadow.depthRange : 0.0;
     const float radius = clamp(height * SHADOW_LIGHT_RADIUS / shadow.lightDirection.w, 1.0, SHADOW_FILTER_TEXELS) * 0.7071;
-    float optical = 0.0;
-    const ShadowRedirect redirect = shadowRedirect(shadow);
+    const float level = clamp(log2(radius), 0.0, float(SHADOW_OPACITY_LEVELS));
+    const uint low = min(uint(level), SHADOW_OPACITY_LEVELS - 1u);
+    const float blend = level - float(low);
+    float light = 0.0;
     for (uint i = 0u; i < 4u; ++i)
     {
-        const vec2 offset = vec2((i & 1u) != 0u ? radius : -radius, (i & 2u) != 0u ? radius : -radius);
-        vec2 tap;
-        const vec2 fine = redirect.on ? shadowFinePlace(redirect, at + offset, resolution) : vec2(-1.0);
-        if (redirect.on && all(greaterThanEqual(fine - redirect.scale, vec2(0.0))) && all(lessThan(fine + redirect.scale, vec2(resolution))))
+        const vec2 offset = vec2((i & 1u) != 0u ? 0.5 : -0.5, (i & 2u) != 0u ? 0.5 : -0.5) * radius;
+        float tap = shadowOpacityLight(shadowOpacityRead(redirect, low, at + offset, layer, resolution), depth, spread);
+        if (blend > 0.0)
         {
-            // As shadowGather(): the finer map, its depth sum moved to this one's depth.
-            tap = textureLod(sampler2DArray(sunOpacity, samplers[SHADOW_GATHER_SAMPLER]), vec3(fine / resolution, redirect.layer), 0.0).rg;
-            tap.y = (tap.y - tap.x * redirect.depthFrom) * redirect.depthScale + tap.x * redirect.depthTo;
+            tap = mix(tap, shadowOpacityLight(shadowOpacityRead(redirect, low + 1u, at + offset, layer, resolution), depth, spread), blend);
         }
-        else
-        {
-            tap = textureLod(sampler2DArray(sunOpacity, samplers[SHADOW_GATHER_SAMPLER]), vec3((at + offset) / resolution, layer), 0.0).rg;
-        }
-        const float tapMean = tap.x > 0.0 ? tap.y / tap.x : 0.0;
-        optical += 0.25 * tap.x * clamp((tapMean - depth) / spread + 0.5, 0.0, 1.0);
+        light += 0.25 * tap;
     }
-    return exp(-optical);
+    return light;
 }
 
 // Where a point falls in cascade i: x, y in texels; z its biased depth; w how far inside the

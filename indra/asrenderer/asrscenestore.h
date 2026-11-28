@@ -164,7 +164,7 @@ public:
     // Threads each skin pass needs: palette entries, bindings, and blocks for the rest.
     uint32_t skinThreads(uint32_t phase) const;
 
-    uint32_t skinnedInstances() const { return mSkinnedBindings; }
+    uint32_t skinnedInstances() const { return mSkinnedInstances; } // their shadow twins not counted
 
     // The room each list needs if every cluster of every instance is seen.
     uint32_t listCapacity(uint32_t list) const;
@@ -538,6 +538,7 @@ private:
     std::vector<Binding> mBindings;        // 0 is never used
     std::vector<uint32_t> mFreeBindings;
     uint32_t mSkinnedBindings = 0;
+    uint32_t mSkinnedInstances = 0; // skinned bindings that are not shadow twins
     std::vector<MorphSet> mMorphSets;
     std::vector<Morph> mMorphs;
     std::vector<uint32_t> mDirtyMorphs;   // this update's morphs to rebuild

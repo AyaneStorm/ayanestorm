@@ -1684,6 +1684,7 @@ uint32_t SceneStore::bindSkinned(uint32_t instance, const InstanceDesc& desc, bo
     ++mSkinnedBindings;
     if (!twin)
     {
+        ++mSkinnedInstances;
         bindTwin(id, desc);
     }
     return id;
@@ -1783,6 +1784,10 @@ void SceneStore::unbind(uint32_t id, uint64_t frame)
         mRetired.push_back({ Retired::Type::GeometryId, binding.target, 0, 0, frame + mFreeDelay });
         releasePalette(binding.skeleton, binding.skin, id, frame);
         --mSkinnedBindings;
+        if (binding.twinOf == 0)
+        {
+            --mSkinnedInstances;
+        }
         if (binding.morph != 0)
         {
             Morph& morph = mMorphs[binding.morph];

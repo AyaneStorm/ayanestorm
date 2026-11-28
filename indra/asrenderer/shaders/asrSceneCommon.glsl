@@ -328,7 +328,17 @@ const uint MAX_SHADOW_VIEWS = 32u;
 const uint SHADOW_TILES = 32u;
 const uint SHADOW_DEMAND_SLOTS = 65536u; // GpuShadowViews::demand
 const float SHADOW_FILTER_TEXELS = 24.0;  // asr_shadow_sun()'s widest search and filter radius, texels
+const float SHADOW_NORMAL_OFFSET = 1.5; // texels a receiver moves along its normal (asrShadow.glsl's shadowPlace())
 const float SHADOW_FILTER_MARGIN = SHADOW_FILTER_TEXELS + 3.0; // what a point's filter reads around it, texels
+// The opacity map's levels 1 to 5 (asrShadowOpacityMipsC.glsl), side by side in one atlas per
+// cascade, 3/4 by 1/2 of the map: level 1 on the left, the others stacked to its right. Level 5
+// (32 texels) is the widest filter's tap spacing. Keep in step with asrscene.h.
+const uint SHADOW_OPACITY_LEVELS = 5u;
+const float SHADOW_OPACITY_MIN_TRANSMISSION = 1e-6; // an optical depth of 13.8 at most
+uvec2 shadowOpacityAtlasOrigin(uint level, uint resolution)
+{
+    return level == 1u ? uvec2(0u) : uvec2(resolution / 2u, resolution / 2u - resolution / (1u << (level - 1u)));
+}
 const float SHADOW_BLEND = 0.08; // the share of a cascade's width, at its edge, blended into the next
 const float SHADOW_RECEIVER_REACH = SHADOW_FILTER_MARGIN + 1.5; // texels a lookup reads around its point, with the normal offset
 const uint SHADOW_DRAW_STATIC = 0u;

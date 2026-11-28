@@ -2542,13 +2542,14 @@ void testSkinStore()
     }
     expect(skeletonEntry && insideBox(*skeletonEntry, later) && insideBox(*skeletonEntry, ahead), "the box holds the furthest lead too");
 
-    // A new material keeps the skinned geometry: only its instance and binding are written.
+    // A new material keeps the skinned geometry: only its instance and binding are written,
+    // and its shadow twin's (the tube has coarser LODs), which casts with that material.
     tube.material = 3;
     queue.setInstance(tubeId, tube);
     store.update(queue, chunks, ++frame, LIMIT);
     tubeEntry = writtenEntry<asr::GpuInstance>(store, asr::SceneTable::Instances, tubeId);
     expect(tubeEntry && tubeEntry->binding == bindingId && tubeEntry->material == 3, "a skinned instance set again keeps its binding");
-    expect(store.writes().size() == 2, "and writes only its instance and binding");
+    expect(store.writes().size() == 4, "and writes only its instance and binding, and its shadow twin's");
 
     // Out of view, an avatar gives back its skinned copies; back in view it gets them again.
     const uint64_t liveBefore = store.rangeLive(asr::SceneTable::SkinnedPositions);
@@ -3207,11 +3208,13 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         city->calm = sCalm;
         if (sContactTest)
         {
-            float tubeSpot[3], cardSpot[3];
-            city->addShadowChecks(device->textures(), sSky.sunDirection, tubeSpot, cardSpot);
-            std::printf("shadow checks: tubes --camera %.2f %.2f %.2f %.2f %.2f %.2f, cards --camera %.2f %.2f %.2f %.2f %.2f %.2f\n",
+            float tubeSpot[3], cardSpot[3], canopySpot[3];
+            city->addShadowChecks(device->textures(), sSky.sunDirection, tubeSpot, cardSpot, canopySpot);
+            std::printf("shadow checks: tubes --camera %.2f %.2f %.2f %.2f %.2f %.2f, cards --camera %.2f %.2f %.2f %.2f %.2f %.2f, "
+                        "canopy --camera %.2f %.2f %.2f %.2f %.2f %.2f\n",
                         tubeSpot[0] + 0.01f, tubeSpot[1], tubeSpot[2] + 2.5f, tubeSpot[0], tubeSpot[1], tubeSpot[2],
-                        cardSpot[0] + 0.01f, cardSpot[1], cardSpot[2] + 3.5f, cardSpot[0], cardSpot[1], cardSpot[2]);
+                        cardSpot[0] + 0.01f, cardSpot[1], cardSpot[2] + 3.5f, cardSpot[0], cardSpot[1], cardSpot[2],
+                        canopySpot[0] + 0.01f, canopySpot[1], canopySpot[2] + 2.5f, canopySpot[0], canopySpot[1], canopySpot[2]);
         }
         city->fixedCamera = sFixedCamera;
         std::copy(sFixedCameraValues, sFixedCameraValues + 3, city->fixedEye);

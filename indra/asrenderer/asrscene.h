@@ -208,6 +208,11 @@ inline uint32_t shadowMapSize(uint64_t budget, float resolutionScale)
     // A whole number of 64 texel steps, so every dirty tile (SHADOW_TILES across) is whole texels.
     return size <= float(SHADOW_MAP_MIN) ? SHADOW_MAP_MIN : size >= float(SHADOW_MAP_MAX) ? SHADOW_MAP_MAX : (uint32_t(size + 32.f) / 64u) * 64u;
 }
+// The opacity map's levels 1 to 5 in one atlas per cascade, 3/4 by 1/2 of the map
+// (shadowOpacityAtlasOrigin() in asrSceneCommon.glsl), built a 32 texel tile per workgroup.
+constexpr uint32_t SHADOW_OPACITY_TILE = 32;
+inline uint32_t shadowOpacityAtlasWidth(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 4 * 3 : 1; }
+inline uint32_t shadowOpacityAtlasHeight(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 2 : 1; }
 constexpr float SHADOW_DISTANCE = 512.f;    // metres the cascades reach at most, as OpenGL's
 constexpr uint32_t SHADOW_GROUP_ENTRY_BYTES = 12; // instance, group, and a bit per shadow view it passed
 constexpr uint32_t SHADOW_LIGHT_NONE = 0;   // GpuShadowViews::light

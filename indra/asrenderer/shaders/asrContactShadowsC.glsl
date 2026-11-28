@@ -112,21 +112,33 @@ void main()
     const vec3 relative = eye.x * view.viewRows[0].xyz + eye.y * view.viewRows[1].xyz + eye.z * view.viewRows[2].xyz;
     ExposureRef e = ExposureRef(view.exposure);
     const vec3 toLight = work.light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;
-    // The bias of the cascade the resolve reads here (asr_shadow_sun(): the first holding the
-    // point, and in its edge band the next one too), as it moves a receiver (SHADOW_NORMAL_OFFSET
+    // The bias of the cascade the resolve reads here, as it moves a receiver (SHADOW_NORMAL_OFFSET
     // texels along its normal, SHADOW_DEPTH_BIAS in depth), and a texel more for its filter.
+    // asr_shadow_sun() takes the first cascade whose usable window (shadowPlace(): the map less
+    // SHADOW_FILTER_MARGIN) holds the moved point, and within SHADOW_BLEND of that window's
+    // edge the next one too. The normal is not known here, so the window is tested both ways
+    // by the offset: a cascade the resolve may skip or blend gives the next one's larger bias
+    // (review P2, 28 November: the raw map edge kept the finer reach in a band at the blend).
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    const float resolution = view.shadowResolution;
     float texel = CONTACT_REACH_MAX / CONTACT_BIAS_TEXELS;
     for (uint i = 0u; i < shadows.count; ++i)
     {
         const vec4 clip = shadows.views[i].viewProjection * vec4(relative, 1.0);
-        const float edge = 1.0 - max(abs(clip.x), abs(clip.y)); // share of the half width left
-        if (edge >= 0.0 && clip.z >= 0.0)
+        if (clip.z < 0.0)
         {
-            const bool blended = edge * 0.5 < SHADOW_BLEND && i + 1u < shadows.count;
-            texel = shadows.views[blended ? i + 1u : i].lightDirection.w;
-            break;
+            continue;
         }
+        const vec2 at = (clip.xy * 0.5 + 0.5) * resolution;
+        const vec2 inside = min(at, vec2(resolution) - at) - SHADOW_FILTER_MARGIN;
+        const float window = min(inside.x, inside.y);
+        if (window + SHADOW_NORMAL_OFFSET < 0.0)
+        {
+            continue; // skipped whatever the normal
+        }
+        const bool next = window - SHADOW_NORMAL_OFFSET < SHADOW_BLEND * resolution && i + 1u < shadows.count;
+        texel = shadows.views[next ? i + 1u : i].lightDirection.w;
+        break;
     }
     float reach = min(CONTACT_BIAS_TEXELS * texel, CONTACT_REACH_MAX);
     const float endAlong = here - reach * dot(toLight, view.viewRows[2].xyz);

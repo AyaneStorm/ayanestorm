@@ -102,7 +102,7 @@ foreach(shader asrTestTriangleV asrTestTriangleF asrUIV asrUIF asrSceneCullC asr
         asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC
         asrSkyStarsV asrSkyStarsF asrSceneBloomC
         asrShadowFitC asrShadowV asrShadowMaskedV asrShadowMaskedF asrShadowOpacityF asrShadowShiftV asrShadowShiftF asrShadowReceiversC asrShadowDemandC
-        asrContactSetupC asrContactShadowsC)
+        asrShadowOpacityMipsC asrContactSetupC asrContactShadowsC)
     asr_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl ASR_SHADER_OUTPUTS)
 endforeach()
 # The contact shadow pass's two programs share its work list; the resolve, its range.
