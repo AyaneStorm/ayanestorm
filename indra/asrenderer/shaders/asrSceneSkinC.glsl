@@ -295,12 +295,14 @@ void bind(ViewRef view, uint id)
     const bool seen = insideView(view, center, box * 1.7321);
     // Without a twin (a chain with no coarser LOD to skin), the binding is its own shadow:
     // off screen it keeps a LOD, so the shadow cull can still admit it (only then is it skinned).
-    const bool ownShadow = binding.twin == 0u && binding.twinOf == 0u;
+    // So is a full detail avatar's (SKELETON_FULL_DETAIL): its twin stays idle.
+    const bool fullDetail = (skeleton.flags & SKELETON_FULL_DETAIL) != 0u;
+    const bool ownShadow = (binding.twin == 0u || fullDetail) && binding.twinOf == 0u;
     const uint mainChosen = seen || ownShadow ? chooseLod(view, binding.source, center, size, binding.matrix) : 0u;
     // A shadow twin shares its main binding's chain, size, palette and reach, so the main
     // binding's choice is the same here as there: the twin takes the coarser shadow LOD, or
     // nothing when that is the main one's. Off screen it may still cast into the view.
-    const uint chosen = binding.twinOf != 0u ? shadowLod(view, binding.source, center, box, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
+    const uint chosen = binding.twinOf != 0u ? fullDetail ? 0u : shadowLod(view, binding.source, center, box, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
     const Geometry lod = GeometriesRef(push.geometries).items[chosen];
     Geometry own;
     own.firstGroup = binding.targetEntry;

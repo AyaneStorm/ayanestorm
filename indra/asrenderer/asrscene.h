@@ -335,6 +335,7 @@ constexpr uint32_t MORPH_NO_MASK = 0xFFFFFFFFu;
 constexpr uint32_t BINDING_ATTACHED = 1;
 constexpr uint32_t BINDING_SKINNED = 2;
 constexpr uint32_t SKELETON_PARKED = 1;
+constexpr uint32_t SKELETON_FULL_DETAIL = 2; // its shadow casts the visible LOD: no coarser twin
 constexpr float SKELETON_MAX_LEAD = 1.1f;    // main-thread steps the motion is carried on, at most
 constexpr float SKELETON_MAX_LEAD_SECONDS = 0.25f;
 
@@ -1185,6 +1186,7 @@ struct SceneCommands
     std::vector<uint32_t> removedTerrains;
     std::vector<uint32_t> removedSkeletons;
     std::vector<std::pair<uint32_t, bool>> residentSkeletons;
+    std::vector<std::pair<uint32_t, bool>> fullDetailSkeletons;
     std::vector<uint32_t> removedSkins;
     std::vector<uint32_t> removedMorphSets;
     std::vector<uint32_t> removedMorphs;
@@ -1193,7 +1195,7 @@ struct SceneCommands
     {
         return terrains.empty() && materials.empty() && geometries.empty() && skeletons.empty() && skins.empty() && morphSets.empty() &&
                morphs.empty() && instances.empty() && removedGeometries.empty() && removedMaterials.empty() && removedTerrains.empty() &&
-               removedSkeletons.empty() && residentSkeletons.empty() && removedSkins.empty() && removedMorphSets.empty() && removedMorphs.empty();
+               removedSkeletons.empty() && residentSkeletons.empty() && fullDetailSkeletons.empty() && removedSkins.empty() && removedMorphSets.empty() && removedMorphs.empty();
     }
 };
 
@@ -1237,6 +1239,10 @@ public:
     // Not resident: its skinned instances give back their deformed copies and draw nothing,
     // for an avatar well out of view. Resident again, they are skinned in that same update.
     void setSkeletonResident(uint32_t id, bool resident);
+    // Full detail (the local avatar, and those set to always render fully): its skinned
+    // meshes cast the LOD they show, off screen too, never a coarser shadow twin's (an SL
+    // body's lower LODs often lack whole parts).
+    void setSkeletonFullDetail(uint32_t id, bool full);
 
     // Ids start at 1. Removal waits for its last instance.
     uint32_t addSkin(SkinDesc&& desc);

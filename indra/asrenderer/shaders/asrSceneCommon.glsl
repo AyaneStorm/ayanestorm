@@ -44,6 +44,7 @@ struct Instance
 const uint BINDING_ATTACHED = 1u;
 const uint BINDING_SKINNED = 2u;
 const uint SKELETON_PARKED = 1u;
+const uint SKELETON_FULL_DETAIL = 2u; // asrscene.h
 
 struct Rows
 {

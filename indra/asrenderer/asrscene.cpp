@@ -1055,6 +1055,15 @@ void SceneQueue::setSkeletonResident(uint32_t id, bool resident)
     }
 }
 
+void SceneQueue::setSkeletonFullDetail(uint32_t id, bool full)
+{
+    if (id != 0)
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mCommands.fullDetailSkeletons.emplace_back(id, full);
+    }
+}
+
 void SceneQueue::removeSkeleton(uint32_t id)
 {
     if (id != 0)

@@ -1280,7 +1280,7 @@ void SceneStore::writeSkeleton(uint32_t id, bool joints)
     entry.previousTime = skeleton.previousTime;
     entry.maxLead = lead;
     entry.minLead = leastLead;
-    entry.flags = skeleton.parked ? SKELETON_PARKED : 0;
+    entry.flags = (skeleton.parked ? SKELETON_PARKED : 0) | (skeleton.fullDetail ? SKELETON_FULL_DETAIL : 0);
     writeEntry(SceneTable::Skeletons, id, &entry, sizeof(entry));
 
     if (!joints)
@@ -2206,6 +2206,16 @@ void SceneStore::update(SceneQueue& queue, SceneChunks& chunks, uint64_t frame, 
             setResident(resident.first, resident.second, frame);
         }
         mCommands.residentSkeletons.clear();
+        // The skin bind reads the flag each frame: the twin goes idle and the main binding casts.
+        for (const auto& full : mCommands.fullDetailSkeletons)
+        {
+            if (full.first < mSkeletons.size() && mSkeletons[full.first].jointCount != 0 && mSkeletons[full.first].fullDetail != full.second)
+            {
+                mSkeletons[full.first].fullDetail = full.second;
+                writeSkeleton(full.first, false);
+            }
+        }
+        mCommands.fullDetailSkeletons.clear();
         for (uint32_t id : mCommands.removedGeometries)
         {
             removeGeometry(id, frame);

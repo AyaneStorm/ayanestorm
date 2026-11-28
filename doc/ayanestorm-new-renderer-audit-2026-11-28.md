@@ -239,6 +239,10 @@ Tested in `asrenderer_test` on Vulkan and Metal: `--selftest --validate`, `--sce
 
 **Still open:** F3 (Mac OIT's fixed cost on opaque frames: needs a design), F7 (list memory: needs per-bucket watermarks measured first), F13 (edge reconstruction: optional feature), S4, S5 and S6 (opacity atlas precision, shadow bandwidth, filter cost: measure, then design), M7 (PBR and terrain: scheduled feature work in the P4 plan).
 
+## Fixed, 28 November 2026 late: full detail avatars' shadows
+
+The user's own avatar cast a shadow without its neck, shoulders and patches of one leg (Mac viewer, camera looking down). The shadow twin took a coarser LOD, accepted when it keeps half the finest LOD's surface, and an SL body's lower LODs often lack whole parts. The viewer's always-full rule set only the shown LOD's cap. Now the local avatar and those set to always render fully mark their skeleton `SKELETON_FULL_DETAIL` (`SceneQueue::setSkeletonFullDetail()`, sent from `setAnimationPeriods()`): the skin bind leaves the twin idle and the main binding casts the LOD it shows, off screen too. Other avatars keep the twin.
+
 ## Mac viewer frame time, 28 November 2026
 
 The user's Mac viewer (M4, commit 71deefd6c9): 18 to 25 FPS. Its log gives a GPU frame of 30 to 38 ms. The largest passes are resolve 10.6 to 11.3 ms, shadow draw 3.9 ms (10.6 ms on a static update), bloom 2.0 ms, Mac OIT 2.5 ms, groups late 1.2 to 1.4 ms, the two pyramids 1.4 ms and contact shadows 0.8 to 1.0 ms. The viewer's drawable size is not logged.

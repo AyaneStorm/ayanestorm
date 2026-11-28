@@ -280,6 +280,7 @@ private:
         bool interpolate = false; // drawn one gap late, between its last two poses
         bool removing = false;
         bool parked = false;     // out of view: its skinned bindings hold no storage
+        bool fullDetail = false; // SKELETON_FULL_DETAIL: SceneQueue::setSkeletonFullDetail()
         uint32_t users = 0;      // bindings and palettes
         uint64_t jointUpdate = 0; // the update that last wrote its joints, and where
         uint32_t jointWrite = 0;

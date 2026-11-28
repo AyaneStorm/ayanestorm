@@ -306,6 +306,7 @@ struct AvatarSkeleton
     bool resident = true;     // its skinned copies kept: see setAnimationPeriods()
     double nearViewAt = 0.0;  // gFrameTimeSeconds when it was last near the view
     S32 lodCap = asr::AvatarDetailPolicy::FINEST; // the finest LOD its meshes may use: see setAnimationPeriods()
+    U32 fullDetailId = 0;     // the skeleton id last set full detail (its shadow at the shown LOD), 0 for none
     ASRAvatarBody::BodyPtr body; // its system body, which keeps the skeleton as users do
 };
 
@@ -1937,6 +1938,20 @@ void setAnimationPeriods()
         const bool moving = seat && (seat->getVelocity().lengthSquared() > 0.01f || seat->getAngularVelocity().lengthSquared() > 0.01f);
         const bool alwaysFull = avatar->isSelf() || avatar == focusAvatar || alwaysRenderedFully(avatar) ||
                                 (inView && distance <= asr::AvatarDetailPolicy::NEAR_METRES);
+        // The local avatar and those set to always render fully also cast the LOD they show.
+        const U32 fullDetailId = avatar->isSelf() || alwaysRenderedFully(avatar) ? skeleton.id : 0;
+        if (fullDetailId != skeleton.fullDetailId)
+        {
+            if (skeleton.fullDetailId != 0 && skeleton.fullDetailId == skeleton.id)
+            {
+                sScene->setSkeletonFullDetail(skeleton.fullDetailId, false);
+            }
+            if (fullDetailId != 0)
+            {
+                sScene->setSkeletonFullDetail(fullDetailId, true);
+            }
+            skeleton.fullDetailId = fullDetailId;
+        }
         ranked.push_back({ avatar->isSelf() ? -1.f : distance, avatar->isSelf() || inView, moving, &skeleton, alwaysFull });
     }
     // In view first, then nearest; ties keep a stable order so places do not churn.

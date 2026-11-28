@@ -2600,6 +2600,14 @@ void testSkinStore()
     expect(residentSkeleton && (residentSkeleton->flags & asr::SKELETON_PARKED) == 0, "un-parking restores palette generation in the same update");
     expect(back && back->kind == asr::BINDING_SKINNED && store.rangeLive(asr::SceneTable::SkinnedPositions) == liveBefore,
            "back in view, its bindings are skinned again with storage of their own");
+    queue.setSkeletonFullDetail(skeleton, true);
+    store.update(queue, chunks, ++frame, LIMIT);
+    const asr::GpuSkeleton* fullSkeleton = writtenEntry<asr::GpuSkeleton>(store, asr::SceneTable::Skeletons, skeleton);
+    expect(fullSkeleton && (fullSkeleton->flags & asr::SKELETON_FULL_DETAIL) != 0, "a full detail avatar's skeleton tells its shadow twin to stay idle");
+    queue.setSkeletonFullDetail(skeleton, false);
+    store.update(queue, chunks, ++frame, LIMIT);
+    const asr::GpuSkeleton* normalSkeleton = writtenEntry<asr::GpuSkeleton>(store, asr::SceneTable::Skeletons, skeleton);
+    expect(normalSkeleton && (normalSkeleton->flags & asr::SKELETON_FULL_DETAIL) == 0, "and back to normal, the twin takes coarser LODs again");
 
     // Faces can have different morph bounds, but shared edges still need one packing
     // grid for their skeleton/skin. A later widening must reach already-bound faces too.
