@@ -1192,7 +1192,7 @@ private:
             return true;
         }
         MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture = mLitTarget;
+        pass.colorAttachments[0].texture = mSceneColorTarget;
         pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.depthAttachment.texture = mDepthTarget;
@@ -1280,10 +1280,13 @@ private:
         id<MTLTexture> color = nil;     // 6
         id<MTLTexture> weights = nil;   // 7
         id<MTLBuffer> state = nil;      // see macoitBytes()
+        bool tailFresh = false;  // the targets, cleared by their first pass, then only loaded:
+        bool colorFresh = false; // the resolve puts back to 0 what a frame drew (audit F3)
         id<MTLRenderPipelineState> keys = nil;
         id<MTLRenderPipelineState> tail = nil;
         id<MTLRenderPipelineState> colorPass = nil;
         id<MTLComputePipelineState> resolve = nil;
+        id<MTLComputePipelineState> clear = nil; // the touched pixels back to empty, after the resolve
         id<MTLDepthStencilState> depthState = nil; // tested against the opaque depth, never written
     };
 
@@ -1325,7 +1328,8 @@ private:
         id<MTLFunction> litVertex = loadFunction(shaderDir, "asrSceneMacOITLitV", error);
         id<MTLFunction> color = loadFunction(shaderDir, "asrSceneMacOITColorF", error);
         mMacOIT.resolve = createComputePipeline(shaderDir, "asrSceneMacOITResolveC", error);
-        if (!vertex || !litVertex || !keys || !tail || !color || !mMacOIT.resolve)
+        mMacOIT.clear = createComputePipeline(shaderDir, "asrSceneMacOITClearC", error);
+        if (!vertex || !litVertex || !keys || !tail || !color || !mMacOIT.resolve || !mMacOIT.clear)
         {
             return false;
         }
@@ -1341,7 +1345,7 @@ private:
 
     bool createMacOITTargets(uint32_t width, uint32_t height)
     {
-        constexpr MTLTextureUsage usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        constexpr MTLTextureUsage usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         mMacOIT.moments = createTarget(MTLPixelFormatRGBA32Float, usage, width, height, 16, "Mac OIT moments");
         mMacOIT.tailDepth = createTarget(MTLPixelFormatR32Float, usage, width, height, 4, "Mac OIT tail depth");
         mMacOIT.color = createTarget(MTLPixelFormatRGBA16Float, usage, width, height, 8, "Mac OIT colour");
@@ -1351,32 +1355,40 @@ private:
             mRetiredBuffers.push_back({ mMacOIT.state, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::OIT });
         }
         const uint64_t pixels = uint64_t(width) * height;
-        mMacOIT.state = createSceneBuffer(macoitBytes(pixels), MemoryCategory::OIT, "Mac OIT state", true);
+        const uint64_t bytes = macoitBytes(width, height);
+        mMacOIT.state = createSceneBuffer(bytes, MemoryCategory::OIT, "Mac OIT state", true);
         if (!mMacOIT.moments || !mMacOIT.tailDepth || !mMacOIT.color || !mMacOIT.weights || !mMacOIT.state)
         {
             return false;
         }
-        // Every key empty, every farthest depth and count 0, before any frame uses it: shared
-        // memory, so written here. The resolve keeps it so.
+        // Every key empty, every farthest depth, count and tile flag 0, before any frame uses
+        // it: shared memory, so written here. Sparse cleanup restores that state.
         const uint64_t keyBytes = pixels * MACOIT_LAYERS * sizeof(uint32_t);
         memset(mMacOIT.state.contents, 0xFF, keyBytes);
-        memset(static_cast<char*>(mMacOIT.state.contents) + keyBytes, 0, macoitBytes(pixels) - keyBytes);
+        memset(static_cast<char*>(mMacOIT.state.contents) + keyBytes, 0, bytes - keyBytes);
+        mMacOIT.tailFresh = true;
+        mMacOIT.colorFresh = true;
         return true;
     }
 
     // One Mac OIT raster pass over the blended lists, early then late. targets are its
-    // colour targets, cleared; with gated set, the draws come from GpuSceneCounts::macoitTail.
-    bool passMacOIT(id<MTLRenderPipelineState> pipeline, std::initializer_list<id<MTLTexture>> targets, bool gated)
+    // colour targets, loaded: 0 wherever the last frame drew nothing, cleared only on their
+    // first use (fresh). With gated set, the draws come from GpuSceneCounts::macoitTail.
+    bool passMacOIT(id<MTLRenderPipelineState> pipeline, std::initializer_list<id<MTLTexture>> targets, bool gated, bool* fresh = nullptr)
     {
         MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
         NSUInteger index = 0;
         for (id<MTLTexture> target : targets)
         {
             pass.colorAttachments[index].texture = target;
-            pass.colorAttachments[index].loadAction = MTLLoadActionClear; // sums start at 0
+            pass.colorAttachments[index].loadAction = fresh && *fresh ? MTLLoadActionClear : MTLLoadActionLoad; // sums start at 0
             pass.colorAttachments[index].storeAction = MTLStoreActionStore;
             pass.colorAttachments[index].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
             ++index;
+        }
+        if (fresh)
+        {
+            *fresh = false;
         }
         pass.depthAttachment.texture = mDepthTarget;
         pass.depthAttachment.loadAction = MTLLoadActionLoad;
@@ -1400,7 +1412,7 @@ private:
             [draw setFragmentTexture:mSky.aerial atIndex:18];
             [draw setFragmentTexture:mSunShadow atIndex:20]; // asrShadow.glsl
             [draw setFragmentTexture:mSunOpacity atIndex:22];
-            [draw setFragmentTexture:mOpacityLevels atIndex:25];
+            [draw setFragmentTexture:mOpacityLevels atIndex:8];
         }
         for (uint32_t kind = SCENE_BLENDED_KIND; kind < SCENE_KINDS; ++kind)
         {
@@ -1482,12 +1494,20 @@ private:
         id<MTLComputeCommandEncoder> resolve = beginCompute();
         [resolve setComputePipelineState:mMacOIT.resolve];
         [resolve setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [resolve setTexture:mMacOIT.moments atIndex:4];
+        [resolve setTexture:mMacOIT.tailDepth atIndex:5];
         [resolve setTexture:mMacOIT.color atIndex:6];
         [resolve setTexture:mMacOIT.weights atIndex:7];
-        [resolve setTexture:mLitTarget atIndex:8];
         [resolve setTexture:mSceneColorTarget atIndex:9];
-        [resolve dispatchThreadgroups:MTLSizeMake((mSceneWidth + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE, (mSceneHeight + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE, 1)
-                threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
+        // A group per tile the keys listed, as the gate counted them: none on an opaque frame.
+        // Then the same tiles back to empty, once the resolve has read them.
+        const NSUInteger arguments = macoitResolveArgumentsOffset(mSceneWidth, mSceneHeight);
+        [resolve dispatchThreadgroupsWithIndirectBuffer:mMacOIT.state indirectBufferOffset:arguments
+                                  threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
+        [resolve memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+        [resolve setComputePipelineState:mMacOIT.clear];
+        [resolve dispatchThreadgroupsWithIndirectBuffer:mMacOIT.state indirectBufferOffset:arguments
+                                  threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
         [resolve updateFence:mSceneFence];
         [resolve endEncoding];
         return true;
@@ -1497,8 +1517,8 @@ private:
     {
         mGraph.setBody(PassMacOITKeys, [this]() { return passMacOIT(mMacOIT.keys, {}, false); });
         mGraph.setBody(PassMacOITGate, [this]() { return passMacOITGate(); });
-        mGraph.setBody(PassMacOITTail, [this]() { return passMacOIT(mMacOIT.tail, { mMacOIT.moments, mMacOIT.tailDepth }, true); });
-        mGraph.setBody(PassMacOITColor, [this]() { return passMacOIT(mMacOIT.colorPass, { mMacOIT.color, mMacOIT.weights }, false); });
+        mGraph.setBody(PassMacOITTail, [this]() { return passMacOIT(mMacOIT.tail, { mMacOIT.moments, mMacOIT.tailDepth }, true, &mMacOIT.tailFresh); });
+        mGraph.setBody(PassMacOITColor, [this]() { return passMacOIT(mMacOIT.colorPass, { mMacOIT.color, mMacOIT.weights }, false, &mMacOIT.colorFresh); });
         mGraph.setBody(PassMacOITResolve, [this]() { return passMacOITResolve(); });
     }
 
@@ -1793,13 +1813,13 @@ private:
         mVisibilityTarget = createTarget(MTLPixelFormatR32Uint, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "visibility buffer");
         mDepthTarget = createTarget(MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "depth buffer");
         mContactMask = createTarget(MTLPixelFormatR8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 1, "sun shadow mask");
-        mLitTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8, "lit target");
-        mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 8, "scene colour target");
+        mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8,
+                                         "scene colour target");
         mSelectionMask = createTarget(MTLPixelFormatRGBA8Unorm, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "selection mask");
         mSelectionTiles = createTarget(MTLPixelFormatR32Uint, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, (width + SELECTION_TILE - 1) / SELECTION_TILE,
                                        (height + SELECTION_TILE - 1) / SELECTION_TILE, 4, "selection tiles");
         mBloomTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, bloomAtlasWidth(width), bloomAtlasHeight(height), 8, "bloom atlas");
-        if (!mLitTarget || !mSceneColorTarget || !mSelectionMask || !mSelectionTiles || !mBloomTarget || !createMacOITTargets(width, height))
+        if (!mSceneColorTarget || !mSelectionMask || !mSelectionTiles || !mBloomTarget || !createMacOITTargets(width, height))
         {
             return false;
         }
@@ -2287,10 +2307,10 @@ private:
         [resolve setTexture:mVisibilityTarget atIndex:0];
         [resolve setTexture:mContactMask atIndex:1];
         [resolve setTexture:mDepthTarget atIndex:3]; // where the mask was written
-        [resolve setTexture:mLitTarget atIndex:8];
+        [resolve setTexture:mSceneColorTarget atIndex:9];
         [resolve setTexture:mSunShadow atIndex:20]; // asrShadow.glsl
         [resolve setTexture:mSunOpacity atIndex:22];
-        [resolve setTexture:mOpacityLevels atIndex:25];
+        [resolve setTexture:mOpacityLevels atIndex:8];
         bindSkyTables(resolve); // the background
         // Each kind writes only its own pixels, so the dispatches need nothing between them.
         for (uint32_t kind = 0; kind < RESOLVE_KINDS; ++kind)
@@ -3727,8 +3747,7 @@ private:
     id<MTLTexture> mVisibilityTarget = nil;
     id<MTLTexture> mDepthTarget = nil;
     id<MTLTexture> mAuditTarget = nil;
-    id<MTLTexture> mLitTarget = nil;        // the opaque image, set 1 binding 8
-    id<MTLTexture> mSceneColorTarget = nil; // with transparency, set 1 binding 9
+    id<MTLTexture> mSceneColorTarget = nil; // the opaque image, then Mac OIT's result in place: set 1 binding 9
     id<MTLTexture> mBloomTarget = nil;      // set 1 binding 19, see asrBloom.glsl
     id<MTLBuffer> mCaptureBuffer = nil;     // FrameCapture
     id<MTLTexture> mSelectionMask = nil;    // see ResultSelectionMask, set 1 binding 10

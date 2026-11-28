@@ -75,17 +75,17 @@ constexpr VkPipelineStageFlags2 TEXTURE_READ_STAGES = VK_PIPELINE_STAGE_2_VERTEX
 
 constexpr VkFormat VISIBILITY_FORMAT = VK_FORMAT_R32_UINT;
 constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
-constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // lit and scene colour, pre-exposed; alpha is glow
+constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
 constexpr VkFormat SHADOW_OPACITY_FORMAT = VK_FORMAT_R16G16_SFLOAT; // optical depth and its depth sum: asrShadowAlpha.glsl
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 26; // set 1, see createScene()
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 25; // set 1, see createScene()
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 21; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_OPACITY = 22; // asrShadow.glsl's sunOpacity
 constexpr uint32_t SCENE_BINDING_OPACITY_CACHE = 23; // asrShadowShiftF.glsl's opacityCache
 constexpr uint32_t SCENE_BINDING_OPACITY_LEVELS = 24; // asrShadowOpacityMipsC.glsl's opacityAtlas, written
-constexpr uint32_t SCENE_BINDING_OPACITY_LEVELS_SAMPLED = 25; // asrShadow.glsl's sunOpacityLevels: the same atlas, read
+constexpr uint32_t SCENE_BINDING_OPACITY_LEVELS_SAMPLED = 8; // asrShadow.glsl's sunOpacityLevels: the same atlas, read
 constexpr uint32_t SKY_FIRST_SAMPLED_BINDING = 15; // the sky's tables read through samplers: 15 to 18
 constexpr uint32_t SCENE_SAMPLED_BINDINGS = 10; // the depth, the sky's four tables, the sun's shadow and opacity, their caches, the opacity levels
 
@@ -1546,7 +1546,6 @@ private:
         mResultImages[ResultOpacityCache] = &mOpacityCache;
         mResultImages[ResultOpacityLevels] = &mOpacityLevels;
         mResultImages[ResultSunShadowMask] = &mContactMask;
-        mResultImages[ResultLit] = &mLitImage;
         mResultImages[ResultSceneColor] = &mSceneColorImage;
         mResultImages[ResultBloom] = &mBloomImage;
         mResultImages[ResultMacOITMoments] = &mMacOIT.moments;
@@ -1837,7 +1836,6 @@ private:
         destroyTarget(mDepthImage);
         destroyTarget(mContactMask);
         destroyTarget(mAuditImage);
-        destroyTarget(mLitImage);
         destroyTarget(mSceneColorImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
@@ -1855,8 +1853,7 @@ private:
         if (!createTarget(mVisibilityImage, VISIBILITY_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "visibility buffer") ||
             !createTarget(mDepthImage, DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, 4, "depth buffer") ||
             !createTarget(mContactMask, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, "sun shadow mask") ||
-            !createTarget(mLitImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "lit target") ||
-            !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
+            !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
                           { bloomAtlasWidth(mSceneExtent.width), bloomAtlasHeight(mSceneExtent.height) }) ||
             !createTarget(mSelectionMask, SELECTION_MASK_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "selection mask") ||
@@ -1885,12 +1882,12 @@ private:
     {
         const VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   mSelectionTiles.view,  mDepthImage.view,
                                                           mMacOIT.moments.view,   mMacOIT.tailDepth.view, mMacOIT.color.view, mMacOIT.weights.view,
-                                                          mLitImage.view,         mSceneColorImage.view,  mSelectionMask.view,
+                                                          mOpacityLevels.view,    mSceneColorImage.view,  mSelectionMask.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mBloomImage.view,       mSunShadow.view,        mShadowCache.view,
                                                           mSunOpacity.view,       mOpacityCache.view,
-                                                          mOpacityLevels.view,    mOpacityLevels.view };
+                                                          mOpacityLevels.view };
         VkDescriptorImageInfo images[SCENE_IMAGE_BINDINGS]{};
         VkWriteDescriptorSet writes[SCENE_IMAGE_BINDINGS]{};
         uint32_t count = 0;
@@ -2024,7 +2021,7 @@ private:
         }
         VkCommandBuffer commands = mRecordCommands;
         VkRenderingAttachmentInfo color{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        color.imageView = mLitImage.view;
+        color.imageView = mSceneColorImage.view;
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2115,10 +2112,13 @@ private:
         TargetImage weights;
         GpuBuffer state;       // see macoitBytes()
         bool stateFresh = false; // filled empty before its first use
+        bool tailFresh = false;  // the targets, cleared by their first pass, then only loaded:
+        bool colorFresh = false; // the resolve puts back to 0 what a frame drew (audit F3)
         VkPipeline keys = VK_NULL_HANDLE;
         VkPipeline tail = VK_NULL_HANDLE;
         VkPipeline colorPass = VK_NULL_HANDLE;
         VkPipeline resolve = VK_NULL_HANDLE;
+        VkPipeline clear = VK_NULL_HANDLE; // the touched pixels back to empty, after the resolve
     };
 
     // HUDs and selection outlines: see doc/ayanestorm-new-renderer-huds-outlines.md.
@@ -2507,35 +2507,38 @@ private:
         color.colors = { MACOIT_COLOR_FORMAT, MACOIT_WEIGHTS_FORMAT };
         mMacOIT.colorPass = mMacOIT.tail ? createSceneRasterPipeline("asrSceneMacOITLitV", "asrSceneMacOITColorF", color, error) : VK_NULL_HANDLE;
         mMacOIT.resolve = mMacOIT.colorPass ? createComputePipeline("asrSceneMacOITResolveC", error) : VK_NULL_HANDLE;
-        return mMacOIT.resolve != VK_NULL_HANDLE;
+        mMacOIT.clear = mMacOIT.resolve ? createComputePipeline("asrSceneMacOITClearC", error) : VK_NULL_HANDLE;
+        return mMacOIT.clear != VK_NULL_HANDLE;
     }
 
     void destroyMacOITPipelines()
     {
-        for (VkPipeline pipeline : { mMacOIT.keys, mMacOIT.tail, mMacOIT.colorPass, mMacOIT.resolve })
+        for (VkPipeline pipeline : { mMacOIT.keys, mMacOIT.tail, mMacOIT.colorPass, mMacOIT.resolve, mMacOIT.clear })
         {
             if (pipeline != VK_NULL_HANDLE)
             {
                 vkDestroyPipeline(mDevice, pipeline, nullptr);
             }
         }
-        mMacOIT.keys = mMacOIT.tail = mMacOIT.colorPass = mMacOIT.resolve = VK_NULL_HANDLE;
+        mMacOIT.keys = mMacOIT.tail = mMacOIT.colorPass = mMacOIT.resolve = mMacOIT.clear = VK_NULL_HANDLE;
     }
 
     bool createMacOITTargets()
     {
         constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-        const uint64_t pixels = uint64_t(mSceneExtent.width) * mSceneExtent.height;
         if (!createTarget(mMacOIT.moments, MACOIT_MOMENTS_FORMAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, 16, "Mac OIT moments") ||
             !createTarget(mMacOIT.tailDepth, MACOIT_TAIL_DEPTH_FORMAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, 4, "Mac OIT tail depth") ||
             !createTarget(mMacOIT.color, MACOIT_COLOR_FORMAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, 8, "Mac OIT colour") ||
             !createTarget(mMacOIT.weights, MACOIT_WEIGHTS_FORMAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, 8, "Mac OIT weights") ||
-            !createBufferObject(mMacOIT.state, macoitBytes(pixels), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            !createBufferObject(mMacOIT.state, macoitBytes(mSceneExtent.width, mSceneExtent.height),
+                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                                 "Mac OIT state", MemoryCategory::OIT, true))
         {
             return false;
         }
         mMacOIT.stateFresh = true;
+        mMacOIT.tailFresh = true;
+        mMacOIT.colorFresh = true;
         return true;
     }
 
@@ -2570,8 +2573,9 @@ private:
         }
     }
 
-    // One Mac OIT raster pass over the blended lists. targets are its colour targets, cleared.
-    bool passMacOIT(VkPipeline pipeline, std::initializer_list<const TargetImage*> targets, bool gated)
+    // One Mac OIT raster pass over the blended lists. targets are its colour targets, loaded:
+    // 0 wherever the last frame drew nothing, cleared only on their first use (fresh).
+    bool passMacOIT(VkPipeline pipeline, std::initializer_list<const TargetImage*> targets, bool gated, bool* fresh = nullptr)
     {
         VkCommandBuffer commands = mRecordCommands;
         std::vector<VkRenderingAttachmentInfo> colors;
@@ -2580,9 +2584,13 @@ private:
             VkRenderingAttachmentInfo color{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
             color.imageView = target->view;
             color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; // sums start at 0
+            color.loadOp = fresh && *fresh ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD; // sums start at 0
             color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             colors.push_back(color);
+        }
+        if (fresh)
+        {
+            *fresh = false;
         }
         VkRenderingAttachmentInfo depth{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         depth.imageView = mDepthImage.view;
@@ -2614,14 +2622,14 @@ private:
     {
         if (mMacOIT.stateFresh)
         {
-            // Every key empty, every farthest depth and count 0: the resolve keeps it so.
+            // Start with empty keys and zero counts, farthest depths, and tile flags.
             VkCommandBuffer commands = mRecordCommands;
             const uint64_t pixels = uint64_t(mSceneExtent.width) * mSceneExtent.height;
             const uint64_t keyBytes = pixels * MACOIT_LAYERS * sizeof(uint32_t);
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
                           VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
             vkCmdFillBuffer(commands, mMacOIT.state.buffer, 0, keyBytes, MACOIT_EMPTY_KEY);
-            vkCmdFillBuffer(commands, mMacOIT.state.buffer, keyBytes, macoitBytes(pixels) - keyBytes, 0);
+            vkCmdFillBuffer(commands, mMacOIT.state.buffer, keyBytes, macoitBytes(mSceneExtent.width, mSceneExtent.height) - keyBytes, 0);
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                           VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
             mMacOIT.stateFresh = false;
@@ -2646,8 +2654,14 @@ private:
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mMacOIT.resolve);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         pushScene(commands);
-        vkCmdDispatch(commands, (mSceneExtent.width + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE,
-                      (mSceneExtent.height + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE, 1);
+        // A group per tile the keys listed, as the gate counted them: none on an opaque frame.
+        // Then the same tiles back to empty, once the resolve has read them.
+        const uint64_t arguments = macoitResolveArgumentsOffset(mSceneExtent.width, mSceneExtent.height);
+        vkCmdDispatchIndirect(commands, mMacOIT.state.buffer, arguments);
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mMacOIT.clear);
+        vkCmdDispatchIndirect(commands, mMacOIT.state.buffer, arguments);
         return true;
     }
 
@@ -2764,8 +2778,8 @@ private:
     {
         mGraph.setBody(PassMacOITKeys, [this]() { return passMacOITKeys(); });
         mGraph.setBody(PassMacOITGate, [this]() { return passMacOITGate(); });
-        mGraph.setBody(PassMacOITTail, [this]() { return passMacOIT(mMacOIT.tail, { &mMacOIT.moments, &mMacOIT.tailDepth }, true); });
-        mGraph.setBody(PassMacOITColor, [this]() { return passMacOIT(mMacOIT.colorPass, { &mMacOIT.color, &mMacOIT.weights }, false); });
+        mGraph.setBody(PassMacOITTail, [this]() { return passMacOIT(mMacOIT.tail, { &mMacOIT.moments, &mMacOIT.tailDepth }, true, &mMacOIT.tailFresh); });
+        mGraph.setBody(PassMacOITColor, [this]() { return passMacOIT(mMacOIT.colorPass, { &mMacOIT.color, &mMacOIT.weights }, false, &mMacOIT.colorFresh); });
         mGraph.setBody(PassMacOITResolve, [this]() { return passMacOITResolve(); });
         mGraph.setBody(PassSelectionMask, [this]() { return passSelectionMask(); });
         mGraph.setBody(PassUIDepth, [this]() { return passUIDepth(); });
@@ -2808,7 +2822,6 @@ private:
         destroyTarget(mDepthImage);
         destroyTarget(mContactMask);
         destroyTarget(mAuditImage);
-        destroyTarget(mLitImage);
         destroyTarget(mSceneColorImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
@@ -5466,8 +5479,7 @@ private:
     TargetImage mDepthImage;
     TargetImage mContactMask; // the sun shadow mask: contact shadows, R8
     TargetImage mAuditImage;
-    TargetImage mLitImage;
-    TargetImage mSceneColorImage;
+    TargetImage mSceneColorImage; // the opaque image, then Mac OIT's result in place
     TargetImage mBloomImage; // set 1 binding 19, see asrBloom.glsl
     bool mSwapchainReadable = false; // FrameCapture
     VkBuffer mCaptureBuffer = VK_NULL_HANDLE;

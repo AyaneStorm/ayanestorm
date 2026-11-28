@@ -57,11 +57,11 @@ enum SceneResult : ResultId
     ResultTextureFeedback, // a word per texture slot, added to by every resolve
     ResultFeedbackReadback, // read back at the end of a feedback window
 
-    // Transparency's interface: it reads the opaque image, the opaque depth and the blended
-    // lists, and makes the scene colour. Whatever makes it can be replaced as a whole: see
-    // declareMacOIT(). Its own results below are private to it.
-    ResultLit,            // the opaque image, kept for readers such as depth of field
-    ResultSceneColor,     // opaque and transparent together
+    // Transparency's interface: it composites the blended lists, against the opaque depth,
+    // over the opaque image the resolve and the stars leave in the scene colour, in place.
+    // Whatever does it can be replaced as a whole: see declareMacOIT(). Its own results below
+    // are private to it. Later effects (depth of field) read the scene colour with transparency.
+    ResultSceneColor,     // the opaque image, then opaque and transparent together
     ResultMacOITState,    // Mac OIT's per-pixel keys, farthest depth and count, kept clean between frames
     ResultMacOITMoments,  // tail moments
     ResultMacOITTailDepth, // tail optical depth
@@ -189,8 +189,8 @@ struct AtmosphereTablesKey
 // Before the frame's passes run: marks both tables to be made again when the key changed.
 void invalidateAtmosphereTables(FrameGraph& graph, const GpuAtmosphere& atmosphere, AtmosphereTablesKey& kept);
 
-// Transparency by Mac OIT: makes ResultSceneColor from ResultLit, the opaque depth and the
-// blended lists. Another transparency replaces these passes with its own (FrameGraph's
+// Transparency by Mac OIT: composites the blended lists over ResultSceneColor, against the
+// opaque depth. Another transparency replaces these passes with its own (FrameGraph's
 // replacement), making the same result, and no reader of it changes.
 void declareMacOIT(FrameGraph& graph);
 

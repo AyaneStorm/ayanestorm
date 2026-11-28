@@ -14,7 +14,7 @@ layout(set = 1, binding = 20) uniform texture2DArray sunShadow;
 // depth, summed per texel (asrShadowAlpha.glsl).
 layout(set = 1, binding = 22) uniform texture2DArray sunOpacity;
 // Its levels 1 to SHADOW_OPACITY_LEVELS, in one atlas per cascade (asrShadowOpacityMipsC.glsl).
-layout(set = 1, binding = 25) uniform texture2DArray sunOpacityLevels;
+layout(set = 1, binding = 8) uniform texture2DArray sunOpacityLevels;
 
 const uint SHADOW_GATHER_SAMPLER = 0u; // UISampler::LinearClamp: gathers read whole texels
 const float SHADOW_DEPTH_BIAS = 1.0;    // texels, as depth

@@ -834,6 +834,54 @@ uint macoitCountWord(uint pixel)
     return macoitPixels() * (MACOIT_LAYERS + 1u) + pixel;
 }
 
+// The touched tiles, after the counts: the resolve's dispatch arguments, the tiles listed this
+// frame, a flag per tile, then the list.
+uint macoitTilesAcross()
+{
+    return (uint(ViewRef(push.view).pixelSize.x) + RESOLVE_GROUP_SIZE - 1u) / RESOLVE_GROUP_SIZE;
+}
+
+uint macoitTileCount()
+{
+    return macoitTilesAcross() * ((uint(ViewRef(push.view).pixelSize.y) + RESOLVE_GROUP_SIZE - 1u) / RESOLVE_GROUP_SIZE);
+}
+
+uint macoitArgumentsWord()
+{
+    return macoitPixels() * (MACOIT_LAYERS + 2u);
+}
+
+uint macoitListedWord()
+{
+    return macoitArgumentsWord() + 3u;
+}
+
+uint macoitDispatchCountWord()
+{
+    return macoitArgumentsWord() + 4u;
+}
+
+uint macoitTileFlagWord(uint tile)
+{
+    return macoitArgumentsWord() + 5u + tile;
+}
+
+uint macoitTileListWord(uint index)
+{
+    return macoitTileFlagWord(macoitTileCount()) + index;
+}
+
+bool macoitDispatchTile(MacOITStateRef state, uvec2 group, out uint tile)
+{
+    const uint index = group.y * RESOLVE_DISPATCH_WIDTH + group.x;
+    if (index >= state.words[macoitDispatchCountWord()])
+    {
+        return false; // padding at the end of the last row
+    }
+    tile = state.words[macoitTileListWord(index)];
+    return true;
+}
+
 uint macoitKeyDepth(uint key)
 {
     return (key - MACOIT_KEY_BIAS) >> 8u;

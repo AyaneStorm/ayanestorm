@@ -76,13 +76,13 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("group list", ResultScope::Frame);
     graph.addResult("texture feedback", ResultScope::Persistent);
     graph.addResult("feedback readback", ResultScope::Frame);
-    graph.addResult("lit", ResultScope::Frame);
     graph.addResult("scene color", ResultScope::Frame);
+    // Sparse cleanup leaves the untouched sums at zero for the next frame's attachment loads.
     graph.addResult("macoit state", ResultScope::Persistent);
-    graph.addResult("macoit moments", ResultScope::Frame);
-    graph.addResult("macoit tail depth", ResultScope::Frame);
-    graph.addResult("macoit color", ResultScope::Frame);
-    graph.addResult("macoit weights", ResultScope::Frame);
+    graph.addResult("macoit moments", ResultScope::Persistent);
+    graph.addResult("macoit tail depth", ResultScope::Persistent);
+    graph.addResult("macoit color", ResultScope::Persistent);
+    graph.addResult("macoit weights", ResultScope::Persistent);
     graph.addResult("selection list", ResultScope::Frame);
     graph.addResult("selection mask", ResultScope::Frame);
     graph.addResult("selection tiles", ResultScope::Frame); // stale words hold an older stamp: never cleared
@@ -269,7 +269,7 @@ void declareSceneGraph(FrameGraph& graph)
                                { ResultSunShadow, ComputeRead },
                                { ResultSunOpacity, ComputeRead },
                                { ResultOpacityLevels, ComputeRead },
-                               { ResultLit, ComputeWrite },
+                               { ResultSceneColor, ComputeWrite },
                                { ResultTextureFeedback, ComputeWrite | Keep } });
     // The stars, added to the lit image where the depth is still the far plane, before the
     // blended layers go over it.
@@ -277,7 +277,7 @@ void declareSceneGraph(FrameGraph& graph)
                              { ResultSkyViewLut, FragmentRead }, // the sky behind each star fades it
                              { ResultExposure, VertexRead | FragmentRead },
                              { ResultDepth, DepthTarget | Keep },
-                             { ResultLit, ColorTarget | Keep },
+                             { ResultSceneColor, ColorTarget | Keep },
                              { ResultTextureFeedback, FragmentWrite | Keep } });
     declareMacOIT(graph);
     // Bloom and SL glow from the scene colour: all its levels, down then up, in one pass.
@@ -337,16 +337,18 @@ void declareMacOIT(FrameGraph& graph)
                                    { ResultDepth, DepthTarget | Keep },
                                    { ResultExposure, FragmentRead }, // the shared fragment code shades with it
                                    { ResultMacOITState, FragmentRead | FragmentWrite | Keep } });
-    // Empties the tail pass's draws when no pixel has a tail.
-    graph.addPass("macoit gate", { { ResultDrawArguments, ComputeRead | ComputeWrite | Keep } });
+    // Empties the tail pass's draws when no pixel has a tail, and sizes the resolve by the
+    // tiles the keys listed.
+    graph.addPass("macoit gate", { { ResultDrawArguments, ComputeRead | ComputeWrite | Keep },
+                                   { ResultMacOITState, ComputeRead | ComputeWrite | Keep } });
     graph.addPass("macoit tail", { { ResultSceneData, VertexRead | FragmentRead },
                                    { ResultDrawArguments, Indirect },
                                    { ResultVisibleClusters, VertexRead },
                                    { ResultDepth, DepthTarget | Keep },
                                    { ResultMacOITState, FragmentRead },
                                    { ResultExposure, FragmentRead },
-                                   { ResultMacOITMoments, ColorTarget },
-                                   { ResultMacOITTailDepth, ColorTarget } });
+                                   { ResultMacOITMoments, ColorTarget | Keep }, // zeroed by initialization or sparse cleanup
+                                   { ResultMacOITTailDepth, ColorTarget | Keep } });
     graph.addPass("macoit color", { { ResultSceneData, VertexRead | FragmentRead },
                                     { ResultDrawArguments, Indirect },
                                     { ResultVisibleClusters, VertexRead },
@@ -361,14 +363,17 @@ void declareMacOIT(FrameGraph& graph)
                                     { ResultSunShadow, FragmentRead },
                                     { ResultSunOpacity, FragmentRead },
                                     { ResultOpacityLevels, FragmentRead },
-                                    { ResultMacOITColor, ColorTarget },
-                                    { ResultMacOITWeights, ColorTarget },
+                                    { ResultMacOITColor, ColorTarget | Keep },
+                                    { ResultMacOITWeights, ColorTarget | Keep },
                                     { ResultTextureFeedback, FragmentWrite | Keep } });
-    graph.addPass("macoit resolve", { { ResultLit, ComputeRead },
-                                      { ResultMacOITColor, ComputeRead },
-                                      { ResultMacOITWeights, ComputeRead },
-                                      { ResultMacOITState, ComputeRead | ComputeWrite | Keep },
-                                      { ResultSceneColor, ComputeWrite } });
+    // Over the listed tiles only: composites in place and puts the touched pixels' state and
+    // sums back to empty.
+    graph.addPass("macoit resolve", { { ResultMacOITMoments, ComputeWrite | Keep },
+                                      { ResultMacOITTailDepth, ComputeWrite | Keep },
+                                      { ResultMacOITColor, ComputeRead | ComputeWrite | Keep },
+                                      { ResultMacOITWeights, ComputeRead | ComputeWrite | Keep },
+                                      { ResultMacOITState, Indirect | ComputeRead | ComputeWrite | Keep },
+                                      { ResultSceneColor, ComputeRead | ComputeWrite | Keep } });
 }
 
 } // namespace asr

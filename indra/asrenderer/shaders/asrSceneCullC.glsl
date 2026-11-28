@@ -948,10 +948,24 @@ void cullGroupClusters(ViewRef view)
 }
 
 // Mac OIT's tail pass draws the blended lists only when some pixel has a tail; otherwise its
-// draws are empty and cost nothing. One thread per draw: early lists, then late.
+// draws are empty and cost nothing. One thread per draw: early lists, then late. The first
+// also sizes the resolve by the tiles the keys listed, none without blended fragments, and
+// starts the next frame's list.
 void gateMacOITTail()
 {
     const uint draw = gl_GlobalInvocationID.x;
+    if (draw == 0u)
+    {
+        MacOITStateRef state = MacOITStateRef(push.macoit);
+        const uint arguments = macoitArgumentsWord();
+        const uint tiles = state.words[macoitListedWord()];
+        // Use short rows like the opaque resolve, even when a dense view exceeds 65535 tiles.
+        state.words[arguments] = min(tiles, RESOLVE_DISPATCH_WIDTH);
+        state.words[arguments + 1u] = max(1u, (tiles + RESOLVE_DISPATCH_WIDTH - 1u) / RESOLVE_DISPATCH_WIDTH);
+        state.words[arguments + 2u] = 1u;
+        state.words[macoitDispatchCountWord()] = tiles;
+        state.words[macoitListedWord()] = 0u;
+    }
     if (draw >= 2u * BLENDED_LISTS)
     {
         return;

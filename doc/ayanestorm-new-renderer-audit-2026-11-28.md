@@ -237,7 +237,7 @@ Tested in `asrenderer_test` on Vulkan and Metal: `--selftest --validate`, `--sce
 * **F6.** The render thread takes the frame state again after the limiter's wait, so it draws the newest. Skeleton commands (fresh poses) are applied first in a take, before terrains, materials, geometry, skins and morphs: they depend on none of them. *Deviation:* a take still finishes before the next starts, so a pose newer than a large take waits for it; separating poses into their own latest-wins channel is a queue redesign.
 * **F8.** The swapchain takes an 8-bit UNORM format in the sRGB colour space (BGRA, else RGBA), as the composite and UI write display values; with none offered the renderer fails to start with that reason instead of encoding twice. *Deviation:* changing anisotropy still waits for the device once; it is a rare setting change, and swapping samplers without a wait needs per-frame descriptor sets.
 
-**Still open:** F3 (Mac OIT's fixed cost on opaque frames: needs a design), F7 (list memory: needs per-bucket watermarks measured first), F13 (edge reconstruction: optional feature), S4, S5 and S6 (opacity atlas precision, shadow bandwidth, filter cost: measure, then design), M7 (PBR and terrain: scheduled feature work in the P4 plan).
+**Still open:** F7 (list memory: needs per-bucket watermarks measured first), F13 (edge reconstruction: optional feature), S4, S5 and S6 (opacity atlas precision, shadow bandwidth, filter cost: measure, then design), M7 (PBR and terrain: scheduled feature work in the P4 plan). See the F3 implementation and pending verification below.
 
 ## Fixed, 28 November 2026 late: full detail avatars' shadows
 
@@ -270,3 +270,15 @@ The user's Mac viewer (M4, commit 71deefd6c9): 18 to 25 FPS. Its log gives a GPU
 So at that size the shadow filter costs 3.5 ms, of which the opacity part is 0.8 ms and the depth filter and search (S6) about 2.7 ms. Shading without shadows costs 3.3 ms.
 
 Earlier documents retain useful reproduction setups: [shadow comparison](ayanestorm-otherviewer-shadow-comparison-2026-11-28.md), [commit-specific shadow review](ayanestorm-shadow-fixes-review-2026-11-28.md), [renderer performance follow-up](ayanestorm-new-renderer-performance-followup.md), and [P4 implementation plan](ayanestorm-new-renderer-p4-plan.md). Recheck current code before carrying an older defect or timing forward.
+
+## F3 implementation, 29 November 2026
+
+Vulkan and Metal now light the opaque scene and draw stars directly into scene colour, saving the separate RGBA16F lit image (8 bytes/pixel). The keys pass lists each touched 8×8 tile once. The gate sizes the indirect resolve and cleanup from that list, giving both dispatches zero workgroups when no blended fragments pass. Resolve composites in place. Cleanup resets the touched pixels, and the four persistent accumulation attachments are cleared in full only on first use after allocation or resize. Metal binds the RG32F weights for separate read and write dispatches.
+
+The dispatch uses the opaque resolve's 256-tile row width and bounds-checks the final row. A fully covered 3840×2160 viewport has 129,600 tiles, above Vulkan's guaranteed 65,535 workgroups on a single axis. [Vulkan device limits](https://docs.vulkan.org/spec/latest/chapters/limits.html)
+
+The raster passes still encode render passes and load and store the accumulation attachments. Those targets and the tail storage remain viewport-sized. Profile the remaining attachment cost before considering a sparse tail allocation. The existing depth and alpha key quantization and tail approximation still apply.
+
+All 53 native shaders passed glslang with the GLSL 4.60/Vulkan 1.3 settings from CMake and passed `spirv-val`. The GLSL 4.10 check is for the legacy shader loader. A 4.10 scratch copy of the native cleanup shader was rejected because its compute and storage features require a later GLSL version. SPIRV-Cross emitted Metal source for the gate, resolve and cleanup. The project and Metal shaders still need a build, and the frame-graph regression check still needs to run.
+
+Runtime verification on both backends is pending. Compare opaque output to the lit image, exercise empty→dense→empty frames and an odd-sized resize, and compare five-plus layers against sorted blending with coincident depths and alpha below 1/255. Include dense coverage at 4K and measure the opaque-frame OIT time.

@@ -14,9 +14,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform texture2D textures[65536];
 layout(set = 0, binding = 1) uniform sampler samplers[4];
 layout(set = 1, binding = 0, r32ui) uniform readonly uimage2D visibility;
-// The opaque image Mac OIT composites over: lit surfaces, and the sky where nothing is drawn.
-// Alpha is glow.
-layout(set = 1, binding = 8, rgba16f) uniform writeonly image2D lit;
+// The opaque image, in the scene colour, which Mac OIT then composites over in place: lit
+// surfaces, and the sky where nothing is drawn. Alpha is glow.
+layout(set = 1, binding = 9, rgba16f) uniform writeonly image2D sceneColor;
 #include "asrAtmosphere.glsl"
 #include "asrSkyClouds.glsl"
 #include "asrSceneLighting.glsl"
@@ -447,7 +447,7 @@ void reject(ivec2 pixel, uint bit, uint value)
     atomicOr(guard.bits, bit);
     atomicAdd(guard.pixels, 1u);
     atomicMax(guard.value, value);
-    imageStore(lit, pixel, vec4(1.0, 0.0, 1.0, 0.0));
+    imageStore(sceneColor, pixel, vec4(1.0, 0.0, 1.0, 0.0));
 }
 
 // A texture by its bits (see uiTextureBits()), with the steps of its UVs one pixel across and down.
@@ -590,7 +590,7 @@ void main()
         const vec3 sky = background(pixel, loadAtmosphere(view.atmosphere), viewDirection(view, ndc), pixelAngle);
         // Inside half floats after exposure: an infinite sun made bloom spread over the clouds in
         // front of it (user: the sun no longer hidden by clouds).
-        imageStore(lit, pixel, vec4(min(sky * ExposureRef(view.exposure).exposure, vec3(60000.0)), 0.0));
+        imageStore(sceneColor, pixel, vec4(min(sky * ExposureRef(view.exposure).exposure, vec3(60000.0)), 0.0));
     }
 #else
     if (id == 0xFFFFFFFFu)
@@ -885,6 +885,6 @@ void main()
         shown = vec4(vec3(hash & 255u, (hash >> 8) & 255u, (hash >> 16) & 255u) / 255.0 / max(ExposureRef(view.exposure).exposure, 1e-20), 1.0); // shown as is
     }
     // Pre-exposed, as the sky above.
-    imageStore(lit, pixel, vec4(min(shown.rgb * ExposureRef(view.exposure).exposure, vec3(60000.0)), shown.a));
+    imageStore(sceneColor, pixel, vec4(min(shown.rgb * ExposureRef(view.exposure).exposure, vec3(60000.0)), shown.a));
 #endif
 }

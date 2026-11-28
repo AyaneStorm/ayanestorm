@@ -650,13 +650,24 @@ constexpr uint32_t MACOIT_COLOR = 2;
 constexpr uint32_t MACOIT_EMPTY_KEY = 0xFFFFFFFFu; // behind every real key; keys compare as integers
 constexpr uint32_t MACOIT_GATE = 6; // the cull shader's phase that fills GpuSceneCounts::macoitTail
 
-// Mac OIT's per-pixel state, one buffer of three runs, kept between frames: the resolve puts
-// back every pixel a frame touched, so it is never cleared whole. For P pixels: P *
-// MACOIT_LAYERS keys, nearest first (empty: MACOIT_EMPTY_KEY); P farthest depths, the bits of
-// a positive float (empty: 0); P fragment counts (empty: 0). Each run fills with one byte.
-constexpr uint64_t macoitBytes(uint64_t pixels)
+// Mac OIT's state, one buffer kept between frames: the clear dispatch resets every pixel a
+// frame touched. For P pixels: P * MACOIT_LAYERS keys, nearest first
+// (empty: MACOIT_EMPTY_KEY); P farthest depths, the bits of a positive float (empty: 0); P
+// fragment counts (empty: 0). Then the touched tiles, RESOLVE_GROUP_SIZE pixels square, T of
+// them: the resolve's dispatch arguments (3 words, written by the gate), the tiles listed this
+// frame (1 word), the dispatch's tile count (1 word), T flags (empty: 0) and T listed tiles.
+// The runs after the keys are initialized to 0.
+constexpr uint64_t macoitTiles(uint32_t width, uint32_t height)
 {
-    return pixels * (MACOIT_LAYERS + 2) * sizeof(uint32_t);
+    return uint64_t((width + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE) * ((height + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE);
+}
+constexpr uint64_t macoitResolveArgumentsOffset(uint32_t width, uint32_t height)
+{
+    return uint64_t(width) * height * (MACOIT_LAYERS + 2) * sizeof(uint32_t);
+}
+constexpr uint64_t macoitBytes(uint32_t width, uint32_t height)
+{
+    return macoitResolveArgumentsOffset(width, height) + (5 + 2 * macoitTiles(width, height)) * sizeof(uint32_t);
 }
 
 constexpr uint32_t GUARD_ENTRY = 1;     // a visibility pixel names an entry past the visible list

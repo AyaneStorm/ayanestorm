@@ -2901,6 +2901,15 @@ void testFrameGraph()
     {
         return transition.result == asr::ResultSceneData && (transition.source & ComputeWrite) && (transition.destination & ComputeRead);
     }), "culling demand writes are synchronized before deformation reads them");
+    for (const asr::PassId pass : { asr::PassMacOITTail, asr::PassMacOITColor })
+    {
+        transitions = scene.transitions(orderOf(pass), count);
+        expect(std::count_if(transitions, transitions + count, [](const asr::GraphTransition& transition)
+        {
+            return transition.result >= asr::ResultMacOITMoments && transition.result <= asr::ResultMacOITWeights &&
+                   !transition.discard && (transition.source & ComputeWrite) && (transition.destination & ColorTarget);
+        }) == 2, "Mac OIT attachment loads keep the sums reset by the previous frame");
+    }
     scene.setSink(asr::ResultAuditPixels, CopyRead, true);
     expect(scene.compile(error) && scene.isRunning(asr::PassAuditDraw), "asking for the audit runs it");
     expect(scene.passCount() <= asr::MAX_TIMED_PASSES, "every scene pass can be timed");

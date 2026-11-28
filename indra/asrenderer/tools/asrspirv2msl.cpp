@@ -36,7 +36,7 @@
 
 // Image bindings of set 1 that keep their number as Metal texture indices; a binding past
 // these would get whatever index SPIRV-Cross picks, and the device binds it elsewhere.
-constexpr uint32_t SCENE_SET_IMAGES = 26; // as Vulkan's SCENE_IMAGE_BINDINGS: the sky's targets 11 to 14, tables 15 to 18, bloom 19, sun shadow 20, its cache 21, sun opacity 22, its cache 23, opacity levels 24 (written) and 25 (read)
+constexpr uint32_t SCENE_SET_IMAGES = 25; // matches Vulkan's SCENE_IMAGE_BINDINGS
 constexpr uint32_t BINDLESS_TEXTURES = 65536; // set 0's textures[], as the device's MAX_TEXTURES
 
 int main(int argc, char** argv)
@@ -83,8 +83,7 @@ int main(int argc, char** argv)
         compiler.add_discrete_descriptor_set(1);
         for (spv::ExecutionModel stage : { spv::ExecutionModelVertex, spv::ExecutionModelFragment, spv::ExecutionModelGLCompute })
         {
-            // Visibility, albedo, normals, depth, Mac OIT's four targets, lit, scene colour,
-            // selection mask: every binding of Vulkan's scene set.
+            // Every image binding of Vulkan's scene set, including Mac OIT and scene colour.
             for (uint32_t binding = 0; binding < SCENE_SET_IMAGES; ++binding)
             {
                 spirv_cross::MSLResourceBinding image;

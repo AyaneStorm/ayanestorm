@@ -290,6 +290,16 @@ void main()
 
 #if MACOIT_PASS == 0
     const uint before = atomicAdd(state.words[macoitCountWord(pixel)], 1u);
+    if (before == 0u)
+    {
+        // The pixel's first fragment lists its tile for the resolve, once per tile.
+        const uvec2 tileXY = uvec2(gl_FragCoord.xy) / RESOLVE_GROUP_SIZE;
+        const uint tile = tileXY.y * macoitTilesAcross() + tileXY.x;
+        if (atomicOr(state.words[macoitTileFlagWord(tile)], 1u) == 0u)
+        {
+            state.words[macoitTileListWord(atomicAdd(state.words[macoitListedWord()], 1u))] = tile;
+        }
+    }
     if (before == MACOIT_LAYERS)
     {
         // Many pixels find a tail together: even identical writes to this shared flag must be atomic.
