@@ -88,6 +88,7 @@ enum SceneResult : ResultId
     ResultInstanceLods,  // each instance's LOD, kept to see it change
     ResultContactShadows, // the contact shadow pass's work list (asrContactShadows.glsl)
     ResultSunShadowMask, // contact shadows for the opaque pixels, read by the resolve
+    ResultShadowReach,   // a word per instance: the shadow views each caster reaches (GpuSceneView::shadowReach)
     ResultCount
 };
 
@@ -101,8 +102,10 @@ enum ScenePass : PassId
     PassSkinClusters,
     PassSkinGroups,
     PassShadowFit,     // the cascades, from last frame's depth
-    PassShadowDemand,  // what the cached maps show of each texture, into the texture feedback
     PassLodSelect,     // each instance's one LOD, for every view; marks cached shadows it changes
+    PassShadowStaticReach,  // updates: static casters' views and entry bound (CULL_REACH_STATIC)
+    PassShadowStaticLayout, // updates: their lists in the pool; views it cannot take keep their cache
+    PassShadowDemand,  // what the cached maps show of each texture, into the texture feedback
     PassCullEarly,     // the main view and every shadow view
     PassGroupsEarly,
     PassShadowGroups,  // before skinning, so shadow casters ask for it as drawn clusters do
@@ -116,12 +119,14 @@ enum ScenePass : PassId
     PassDrawLate,
     PassPyramidFinal,
     PassShadowReceivers, // from the final depth: per cascade, the tiles a visible pixel reads
-    PassShadowMovingCull, // moving casters, only where a receiver tile can take their shadow
-    PassShadowMovingGroups,
-    PassSkinVerticesShadow, // avatars only a shadow asked for
     PassShadowShift,   // the static cache into the working map, scrolled, dirty tiles emptied
     PassShadowDraw,    // static casters into dirty tiles, every shadow view in one draw per list
     PassShadowStore,   // the working map back into the cache
+    PassShadowMovingReach,  // moving casters' views and entry bound, after the store: the pool's static entries are done
+    PassShadowMovingLayout, // their lists, from the pool's start
+    PassShadowMovingCull, // moving casters, only where a receiver tile can take their shadow
+    PassShadowMovingGroups,
+    PassSkinVerticesShadow, // avatars only a shadow asked for
     PassShadowMoving,  // moving casters on top
     PassShadowOpacityLevels, // the opacity map's coarser levels, for wide penumbrae
     PassTransmittanceLut,

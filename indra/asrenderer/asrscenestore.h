@@ -74,6 +74,14 @@ enum class SceneTable : uint32_t
 
 constexpr uint32_t SCENE_TABLES = uint32_t(SceneTable::Count);
 constexpr uint32_t SCENE_FIRST_SKIN_TABLE = uint32_t(SceneTable::Skeletons);
+// A list buffer's size for `bytes` (both backends' growList()): lists are placed exactly, so the
+// buffer takes an eighth more, in 64 KiB steps, and arriving instances do not recreate it.
+inline uint64_t listBytesWithSlack(uint64_t bytes)
+{
+    constexpr uint64_t STEP = 65536;
+    return (bytes + bytes / 8 + STEP - 1) / STEP * STEP;
+}
+
 constexpr uint32_t SCENE_TABLE_STRIDE[SCENE_TABLES] = { sizeof(GpuInstance), sizeof(GpuGeometry), sizeof(GpuCluster), sizeof(GpuMaterial),
                                                         sizeof(GpuTerrain), sizeof(GpuSkeleton), sizeof(GpuJoint), 48,
                                                         sizeof(GpuPaletteJob), 48, sizeof(GpuBinding), sizeof(uint32_t),
@@ -166,10 +174,22 @@ public:
 
     uint32_t skinnedInstances() const { return mSkinnedInstances; } // their shadow twins not counted
 
-    // The room each list needs if every cluster of every instance is seen.
+    // The room each list needs if every instance is seen, each with one LOD (listCapacity()).
     uint32_t listCapacity(uint32_t list) const;
     uint64_t visibleCapacity() const; // of all lists together
-    uint64_t shadowListBytes() const; // the shadow lists, then the shadow group entries: see fillView()
+    uint64_t retestCapacity() const { return visibleCapacity() + groupCapacity() + mInstanceEnd; } // GpuSceneView::retestEnd
+    uint64_t shadowListBytes() const; // the shadow list pool, then the shadow group entries: see fillView()
+    // A completed frame's shadow entries by the reach passes' bound (GpuSceneCounts::shadowDemand):
+    // static ones of an update (0 between updates) and moving ones. Sizes the pool.
+    void noteShadowDemand(uint64_t staticNeed, uint64_t movingNeed);
+    uint32_t shadowPool() const { return mShadowPool; }
+    // asrenderer_test --shadow-pool-limit: caps every store's pool once `afterFrames` completed
+    // frames drew every cascade, so updates leave cascades out that hold a cache.
+    static void limitShadowPool(uint32_t entries, uint32_t afterFrames)
+    {
+        sShadowPoolLimit = entries;
+        sShadowPoolLimitAfter = afterFrames;
+    }
     // World spheres (x, y, z, radius) whose cached static shadow went stale in this update,
     // and whether everything did (GpuSceneView::shadowDirty).
     // Adds them to `out`, which gathers them until the next shadow update, and sets
@@ -468,7 +488,6 @@ private:
     void trimTables(); // reclaim unused tails, preserving stable indices and live contents
     void compactDeformedPositions(); // fresh GPU output storage; no live source geometry moves
     void countClusters(const Geometry& geometry, uint32_t kind, int64_t instances);
-    uint32_t shadowListCapacity(uint32_t list) const;
     void countInstance(uint32_t id, uint32_t kind, int sign);
 
     uint32_t mFreeDelay;
@@ -508,7 +527,13 @@ private:
     uint64_t mUpdate = 0;
     uint64_t mTableCapacity[SCENE_TABLES]{};
     uint64_t mListTotals[SCENE_LISTS]{};
-    uint64_t mShadowLodTotals[SCENE_LISTS]{}; // sum of each instance's single-LOD bucket maxima
+    uint64_t mLodMaxTotals[SCENE_LISTS]{}; // each instance's largest LOD per bucket, summed: see countInstance()
+    uint32_t mShadowPool = 16384;           // GpuSceneView::shadowListEnd: see noteShadowDemand()
+    static inline uint32_t sShadowPoolLimit = 0; // 0: none
+    static inline uint32_t sShadowPoolLimitAfter = 0;
+    uint32_t mShadowNotes = 0;
+    uint64_t mShadowWindowPeak = 0;
+    uint32_t mShadowWindowFrames = 0;
     uint64_t mGroupTotal = 0;
     uint64_t mTriangles = 0;
     uint32_t mInstanceEnd = 0;

@@ -149,7 +149,10 @@ struct Geometry
     uint clusterCount;
     uint coarser;
     float coarserAt;
+    uint buckets[4]; // GpuGeometry::buckets
 };
+const uint GEOMETRY_WORDS = 12u; // sizeof(GpuGeometry) / 4, for writers of single words
+const uint GEOMETRY_RADIUS_WORD = 3u;
 
 struct Cluster
 {
@@ -289,8 +292,7 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     float glowStrength;      // RenderGlowStrength, 0 with RenderGlow off
     float exposureAdaptation; // ASRendererExposureAdaptation
     uint64_t resolveTiles;   // ResolveTilesRef below
-    uint shadowListBase[LISTS]; // GpuSceneView::shadowListBase: shadows, see asrscene.h
-    uint shadowListEnd;
+    uint shadowListEnd;      // the pool: GpuShadowViews::listStart places the lists in it
     uint shadowGroupEnd;
     uint shadowCascades;
     float shadowDistance;
@@ -302,9 +304,12 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     float shadowLightStep;
     uint shadowUpdate;       // GpuSceneView::shadowUpdate
     uint64_t instanceLods;   // see selectLod() in asrSceneCullC.glsl
+    uint64_t lodProposals;   // GpuSceneView::lodProposals
+    uint64_t shadowReach;    // GpuSceneView::shadowReach: see reachShadows() in asrSceneCullC.glsl
     uint64_t contactShadows; // ContactShadowsRef in asrContactShadows.glsl
     float anisotropy;        // GpuSceneView::anisotropy
     uint selectionStamp; // GpuSceneView::selectionStamp
+    uint retestEnd;      // GpuSceneView::retestEnd
 };
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw
@@ -365,6 +370,12 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
     ShadowView views[MAX_SHADOW_VIEWS];
     uint dirty[MAX_SHADOW_VIEWS * SHADOW_TILES]; // [view * SHADOW_TILES + tile row], a bit per tile
     uint receivers[MAX_SHADOW_VIEWS * SHADOW_TILES]; // the same layout: tiles a visible pixel reads this frame
+    ShadowView previous[SHADOW_CASCADES]; // GpuShadowViews::previous
+    uint listStart[2 * LISTS]; // GpuShadowViews::listStart, [moving * LISTS + list]
+    uint listRoom[2 * LISTS];
+    uint drawn[2];        // GpuShadowViews::drawn: static views updated, moving views drawn
+    uint redraw;          // GpuShadowViews::redraw
+    uint layoutPad;
     uint demand[];        // GpuShadowViews::demand, [slot * 2 + word]: words, as Metal has no atomics on a vector's element
 };
 layout(buffer_reference, std430) readonly buffer SpheresRef { vec4 items[]; };

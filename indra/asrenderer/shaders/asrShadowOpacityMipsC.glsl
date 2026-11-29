@@ -26,7 +26,7 @@ layout(local_size_x = 16, local_size_y = 16) in;
 // optical depth times depth (level 0 sums, so the mean depth stays weighted by them).
 shared vec3 sLevel[16 * 16];
 
-const uint64_t OPACITY_MIP_TILES_OFFSET = 2076ul; // GpuSceneCounts::opacityMipTiles
+const uint64_t OPACITY_MIP_TILES_OFFSET = 1980ul; // GpuSceneCounts::opacityMipTiles
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer OpacityMipTilesRef { uint count; };
 
 void store(uint level, uvec2 texel, uint layer, uint resolution, vec3 v)

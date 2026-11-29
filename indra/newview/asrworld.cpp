@@ -4573,7 +4573,10 @@ void logMain(LogLines& out, F64 elapsed)
                  << stats.tableBytes / MB << " (deformed positions " << stats.skinnedPositionBytes / MB << ", clusters "
                  << stats.clusterTableBytes / MB << "), lists and the rest " << (geometry > known ? geometry - known : 0) / MB;
     LogLine(out) << "cull-list peaks since start, visible early+late/room " << asr::formatCullListBuckets(stats.cullLists.visible)
-                 << "; shadow static+moving/room " << asr::formatCullListBuckets(stats.cullLists.shadow)
+                 << "; shadow pool static+moving/room " << asr::formatCullListPeak(stats.cullLists.shadowPool) << ", views left out static "
+                 << stats.cullLists.shadowLeftOut[0] << " moving " << stats.cullLists.shadowLeftOut[1]
+                 << "; shadow static/room " << asr::formatCullListBuckets(stats.cullLists.shadowStatic)
+                 << "; shadow moving/room " << asr::formatCullListBuckets(stats.cullLists.shadowMoving)
                  << "; groups " << asr::formatCullListPeak(stats.cullLists.groups) << ", shadow groups " << asr::formatCullListPeak(stats.cullLists.shadowGroups)
                  << ", retest " << asr::formatCullListPeak(stats.cullLists.retest) << ", selection " << asr::formatCullListPeak(stats.cullLists.selection);
     if (stats.guardPixels != 0)

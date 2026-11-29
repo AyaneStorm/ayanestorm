@@ -42,15 +42,16 @@ namespace
 constexpr uint64_t BLOB_ALIGNMENT = 16;
 constexpr uint32_t MINIMUM_LIST_CAPACITY = 1024;
 
-uint32_t roundedListCapacity(uint64_t entries)
+// The shadow list pool (GpuSceneView::shadowListEnd), in entries: what the layout passes
+// asked for, an eighth more, in steps of this. It shrinks to that once a window of frames
+// needed under half of it.
+constexpr uint32_t SHADOW_POOL_STEP = 16384;
+constexpr uint32_t SHADOW_POOL_WINDOW = 240;
+
+uint32_t shadowPoolFor(uint64_t need)
 {
-    // Doubling steps, so the list is not recreated for every instance that arrives.
-    uint64_t capacity = MINIMUM_LIST_CAPACITY;
-    while (capacity < entries)
-    {
-        capacity *= 2;
-    }
-    return uint32_t(std::min<uint64_t>(capacity, MAX_VISIBLE_CLUSTERS / SCENE_LISTS));
+    const uint64_t padded = need + need / 8;
+    return uint32_t(std::max<uint64_t>((padded + SHADOW_POOL_STEP - 1) / SHADOW_POOL_STEP, 1) * SHADOW_POOL_STEP);
 }
 
 // FNV-1a: tells whether an instance's transform or state changed since it was last set.
@@ -254,7 +255,7 @@ void SceneStore::countInstance(uint32_t id, uint32_t kind, int sign)
     {
         mTriangles += uint64_t(int64_t(sign) * int64_t(finest.triangles));
     }
-    uint32_t shadowBuckets[CLUSTER_BUCKETS]{};
+    uint32_t largest[CLUSTER_BUCKETS]{};
     uint32_t at = id;
     for (uint32_t lod = 0; lod < MAX_LODS && at != 0; ++lod)
     {
@@ -266,29 +267,55 @@ void SceneStore::countInstance(uint32_t id, uint32_t kind, int sign)
         }
         for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
         {
-            shadowBuckets[bucket] = std::max(shadowBuckets[bucket], geometry.buckets[bucket]);
+            largest[bucket] = std::max(largest[bucket], geometry.buckets[bucket]);
         }
         at = geometry.coarser;
     }
-    // Only one LOD casts per instance. If a shadow twin is chosen, the main binding
-    // yields to it, and the twin uses that same chain. Count the largest LOD in each
-    // bucket independently so a coarser LOD may still dominate a bucket.
+    // The LOD job picks one LOD per instance per frame, for every view, and a cluster is
+    // drawn early or late, never both: one LOD's clusters bound what an instance adds to a
+    // list. Each bucket takes its own largest LOD, as a coarser one may fill a bucket more.
     for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
     {
-        mShadowLodTotals[sceneList(kind, bucket)] += uint64_t(int64_t(sign) * shadowBuckets[bucket]);
+        mLodMaxTotals[sceneList(kind, bucket)] += uint64_t(int64_t(sign) * largest[bucket]);
     }
 }
 
+// Exact: the list is placed again every frame, and only its buffer keeps slack (growList()).
+// Two bounds on one view's entries: every uploaded LOD of every instance, and each
+// instance's largest LOD per bucket, pending ones included. The smaller holds.
 uint32_t SceneStore::listCapacity(uint32_t list) const
 {
-    return roundedListCapacity(mListTotals[list]);
+    return uint32_t(std::min<uint64_t>(std::min(mListTotals[list], mLodMaxTotals[list]), MAX_VISIBLE_CLUSTERS / SCENE_LISTS));
 }
 
-uint32_t SceneStore::shadowListCapacity(uint32_t list) const
+void SceneStore::noteShadowDemand(uint64_t staticNeed, uint64_t movingNeed)
 {
-    // Both counts bound the number of possible entries per cascade. Intersect them so
-    // pending geometry cannot reserve more than the uploaded LODs already do.
-    return roundedListCapacity(std::min(mListTotals[list], mShadowLodTotals[list])) * SHADOW_CASCADES;
+    // Every entry the reach passes allowed for, in every view, fits in the most clusters
+    // every list could hold in every cascade: the pool never needs more.
+    uint64_t most = 0;
+    for (uint32_t list = 0; list < SCENE_LISTS; ++list)
+    {
+        most += listCapacity(list);
+    }
+    const uint64_t need = std::min(std::max(staticNeed, movingNeed), most * SHADOW_CASCADES);
+    mShadowWindowPeak = std::max(mShadowWindowPeak, need);
+    if (need > mShadowPool)
+    {
+        mShadowPool = shadowPoolFor(need);
+    }
+    if (++mShadowWindowFrames >= SHADOW_POOL_WINDOW)
+    {
+        if (mShadowWindowPeak * 2 < mShadowPool)
+        {
+            mShadowPool = shadowPoolFor(mShadowWindowPeak);
+        }
+        mShadowWindowPeak = 0;
+        mShadowWindowFrames = 0;
+    }
+    if (sShadowPoolLimit != 0 && ++mShadowNotes > sShadowPoolLimitAfter)
+    {
+        mShadowPool = std::min(mShadowPool, sShadowPoolLimit);
+    }
 }
 
 uint64_t SceneStore::visibleCapacity() const
@@ -303,12 +330,7 @@ uint64_t SceneStore::visibleCapacity() const
 
 uint64_t SceneStore::shadowListBytes() const
 {
-    uint64_t total = 0;
-    for (uint32_t list = 0; list < SCENE_LISTS; ++list)
-    {
-        total += shadowListCapacity(list);
-    }
-    return total * sizeof(GpuListEntry) + groupCapacity() * SHADOW_GROUP_ENTRY_BYTES;
+    return uint64_t(mShadowPool) * sizeof(GpuListEntry) + groupCapacity() * SHADOW_GROUP_ENTRY_BYTES;
 }
 
 void SceneStore::hudList(std::vector<GpuListEntry>& entries, uint32_t& opaque, uint32_t& selected) const
@@ -1873,15 +1895,10 @@ void SceneStore::fillView(GpuSceneView& view) const
     }
     view.instanceEnd = mInstanceEnd;
     view.visibleEnd = base;
-    // A cluster can be in every cascade, so each shadow list has room for that. A shadow
-    // group entry holds a mask of its views, so one per group is enough.
-    uint32_t shadowBase = 0;
-    for (uint32_t list = 0; list < SCENE_LISTS; ++list)
-    {
-        view.shadowListBase[list] = shadowBase;
-        shadowBase += shadowListCapacity(list);
-    }
-    view.shadowListEnd = shadowBase;
+    view.retestEnd = uint32_t(retestCapacity());
+    // The layout passes place the shadow lists in the pool each frame (asrShadowFitC.glsl).
+    // A shadow group entry holds a mask of its views, so one per group is enough.
+    view.shadowListEnd = mShadowPool;
     view.shadowGroupEnd = uint32_t(groupCapacity());
     view.clusterEnd = uint32_t(tableCapacity(SceneTable::Clusters) / sizeof(GpuCluster));
     view.materialEnd = uint32_t(tableCapacity(SceneTable::Materials) / sizeof(GpuMaterial));
@@ -2058,6 +2075,7 @@ bool SceneStore::upload(uint32_t id, SceneChunks& chunks)
     entry.radius = data.radius;
     entry.firstCluster = uint32_t(firstCluster);
     entry.clusterCount = uint32_t(clusterCount);
+    std::copy(std::begin(geometry.buckets), std::end(geometry.buckets), entry.buckets);
     entry.coarser = geometry.coarser;
     entry.coarserAt = geometry.coarserAt;
     writeEntry(SceneTable::Geometries, id, &entry, sizeof(entry));

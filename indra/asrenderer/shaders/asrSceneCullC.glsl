@@ -22,6 +22,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "asrSceneCommon.glsl"
 #include "asrSceneSkinDemand.glsl"
+#include "asrShadowPlace.glsl"
 
 layout(local_size_x = 64) in;
 
@@ -35,6 +36,10 @@ const uint CULL_GROUPS_SHADOW = 7u;
 const uint CULL_LOD = 8u;
 const uint CULL_MOVING = 9u;
 const uint CULL_GROUPS_MOVING = 10u;
+const uint CULL_REACH_STATIC = 11u;  // update frames, after the LOD job
+const uint CULL_LAYOUT_STATIC = 12u; // one workgroup, after it
+const uint CULL_REACH_MOVING = 13u;  // every frame, after the shadow store
+const uint CULL_LAYOUT_MOVING = 14u;
 const uint LOD_UNKNOWN = 0xFFFFFFFFu; // a new instance index, or a new LOD table
 layout(buffer_reference, std430) buffer LodsRef { uint items[]; };
 
@@ -73,12 +78,15 @@ layout(buffer_reference, std430) buffer CountsRef
     DrawArguments shadow[LISTS]; // see drawShadow()
     WorkCount shadowGroups;
     DrawArguments shadowMoving[LISTS];
-    uint shadowUsed[LISTS];
     WorkCount shadowMovingGroups;
     uint shadowViewTriangles[2][SHADOW_CASCADES]; // see drawShadow()
     uint shadowRepeatTriangles[2];
     uint droppedFirst[5]; // see GpuSceneCounts
     uint opacityMipTiles;
+    uint shadowDemand[2 * SHADOW_CASCADES * LISTS]; // [(moving * SHADOW_CASCADES + view) * LISTS + list]: see reachShadows()
+    uint shadowWanted[2];
+    uint shadowDrawn[2];
+    uint shadowPlaced[2];
 };
 
 const uint MACOIT_GATE = 6u;
@@ -175,10 +183,14 @@ bool facesAway(uint cone, vec3 center, float radius, vec3 camera)
     return dot(toSphere, axis) >= cutoff * length(toSphere) + radius;
 }
 
+uint kindOf(uint flags)
+{
+    return (flags & INSTANCE_BLENDED) != 0u ? BLENDED_KIND + ((flags >> 1) & 1u) : (flags >> 1) & 3u; // sceneKind()
+}
+
 uint listOf(uint flags, uint triangles)
 {
-    const uint kind = (flags & INSTANCE_BLENDED) != 0u ? BLENDED_KIND + ((flags >> 1) & 1u) : (flags >> 1) & 3u; // sceneKind()
-    return kind * 4u + (triangles <= 2u ? 0u : triangles <= 8u ? 1u : triangles <= 32u ? 2u : 3u);
+    return kindOf(flags) * 4u + (triangles <= 2u ? 0u : triangles <= 8u ? 1u : triangles <= 32u ? 2u : 3u);
 }
 
 // No direction of the matrix can stretch more than this, whatever its rotation and
@@ -287,10 +299,10 @@ void retest(ViewRef view, uint instanceIndex, uint clusterId)
 {
     CountsRef counts = CountsRef(push.output_counts);
     const uint slot = atomicAdd(counts.retest.entries, 1u);
-    if (slot >= view.visibleEnd + view.groupEnd + view.instanceEnd)
+    if (slot >= view.retestEnd)
     {
         atomicAdd(counts.retest.entries, TAKE_BACK);
-        turnAway(counts, DROP_RETEST, 0u, slot, view.visibleEnd + view.groupEnd + view.instanceEnd, instanceIndex, clusterId);
+        turnAway(counts, DROP_RETEST, 0u, slot, view.retestEnd, instanceIndex, clusterId);
         return;
     }
     if ((slot & 63u) == 0u)
@@ -546,28 +558,42 @@ uint dirtyViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
     return passed;
 }
 
-// One entry per view in `views`, all taken with one atomic. Static entries fill a shadow list
-// from its start, moving ones from its end backwards; shadowUsed keeps both within its room.
+// One entry per view in `views`, all taken with one atomic, in the list the layout job
+// placed (layoutShadows()). Its room is the reach bound of every view it placed, so nothing
+// is turned away unless the pool left a view out, which `views` then no longer holds.
 void drawShadow(ViewRef view, Instance instance, uint instanceIndex, uint clusterId, uint triangles, uint views)
 {
-    const uint list = listOf(instance.flags, triangles);
-    const uint base = view.shadowListBase[list];
-    const uint room = (list + 1u < LISTS ? view.shadowListBase[list + 1u] : view.shadowListEnd) - base;
-    const uint wanted = uint(bitCount(views));
-    CountsRef counts = CountsRef(push.output_counts);
-    const uint used = atomicAdd(counts.shadowUsed[list], wanted);
-    if (used + wanted > room)
+    const bool moving = movingCaster(instance);
+    const uint side = moving ? 1u : 0u;
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    views &= shadows.drawn[side]; // finestReader() may fold into a finer view than the reach's
+    if (views == 0u)
     {
-        atomicAdd(counts.shadowUsed[list], 0u - wanted);
-        turnAway(counts, DROP_SHADOW, list, used + wanted, room, instanceIndex, clusterId);
         return;
     }
-    const bool moving = movingCaster(instance);
+    const uint list = listOf(instance.flags, triangles);
+    const uint base = shadows.listStart[side * LISTS + list];
+    const uint room = shadows.listRoom[side * LISTS + list];
+    const uint wanted = uint(bitCount(views));
+    CountsRef counts = CountsRef(push.output_counts);
     uint slot = moving ? atomicAdd(counts.shadowMoving[list].instanceCount, wanted) : atomicAdd(counts.shadow[list].instanceCount, wanted);
+    if (slot + wanted > room)
+    {
+        if (moving)
+        {
+            atomicAdd(counts.shadowMoving[list].instanceCount, 0u - wanted);
+        }
+        else
+        {
+            atomicAdd(counts.shadow[list].instanceCount, 0u - wanted);
+        }
+        turnAway(counts, DROP_SHADOW, list, slot + wanted, room, instanceIndex, clusterId);
+        return;
+    }
     ListWriteRef lists = ListWriteRef(view.shadowLists);
     for (uint bits = views; bits != 0u; bits &= bits - 1u)
     {
-        const uint at = moving ? base + room - 1u - slot : base + slot;
+        const uint at = base + slot;
         const uint v = uint(findLSB(bits));
         lists.items[at] = ListEntry(instanceIndex | (v << SHADOW_VIEW_SHIFT), clusterId);
         ++slot;
@@ -751,7 +777,8 @@ void selectLod(ViewRef view, uint instanceIndex)
     // surface met the old LOD's shadow and darkened itself until the next update (terrain
     // flashing while zooming, user's report 28 November 2026). Only an old LOD of this
     // instance's own chain is kept: its index or geometry may have been reused.
-    if (view.shadowUpdate == 0u && old != LOD_UNKNOWN)
+    bool kept = false;
+    if (old != LOD_UNKNOWN)
     {
         GeometriesRef chain = GeometriesRef(push.geometries);
         uint at = instance.geometry;
@@ -759,16 +786,26 @@ void selectLod(ViewRef view, uint instanceIndex)
         {
             if (at == old)
             {
-                if (chain.items[old].clusterCount != 0u)
-                {
-                    return;
-                }
+                kept = chain.items[old].clusterCount != 0u;
                 break;
             }
             at = chain.items[at].coarser;
         }
     }
-    lods.items[instanceIndex] = id;
+    if (kept && view.shadowUpdate == 0u)
+    {
+        return;
+    }
+    // At an update the new LOD is only proposed: the early cull takes it if the pool lets the
+    // update redraw every view (takeLod()), so the surface never meets a shadow of another LOD.
+    if (kept)
+    {
+        LodsRef(view.lodProposals).items[instanceIndex] = id;
+    }
+    else
+    {
+        lods.items[instanceIndex] = id;
+    }
     GeometriesRef geometries = GeometriesRef(push.geometries);
     float radius = geometries.items[id].radius;
     radius = old != LOD_UNKNOWN ? max(radius, geometries.items[old].radius) : radius;
@@ -801,21 +838,8 @@ void cullShadows(ViewRef view, Instance instance, uint instanceIndex, Geometry g
     {
         return;
     }
-    // A skinned instance whose shadow twin took a coarser LOD this frame casts through it
-    // (asrSceneSkinC.glsl's shadowLod()).
-    if ((instance.flags & INSTANCE_SKINNED) != 0u)
-    {
-        BindingsRef bindings = BindingsRef(view.skinTables[SKIN_TABLE_BINDINGS]);
-        const uint twin = bindings.items[instance.binding].twin;
-        if (twin != 0u && bindings.items[twin].chosen != 0u)
-        {
-            return;
-        }
-    }
-    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const uint count = shadows.count;
-    const vec3 offset = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - view.camera.xyz;
-    const uint views = castingViewsOf(view, instance, moving, offset, geometry.radius * scaleBound, count >= 32u ? 0xFFFFFFFFu : (1u << count) - 1u);
+    // The reach job's views (reachShadows()), less those the pool left out.
+    const uint views = LodsRef(view.shadowReach).items[instanceIndex] & ShadowViewsRef(view.shadowViews).drawn[moving ? 1u : 0u];
     if (views == 0u)
     {
         return;
@@ -835,6 +859,168 @@ void cullMoving(ViewRef view, uint instanceIndex)
     if (geometry.clusterCount != 0u)
     {
         cullShadows(view, instance, instanceIndex, geometry, scaleBoundOf(instance));
+    }
+}
+
+// The reach jobs (CULL_REACH_*): one thread per instance writes the shadow views each caster
+// reaches into view.shadowReach, once for the cull and any later reader, and adds a bound on
+// its entries per view and list to GpuSceneCounts::shadowDemand. Static casters at updates,
+// after the LOD job's dirty marks; moving ones every frame, from the receiver tiles. The
+// bound: each view the instance's sphere reaches takes at most every cluster of the LOD it is
+// drawn with, and a static caster with a proposed LOD counts the larger of both per bucket.
+shared uint sDemand[SHADOW_CASCADES * LISTS];
+
+uint reachOf(ViewRef view, Instance instance, uint instanceIndex, bool moving)
+{
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    const uint count = min(shadows.count, SHADOW_CASCADES);
+    if (view.shadowCascades == 0u || count == 0u)
+    {
+        return 0u;
+    }
+    // A skinned instance whose shadow twin took a coarser LOD this frame casts through it
+    // (asrSceneSkinC.glsl's shadowLod()).
+    if ((instance.flags & INSTANCE_SKINNED) != 0u)
+    {
+        BindingsRef bindings = BindingsRef(view.skinTables[SKIN_TABLE_BINDINGS]);
+        const uint twin = bindings.items[instance.binding].twin;
+        if (twin != 0u && bindings.items[twin].chosen != 0u)
+        {
+            return 0u;
+        }
+    }
+    GeometriesRef geometries = GeometriesRef(push.geometries);
+    const Geometry geometry = geometries.items[LodsRef(view.instanceLods).items[instanceIndex]];
+    if (geometry.clusterCount == 0u)
+    {
+        return 0u; // the cull skips it too
+    }
+    uint buckets[4] = geometry.buckets;
+    float radius = geometry.radius;
+    const uint next = moving ? LOD_UNKNOWN : LodsRef(view.lodProposals).items[instanceIndex];
+    if (next != LOD_UNKNOWN)
+    {
+        const Geometry proposed = geometries.items[next];
+        for (uint b = 0u; b < 4u; ++b)
+        {
+            buckets[b] = max(buckets[b], proposed.buckets[b]);
+        }
+        radius = max(radius, proposed.radius);
+    }
+    const vec3 offset = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - view.camera.xyz;
+    const uint views = castingViewsOf(view, instance, moving, offset, radius * scaleBoundOf(instance), (1u << count) - 1u);
+    const uint kind = kindOf(instance.flags);
+    for (uint bits = views; bits != 0u; bits &= bits - 1u)
+    {
+        const uint v = uint(findLSB(bits));
+        for (uint b = 0u; b < 4u; ++b)
+        {
+            if (buckets[b] != 0u)
+            {
+                atomicAdd(sDemand[v * LISTS + kind * 4u + b], buckets[b]);
+            }
+        }
+    }
+    return views;
+}
+
+void reachShadows(ViewRef view, uint instanceIndex, bool moving)
+{
+    for (uint i = gl_LocalInvocationID.x; i < SHADOW_CASCADES * LISTS; i += gl_WorkGroupSize.x)
+    {
+        sDemand[i] = 0u;
+    }
+    barrier();
+    if (instanceIndex < view.instanceEnd)
+    {
+        const Instance instance = InstancesRef(push.instances).items[instanceIndex];
+        if (movingCaster(instance) == moving && chosenByView(view, instance))
+        {
+            LodsRef(view.shadowReach).items[instanceIndex] = reachOf(view, instance, instanceIndex, moving);
+        }
+    }
+    barrier();
+    CountsRef counts = CountsRef(push.output_counts);
+    const uint side = moving ? SHADOW_CASCADES * LISTS : 0u;
+    for (uint i = gl_LocalInvocationID.x; i < SHADOW_CASCADES * LISTS; i += gl_WorkGroupSize.x)
+    {
+        if (sDemand[i] != 0u)
+        {
+            atomicAdd(counts.shadowDemand[side + i], sDemand[i]);
+        }
+    }
+}
+
+// The layout jobs (CULL_LAYOUT_*): one workgroup places the shadow lists in the pool, each
+// exactly its reach bound over the views placed. Whole views, finest first, while the pool
+// holds them; a view with nothing to draw is always placed. Static: a view left out keeps its
+// cache, its window goes back to where that was drawn, and it is drawn whole at the next
+// update (GpuShadowViews::redraw). Moving: a view left out casts no moving shadow this frame.
+// Either way the pool takes the need a frame or two later (SceneStore::noteShadowDemand()).
+shared uint sDrawn;
+
+void layoutShadows(ViewRef view, bool moving)
+{
+    CountsRef counts = CountsRef(push.output_counts);
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    const uint side = moving ? 1u : 0u;
+    const uint count = min(shadows.count, SHADOW_CASCADES);
+    const uint t = gl_LocalInvocationID.x;
+    if (t == 0u)
+    {
+        uint placed = 0u;
+        uint drawn = 0u;
+        uint wanted = 0u;
+        for (uint v = 0u; v < count; ++v)
+        {
+            uint need = 0u;
+            for (uint list = 0u; list < LISTS; ++list)
+            {
+                need += counts.shadowDemand[(side * SHADOW_CASCADES + v) * LISTS + list];
+            }
+            wanted |= need != 0u ? 1u << v : 0u;
+            if (placed + need <= view.shadowListEnd)
+            {
+                placed += need;
+                drawn |= 1u << v;
+            }
+        }
+        uint start = 0u;
+        for (uint list = 0u; list < LISTS; ++list)
+        {
+            uint room = 0u;
+            for (uint bits = drawn; bits != 0u; bits &= bits - 1u)
+            {
+                room += counts.shadowDemand[(side * SHADOW_CASCADES + uint(findLSB(bits))) * LISTS + list];
+            }
+            shadows.listStart[side * LISTS + list] = start;
+            shadows.listRoom[side * LISTS + list] = room;
+            start += room;
+        }
+        shadows.drawn[side] = drawn;
+        counts.shadowWanted[side] = wanted;
+        counts.shadowDrawn[side] = drawn;
+        counts.shadowPlaced[side] = placed;
+        if (!moving)
+        {
+            shadows.redraw = ((1u << count) - 1u) & ~drawn;
+            shadows.keep |= ~drawn & 0xFu; // asrShadowDemandC.glsl: what it showed is still shown
+        }
+        sDrawn = drawn;
+    }
+    barrier();
+    if (!moving && t < count && (sDrawn & (1u << t)) == 0u)
+    {
+        ShadowView shadow = shadows.previous[t];
+        if (shadow.valid != 0u)
+        {
+            keepView(shadow, view.camera.xyz);
+            if (t == count - 1u)
+            {
+                shadows.splits = vec4(shadow.lightDirection.w * view.shadowResolution * 0.5); // the reach, as the fit pass sets it
+            }
+        }
+        shadows.views[t] = shadow;
     }
 }
 
@@ -868,12 +1054,36 @@ void cullShadowGroupClusters(ViewRef view)
     }
 }
 
+// An update's proposed LOD (selectLod()) is taken only if the update redraws every view: a
+// view the pool left out keeps the old LOD's shadow, so the old LOD stays and is proposed
+// again at the next update.
+void takeLod(ViewRef view, uint instanceIndex)
+{
+    LodsRef proposals = LodsRef(view.lodProposals);
+    const uint next = proposals.items[instanceIndex];
+    if (next == LOD_UNKNOWN)
+    {
+        return;
+    }
+    proposals.items[instanceIndex] = LOD_UNKNOWN;
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    const uint all = (1u << min(shadows.count, SHADOW_CASCADES)) - 1u;
+    if ((shadows.drawn[0] & all) == all)
+    {
+        LodsRef(view.instanceLods).items[instanceIndex] = next;
+    }
+}
+
 void cullInstance(ViewRef view, uint instanceIndex)
 {
     const Instance instance = InstancesRef(push.instances).items[instanceIndex];
     if (!chosenByView(view, instance))
     {
         return;
+    }
+    if (push.phase == CULL_EARLY && view.shadowUpdate != 0u)
+    {
+        takeLod(view, instanceIndex);
     }
     const float scaleBound = scaleBoundOf(instance);
     const Geometry geometry = GeometriesRef(push.geometries).items[LodsRef(view.instanceLods).items[instanceIndex]]; // selectLod()
@@ -993,6 +1203,16 @@ void main()
     if (push.phase == CULL_GROUPS_SHADOW || push.phase == CULL_GROUPS_MOVING)
     {
         cullShadowGroupClusters(view);
+        return;
+    }
+    if (push.phase == CULL_REACH_STATIC || push.phase == CULL_REACH_MOVING)
+    {
+        reachShadows(view, index, push.phase == CULL_REACH_MOVING);
+        return;
+    }
+    if (push.phase == CULL_LAYOUT_STATIC || push.phase == CULL_LAYOUT_MOVING)
+    {
+        layoutShadows(view, push.phase == CULL_LAYOUT_MOVING);
         return;
     }
     if (push.phase == CULL_MOVING)

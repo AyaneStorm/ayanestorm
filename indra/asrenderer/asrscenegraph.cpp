@@ -104,6 +104,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("instance lods", ResultScope::Persistent);
     graph.addResult("contact shadows", ResultScope::Frame);
     graph.addResult("sun shadow mask", ResultScope::Frame);
+    graph.addResult("shadow reach", ResultScope::Frame);
 
     // The group passes read their dispatch size from the counts, so they take the draw
     // arguments as Indirect too.
@@ -126,16 +127,28 @@ void declareSceneGraph(FrameGraph& graph)
     }
     // The cascades, before the cull that reads them.
     graph.addPass("shadow fit", { { ResultShadowViews, ComputeRead | ComputeWrite | Keep } });
-    // What the cached maps show of each texture, into the texture feedback (asrShadowDemandC).
-    graph.addPass("shadow demand", { { ResultShadowViews, CopyWrite | ComputeRead | ComputeWrite | Keep }, // clears new slots' demand first
-                                     { ResultTextureFeedback, ComputeWrite | Keep } });
     // Each instance's LOD, read by every cull below; a changed one marks its cached shadow dirty.
     graph.addPass("lod select", { { ResultSceneData, ComputeRead },
                                   { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
                                   { ResultInstanceLods, ComputeRead | ComputeWrite | Keep } });
-    // Shadow views are culled in the same threads as the main view: see asrscene.h.
+    // At updates: where each static caster casts, and the pool's lists for them, before the
+    // early cull fills them. A cascade the pool cannot take gets its window back.
+    graph.addPass("shadow static reach", { { ResultSceneData, ComputeRead },
+                                           { ResultInstanceLods, ComputeRead },
+                                           { ResultShadowViews, ComputeRead },
+                                           { ResultDrawArguments, ComputeWrite | Keep },
+                                           { ResultShadowReach, ComputeWrite } });
+    graph.addPass("shadow static layout", { { ResultDrawArguments, ComputeRead | ComputeWrite | Keep },
+                                            { ResultShadowViews, ComputeRead | ComputeWrite | Keep } });
+    // What the cached maps show of each texture, into the texture feedback (asrShadowDemandC),
+    // after the layout settles which cascades are drawn whole.
+    graph.addPass("shadow demand", { { ResultShadowViews, CopyWrite | ComputeRead | ComputeWrite | Keep }, // clears new slots' demand first
+                                     { ResultTextureFeedback, ComputeWrite | Keep } });
+    // Shadow views are culled in the same threads as the main view: see asrscene.h. It takes
+    // an update's proposed LODs (takeLod()).
     graph.addPass("cull early", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
-                                  { ResultInstanceLods, ComputeRead },
+                                  { ResultInstanceLods, ComputeRead | ComputeWrite | Keep },
+                                  { ResultShadowReach, ComputeRead | Keep },
                                   { ResultDepthPyramid, ComputeRead | PreviousFrame },
                                   // Blended clusters in view mark receivers (markBlendedReceivers).
                                   { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
@@ -194,18 +207,9 @@ void declareSceneGraph(FrameGraph& graph)
     // only where a visible pixel reads it, then skinned if nothing else asked.
     graph.addPass("shadow receivers", { { ResultDepth, ComputeRead | Keep },
                                         { ResultShadowViews, ComputeRead | ComputeWrite | Keep } });
-    graph.addPass("shadow moving cull", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
-                                          { ResultInstanceLods, ComputeRead },
-                                          { ResultShadowViews, ComputeRead },
-                                          { ResultDrawArguments, ComputeWrite | Keep },
-                                          { ResultShadowLists, ComputeWrite | Keep } });
-    graph.addPass("shadow moving groups", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
-                                            { ResultShadowViews, ComputeRead },
-                                            { ResultDrawArguments, Indirect | ComputeWrite | Keep },
-                                            { ResultShadowLists, ComputeRead | ComputeWrite | Keep } });
-    graph.addPass("skin vertices shadow", { { ResultSceneData, ComputeRead | ComputeWrite | Keep } });
     // The static cache (see asrShadowShiftF.glsl): shifted into the working map, static
-    // casters drawn into its dirty tiles, copied back, then moving casters on top.
+    // casters drawn into its dirty tiles, copied back, then moving casters on top. Moving
+    // casters are culled after the store, so their lists reuse the pool the static ones used.
     graph.addPass("shadow shift", { { ResultShadowViews, FragmentRead },
                                     { ResultShadowCache, FragmentRead | PreviousFrame },
                                     { ResultOpacityCache, FragmentRead | PreviousFrame },
@@ -224,6 +228,24 @@ void declareSceneGraph(FrameGraph& graph)
                                     { ResultSunOpacity, CopyRead | Keep },
                                     { ResultOpacityCache, CopyWrite },
                                     { ResultShadowViews, CopyWrite | Keep } });
+    graph.addPass("shadow moving reach", { { ResultSceneData, ComputeRead },
+                                           { ResultInstanceLods, ComputeRead },
+                                           { ResultShadowViews, ComputeRead },
+                                           { ResultDrawArguments, ComputeWrite | Keep },
+                                           { ResultShadowReach, ComputeWrite | Keep } });
+    graph.addPass("shadow moving layout", { { ResultDrawArguments, ComputeRead | ComputeWrite | Keep },
+                                            { ResultShadowViews, ComputeRead | ComputeWrite | Keep } });
+    graph.addPass("shadow moving cull", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
+                                          { ResultInstanceLods, ComputeRead },
+                                          { ResultShadowReach, ComputeRead },
+                                          { ResultShadowViews, ComputeRead },
+                                          { ResultDrawArguments, ComputeWrite | Keep },
+                                          { ResultShadowLists, ComputeWrite | Keep } });
+    graph.addPass("shadow moving groups", { { ResultSceneData, ComputeRead | ComputeWrite | Keep },
+                                            { ResultShadowViews, ComputeRead },
+                                            { ResultDrawArguments, Indirect | ComputeWrite | Keep },
+                                            { ResultShadowLists, ComputeRead | ComputeWrite | Keep } });
+    graph.addPass("skin vertices shadow", { { ResultSceneData, ComputeRead | ComputeWrite | Keep } });
     graph.addPass("shadow moving", { { ResultSceneData, VertexRead },
                                      { ResultDrawArguments, Indirect },
                                      { ResultShadowViews, VertexRead | FragmentRead | FragmentWrite | Keep },

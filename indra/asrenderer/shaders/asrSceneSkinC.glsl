@@ -313,6 +313,7 @@ void bind(ViewRef view, uint id)
     own.clusterCount = lod.clusterCount;
     own.coarser = 0u;
     own.coarserAt = 0.0;
+    own.buckets = lod.buckets; // the shadow reach's bound (reachOf())
     GeometriesWriteRef(push.geometries).items[binding.target] = own;
 
     bindings.items[id].chosen = lod.clusterCount != 0u ? chosen : 0u;
@@ -501,7 +502,7 @@ void writeSkinnedCluster(ViewRef view, Binding binding, Cluster source, uint64_t
 
     // The geometry's sphere around the packed origin. Positive floats order as their bits.
     GeometryWordsRef geometryWords = GeometryWordsRef(push.geometries);
-    atomicMax(geometryWords.words[binding.target * 8u + 3u], floatBitsToUint(length(middle) + radius));
+    atomicMax(geometryWords.words[binding.target * GEOMETRY_WORDS + GEOMETRY_RADIUS_WORD], floatBitsToUint(length(middle) + radius));
 }
 
 // An upper bound of how much the rows' linear part can stretch a length: the square root of

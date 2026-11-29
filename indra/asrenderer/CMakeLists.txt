@@ -132,6 +132,11 @@ foreach(shader asrSceneSkinC asrSceneCullC)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneSkinDemand.glsl)
 endforeach()
+# A shadow view's window: the fit pass places it, the static layout puts back what an update left out.
+foreach(shader asrShadowFitC asrSceneCullC)
+    add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrShadowPlace.glsl)
+endforeach()
 # The resolve's kinds share one body.
 foreach(shader asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND

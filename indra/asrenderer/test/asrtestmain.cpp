@@ -22,6 +22,7 @@
  *                   [--edge-aa]          enable native spatial antialiasing
  *                   [--shadow-tiles]     count active opacity mip workgroups in the last frame
  *                   [--expect-cull-overflow] accept an intentional draw/shadow list overflow in a test shader
+ *                   [--shadow-pool-limit N] cap the shadow list pool at N entries: updates leave cascades out
  *                   [--moon-maps DIR]    the viewer's moon maps as raw RGBA: a lit sphere moon
  *                   [--clouds]           EEP's default 2D clouds over a made-up noise
  *                   [--cloud-cover K]    with --clouds: EEP cloud coverage, 0 to 1
@@ -109,6 +110,7 @@ asr::SkyInput sSky = asr::earthSky(); // --sky
 bool sSkyView = false; // --sky-view
 bool sCalm = false;    // --calm: see TestCity::calm
 bool sExpectCullOverflow = false; // only with a test cull shader that limits admission
+uint32_t sShadowPoolLimit = 0;    // --shadow-pool-limit: updates must leave cascades out, and nothing is refused
 std::string sFramesDir; // --frames DIR COUNT: consecutive captures from the screenshot time on
 uint32_t sFramesLeft = 0;
 uint32_t sFramesTaken = 0;
@@ -2113,7 +2115,7 @@ void testSceneStore()
     trim.update(trimQueue, chunks, 7, LIMIT);
     expect(trim.tableCapacity(asr::SceneTable::Joints) == 64 * 1024, "a small allocation does not restore the historical table size");
 
-    // LODs: lists keep room for every LOD an instance could show, and a coarse LOD
+    // LODs: lists keep room for the largest LOD an instance could show, and a coarse LOD
     // stays for as long as a finer one names it.
     asr::SceneQueue lodQueue;
     asr::SceneStore lods(2);
@@ -2134,7 +2136,10 @@ void testSceneStore()
     {
         fineRoom += lods.listCapacity(asr::sceneList(asr::sceneKind(asr::INSTANCE_MASKED), bucket));
     }
-    expect(fineRoom >= asrtest::build(fine, &box).clusters.size() + asrtest::build(rough, &box).clusters.size(), "lists of the instance's kind hold both LODs");
+    const size_t fineClusters = asrtest::build(fine, &box).clusters.size();
+    const size_t roughClusters = asrtest::build(rough, &box).clusters.size();
+    expect(fineRoom >= std::max(fineClusters, roughClusters) && fineRoom < fineClusters + roughClusters,
+           "lists of the instance's kind hold its largest LOD per bucket, not both LODs");
 
     bool sawChain = false;
     bool otherBoxLinked = false;
@@ -2938,21 +2943,35 @@ void testShadowListCapacity()
         queue.addInstance(desc);
     }
 
-    const auto shadowRoom = [&store](uint32_t bucket)
-    {
-        asr::GpuSceneView view{};
-        store.fillView(view);
-        return view.shadowListBase[bucket + 1] - view.shadowListBase[bucket];
-    };
     store.update(queue, chunks, 1, 1);
     expect(store.pendingGeometries() == 2 && store.instanceEnd() == 0, "the coarse upload precedes the finer LODs and their instances");
     store.update(queue, chunks, 2, LIMIT);
-    expect(store.pendingGeometries() == 0 && store.listCapacity(0) == 4096 && shadowRoom(0) == 2048 * asr::SHADOW_CASCADES &&
-           shadowRoom(2) == 2048 * asr::SHADOW_CASCADES, "shadow buckets reserve each LOD's maximum instead of summing mutually exclusive LODs");
+    // Each LOD has one cluster in buckets 0 and 2: an instance draws one LOD, so one entry each.
+    expect(store.pendingGeometries() == 0 && store.listCapacity(0) == INSTANCES && store.listCapacity(2) == INSTANCES,
+           "lists reserve each instance's largest LOD per bucket, exactly, instead of summing mutually exclusive LODs");
     asr::GpuSceneView view{};
     store.fillView(view);
-    expect(store.shadowListBytes() == uint64_t(view.shadowListEnd) * sizeof(asr::GpuListEntry) + uint64_t(view.shadowGroupEnd) * asr::SHADOW_GROUP_ENTRY_BYTES,
-           "the shadow group area follows the same list layout used to allocate the buffer");
+    expect(view.shadowListEnd == store.shadowPool() && view.retestEnd == store.retestCapacity() &&
+           store.shadowListBytes() == uint64_t(view.shadowListEnd) * sizeof(asr::GpuListEntry) + uint64_t(view.shadowGroupEnd) * asr::SHADOW_GROUP_ENTRY_BYTES,
+           "the view's shadow pool and retest room are the ones the buffers are sized from");
+
+    // The pool follows the reach passes' need, an eighth more in steps, never past every list
+    // in every cascade, and shrinks once a window of frames needed under half of it.
+    uint64_t most = 0;
+    for (uint32_t list = 0; list < asr::SCENE_LISTS; ++list)
+    {
+        most += store.listCapacity(list);
+    }
+    const uint64_t cap = most * asr::SHADOW_CASCADES;
+    store.noteShadowDemand(uint64_t(1) << 40, 0);
+    expect(store.shadowPool() >= cap && store.shadowPool() < cap + cap / 8 + 16384, "the pool never takes more than every list in every cascade");
+    for (uint32_t frame = 0; frame < 240; ++frame)
+    {
+        store.noteShadowDemand(0, 100);
+    }
+    expect(store.shadowPool() == 16384, "a window of small needs shrinks the pool to them");
+    store.noteShadowDemand(cap, 0);
+    expect(store.shadowPool() >= cap, "a need past the pool grows it at once");
 
     // A separate instance of the middle LOD adds demand even when its chain is shared.
     desc.geometry = middle;
@@ -2962,13 +2981,13 @@ void testShadowListCapacity()
         direct.push_back(queue.addInstance(desc));
     }
     store.update(queue, chunks, 3, LIMIT);
-    expect(shadowRoom(0) == 4096 * asr::SHADOW_CASCADES, "instances of a shared LOD add their independent shadow demand");
+    expect(store.listCapacity(0) == 2 * INSTANCES, "instances of a shared LOD add their own room");
     for (uint32_t id : direct)
     {
         queue.removeInstance(id);
     }
     store.update(queue, chunks, 4, LIMIT);
-    expect(shadowRoom(0) == 2048 * asr::SHADOW_CASCADES, "removing instances returns their single-LOD shadow reservation");
+    expect(store.listCapacity(0) == INSTANCES, "removing instances returns their single-LOD room");
 }
 
 void testCullListStats()
@@ -2977,16 +2996,25 @@ void testCullListStats()
     for (uint32_t list = 0; list < asr::SCENE_LISTS; ++list)
     {
         view.listBase[list] = list * 16;
-        view.shadowListBase[list] = list * 64;
     }
     view.visibleEnd = asr::SCENE_LISTS * 16;
-    view.shadowListEnd = asr::SCENE_LISTS * 64;
+    view.shadowListEnd = 1000;
+    view.shadowUpdate = 1;
     view.groupEnd = 32;
-    view.instanceEnd = 12;
+    view.retestEnd = 77;
     asr::GpuSceneCounts counts{};
     counts.early[asr::SCENE_LISTS - 1].instanceCount = 9;
     counts.late[asr::SCENE_LISTS - 1].instanceCount = 5;
-    counts.shadow[0].instanceCount = 12;
+    // Static demand in views 0 and 1, of which the layout placed view 0 only.
+    counts.shadowDemand[0][0][0] = 20;
+    counts.shadowDemand[0][1][0] = 30;
+    counts.shadowWanted[0] = 3;
+    counts.shadowDrawn[0] = 1;
+    counts.shadowPlaced[0] = 20;
+    counts.shadow[0].instanceCount = 20;
+    counts.shadowDemand[1][2][0] = 40;
+    counts.shadowWanted[1] = counts.shadowDrawn[1] = 4;
+    counts.shadowPlaced[1] = 40;
     counts.shadowMoving[0].instanceCount = 18;
     asr::CullListStats stats{};
     asr::recordCullListStats(stats, counts, view);
@@ -2999,9 +3027,14 @@ void testCullListStats()
     const asr::CullListPeak& visible = stats.visible[asr::SCENE_LISTS - 1];
     expect(visible.capacity == 32 && visible.peakCapacity == 16 && visible.peakFirst == 9 && visible.peakSecond == 5,
            "visible bucket peak preserves concurrent early and late counts and its frame's room");
-    expect(stats.shadow[0].peakFirst == 12 && stats.shadow[0].peakSecond == 18 && stats.shadow[0].peakCapacity == 64 &&
-           stats.retest.capacity == view.visibleEnd + view.groupEnd + view.instanceEnd,
-           "static and moving shadow demand share their bucket, and retests use their own room");
+    expect(stats.shadowStatic[0].peakFirst == 20 && stats.shadowStatic[0].peakCapacity == 20 && stats.shadowStatic[0].full &&
+           stats.shadowMoving[0].peakFirst == 18 && stats.shadowMoving[0].peakCapacity == 40 && !stats.shadowMoving[0].full &&
+           stats.shadowPool.peakFirst == 20 && stats.shadowPool.peakSecond == 40 && stats.shadowPool.peakCapacity == 1000 &&
+           stats.shadowPool.peakFill > 0.039f && stats.shadowPool.peakFill < 0.041f && // static and moving reuse the pool: the larger fills it
+           stats.shadowLeftOut[0] == 2 && stats.shadowLeftOut[1] == 0 && stats.retest.capacity == 77 &&
+           asr::shadowNeed(counts, 0) == 50 && asr::shadowNeed(counts, 1) == 40,
+           "shadow rooms are the layout's bound over its placed views, left-out views are counted, retests use their own room");
+    expect(visible.peakFill > 0.87f && visible.peakFill < 0.88f && !visible.full, "the peak keeps the highest share of its room");
 }
 
 void testPyramidLayout()
@@ -3624,8 +3657,11 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             printf("resolve guards: bits %u, %llu pixels, largest bad value %u\n", stats.guardBits, (unsigned long long)stats.guardPixels, stats.guardValue);
         }
         expect(stats.guardPixels == 0, "the resolve reads nothing out of place");
-        printf("visible list peaks (early+late/room): %s\nshadow list peaks (static+moving/room): %s\n",
-               asr::formatCullListBuckets(stats.cullLists.visible).c_str(), asr::formatCullListBuckets(stats.cullLists.shadow).c_str());
+        printf("visible list peaks (early+late/room): %s\nshadow static peaks (entries/room): %s\nshadow moving peaks (entries/room): %s\n",
+               asr::formatCullListBuckets(stats.cullLists.visible).c_str(), asr::formatCullListBuckets(stats.cullLists.shadowStatic).c_str(),
+               asr::formatCullListBuckets(stats.cullLists.shadowMoving).c_str());
+        printf("shadow pool (static+moving placed/pool): %s, frames leaving a view out: static %u, moving %u\n",
+               asr::formatCullListPeak(stats.cullLists.shadowPool).c_str(), stats.cullLists.shadowLeftOut[0], stats.cullLists.shadowLeftOut[1]);
         printf("other list peaks: groups %s, shadow groups %s, retest %s, selection %s\n",
                asr::formatCullListPeak(stats.cullLists.groups).c_str(), asr::formatCullListPeak(stats.cullLists.shadowGroups).c_str(),
                asr::formatCullListPeak(stats.cullLists.retest).c_str(), asr::formatCullListPeak(stats.cullLists.selection).c_str());
@@ -3634,6 +3670,16 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             const uint32_t* first = stats.droppedFirst;
             printf("cull refusals %llu, first: site %u phase %u list %u slot %u of %u, instance %u id %u\n",
                    (unsigned long long)stats.droppedEntries, first[0] & 0xFF, (first[0] >> 8) & 0xFF, first[0] >> 16, first[1], first[2], first[3], first[4]);
+        }
+        if (sShadowPoolLimit != 0)
+        {
+            uint64_t drawn = 0;
+            for (const asr::CullListPeak& peak : stats.cullLists.shadowStatic)
+            {
+                drawn += peak.peakFirst;
+            }
+            expect(stats.cullLists.shadowLeftOut[0] != 0 && drawn != 0 && stats.cullLists.shadowPool.capacity <= sShadowPoolLimit,
+                   "a capped pool leaves cascades out of updates, still draws the ones it holds, and never places past it");
         }
         if (sExpectCullOverflow)
         {
@@ -3644,7 +3690,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             expect(identified, "intentional overflow identifies a full draw or shadow bucket");
             if (identified)
             {
-                const asr::CullListPeak& peak = site == 1 ? stats.cullLists.visible[list] : stats.cullLists.shadow[list];
+                const asr::CullListPeak& peak = site == 1 ? stats.cullLists.visible[list] : stats.cullLists.shadowStatic[list];
                 expect(peak.peakFirst + peak.peakSecond <= stats.droppedFirst[2], "the capped bucket never admits more than its test limit");
             }
         }
@@ -3863,6 +3909,11 @@ int main(int argc, char** argv)
         else if (arg == "--expect-cull-overflow")
         {
             sExpectCullOverflow = true;
+        }
+        else if (arg == "--shadow-pool-limit" && i + 1 < argc)
+        {
+            sShadowPoolLimit = uint32_t(std::stoul(argv[++i]));
+            asr::SceneStore::limitShadowPool(sShadowPoolLimit, 200);
         }
         else if (arg == "--calm")
         {

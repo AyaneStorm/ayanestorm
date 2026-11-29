@@ -174,6 +174,13 @@ constexpr uint32_t CULL_GROUPS_SHADOW = 7; // the shadow views' groups; 6 is MAC
 constexpr uint32_t CULL_LOD = 8;           // first: each instance's one LOD, for every view (selectLod())
 constexpr uint32_t CULL_MOVING = 9;        // after the final depth: moving casters, where a visible surface reads their shadow
 constexpr uint32_t CULL_GROUPS_MOVING = 10; // their groups
+// Shadow list placement (asrSceneCullC.glsl): per instance, the views each caster reaches and
+// a bound on its entries per view and list; then one workgroup places the lists in the pool.
+// Static at updates, after the LOD job; moving every frame, after the shadow store.
+constexpr uint32_t CULL_REACH_STATIC = 11;
+constexpr uint32_t CULL_LAYOUT_STATIC = 12;
+constexpr uint32_t CULL_REACH_MOVING = 13;
+constexpr uint32_t CULL_LAYOUT_MOVING = 14;
 constexpr uint32_t LOD_UNKNOWN = 0xFFFFFFFFu;
 constexpr uint32_t CULL_GROUPS_PER_WORKGROUP = CULL_GROUP_SIZE / CLUSTER_GROUP_SIZE;
 
@@ -297,8 +304,10 @@ struct GpuGeometry
     uint32_t clusterCount; // 0 until its data has reached the GPU
     uint32_t coarser;      // the next LOD, or 0
     float coarserAt;       // distance / object size from which that LOD is used
+    uint32_t buckets[CLUSTER_BUCKETS]; // clusters per triangle bucket: what one view of it can add to each list
 };
-static_assert(sizeof(GpuGeometry) == 32, "shaders read this layout");
+static_assert(sizeof(GpuGeometry) == 48, "shaders read this layout, and GEOMETRY_WORDS in asrSceneCommon.glsl");
+static_assert(offsetof(GpuGeometry, radius) == 12, "GEOMETRY_RADIUS_WORD in asrSceneCommon.glsl");
 
 struct GpuInstance
 {
@@ -581,10 +590,9 @@ struct GpuSceneCounts
     uint32_t skinAuditMaxError; // positive float bits: metres from direct float skinning
     GpuDrawArguments macoitTail[2 * SCENE_BLENDED_LISTS];
     GpuDrawArguments selection; // the early cull's selected clusters, for the selection mask
-    GpuDrawArguments shadow[SCENE_LISTS]; // static casters into dirty tiles, from each shadow list's start
+    GpuDrawArguments shadow[SCENE_LISTS]; // static casters into updated tiles, at GpuShadowViews::listStart[0]
     GpuWorkCount shadowGroups; // groups whose clusters are tested for a shadow view
-    GpuDrawArguments shadowMoving[SCENE_LISTS]; // moving casters, from each shadow list's end backwards
-    uint32_t shadowUsed[SCENE_LISTS]; // both together, checked against the list's room
+    GpuDrawArguments shadowMoving[SCENE_LISTS]; // moving casters, at GpuShadowViews::listStart[1]
     GpuWorkCount shadowMovingGroups;  // moving casters' groups, from the group entries' end backwards
     // Shadow casters' triangles, static [0] and moving [1]: per cascade, and those drawn into
     // more than one cascade, once per further cascade (asrenderer_test's shadow line).
@@ -595,9 +603,15 @@ struct GpuSceneCounts
     // room, the instance and the cluster or group.
     uint32_t droppedFirst[5];
     uint32_t opacityMipTiles; // --shadow-tiles: opacity mip workgroups that passed the receiver gate
+    // The shadow reach passes' bound on each list's entries, static [0] (update frames) and
+    // moving [1], per view: the layout passes place the lists from it (asrShadowFitC.glsl).
+    uint32_t shadowDemand[2][SHADOW_CASCADES][SCENE_LISTS];
+    uint32_t shadowWanted[2]; // views with any demand
+    uint32_t shadowDrawn[2];  // views the pool took: static ones updated, moving ones drawn
+    uint32_t shadowPlaced[2]; // pool entries the layout placed
 };
-static_assert(sizeof(GpuSceneCounts) == 2080, "shaders read this layout");
-static_assert(offsetof(GpuSceneCounts, opacityMipTiles) == 2076, "asrShadowOpacityMipsC.glsl's counter offset");
+static_assert(sizeof(GpuSceneCounts) == 2776, "shaders read this layout");
+static_assert(offsetof(GpuSceneCounts, opacityMipTiles) == 1980, "asrShadowOpacityMipsC.glsl's counter offset");
 
 // One shadow view, written by the shadow fit pass. Positions are relative to the camera, as
 // scenePosition() places vertices, so a far region keeps its precision.
@@ -628,6 +642,17 @@ struct GpuShadowViews
     GpuShadowView views[MAX_SHADOW_VIEWS];
     uint32_t dirty[MAX_SHADOW_VIEWS][SHADOW_TILES]; // a word per tile row, a bit per tile: redraw this frame
     uint32_t receivers[MAX_SHADOW_VIEWS][SHADOW_TILES]; // tiles a visible pixel reads this frame: moving casters go only there
+    // The fit pass keeps each cascade as it was before an update moved it: a cascade the pool
+    // cannot take this update gets it back, re-placed for the camera, and its cache stays.
+    GpuShadowView previous[SHADOW_CASCADES];
+    // The layout passes' placement of the shadow lists in the pool, static [0] and moving [1]:
+    // static entries live from the early cull to the store, moving ones after it, so both
+    // start at 0. Read by the cull's admission and by the shadow draws.
+    uint32_t listStart[2][SCENE_LISTS];
+    uint32_t listRoom[2][SCENE_LISTS];
+    uint32_t drawn[2];  // views placed: static ones updated this frame, moving ones drawn
+    uint32_t redraw;    // views left out of an update: drawn whole at the next one
+    uint32_t layoutPad;
     // What the cached maps hold of each texture slot, as texture feedback (asrShadowFitC.glsl
     // adds it every frame): a bit per level (1 << level, FEEDBACK_MAX_LEVEL + 1 levels) per
     // cascade, cascades 0-1 in the first word and 2-3 in the second. Drawn by asrShadowMaskedF,
@@ -635,7 +660,8 @@ struct GpuShadowViews
     // canopy off screen) lost its size, and its shadow changed shape as the camera turned.
     uint32_t demand[SHADOW_DEMAND_SLOTS][2];
 };
-static_assert(sizeof(GpuShadowViews) == 48 + MAX_SHADOW_VIEWS * 224 + 2 * MAX_SHADOW_VIEWS * SHADOW_TILES * 4 + SHADOW_DEMAND_SLOTS * 8,
+static_assert(sizeof(GpuShadowViews) == 48 + MAX_SHADOW_VIEWS * 224 + 2 * MAX_SHADOW_VIEWS * SHADOW_TILES * 4 + SHADOW_CASCADES * 224 +
+                                         4 * SCENE_LISTS * 4 + 16 + SHADOW_DEMAND_SLOTS * 8,
               "shaders read this layout");
 static_assert(offsetof(GpuSceneCounts, guardBits) == 816, "asrSceneResolve.glsl's GUARD_OFFSET");
 static_assert(offsetof(GpuSceneCounts, macoitTailSeen) == 832, "asrSceneMacOIT.glsl's MACOIT_TAIL_SEEN_OFFSET");
@@ -844,7 +870,7 @@ struct GpuSceneView
     uint32_t visibleEnd;      // entries in the visible list, and of the two tables, which the
     uint32_t clusterEnd;      // resolve checks before it reads through them: see GpuSceneCounts::guard
     uint32_t materialEnd;
-    uint32_t groupEnd;        // entries in the group list; the retest list holds visibleEnd + groupEnd + instanceEnd
+    uint32_t groupEnd;        // entries in the group list; the retest list's are retestEnd
 
     // The avatar tables, in SceneTable order from Skeletons, and what the skin passes cover.
     uint64_t skinTables[16];
@@ -872,8 +898,7 @@ struct GpuSceneView
     float glowStrength;       // RenderGlowStrength, 0 with RenderGlow off: SL glow's light into bloom
     float exposureAdaptation; // ASRendererExposureAdaptation: 1 adapts fully to the light, less adapts partly
     uint64_t resolveTiles;    // GpuResolveTiles: the resolve's tiles by material kind
-    uint32_t shadowListBase[SCENE_LISTS]; // where each shadow list starts in the shadow list buffer
-    uint32_t shadowListEnd;   // the shadow lists' room; the shadow group entries follow
+    uint32_t shadowListEnd;   // the shadow list pool, entries; the layout passes place the lists in it, the shadow group entries follow
     uint32_t shadowGroupEnd;  // room for shadow group entries
     uint32_t shadowCascades;  // cascades fitted and drawn, 0 with shadows off
     float shadowDistance;     // metres the cascades reach at most
@@ -885,9 +910,13 @@ struct GpuSceneView
     float shadowLightStep;    // cosine of ASRendererShadowSunStep: the cache's light moves when the light leaves it
     uint32_t shadowUpdate;    // 1: the shadow maps are redrawn this frame; 0: every reader uses the last ones (ASRendererShadowInterval)
     uint64_t instanceLods;    // a word per instance: the LOD every view draws it with, chosen by CULL_LOD; LOD_UNKNOWN when new
+    uint64_t lodProposals;    // a word per instance: a static caster's next LOD, taken when an update redraws every view; else LOD_UNKNOWN
+    uint64_t shadowReach;     // a word per instance: the shadow views it casts into, a bit each (CULL_REACH_*), for every reader
     uint64_t contactShadows;  // the contact shadow pass's work list: see asrContactShadows.glsl
     float anisotropy;         // the samplers' (RenderAnisotropicLevel), 1 for none: giveFeedback() asks for what they read
     uint32_t selectionStamp;  // this frame's mark in the selection tiles (asrOverlayMaskF.glsl), never 0
+    uint32_t retestEnd;       // entries the retest list holds
+    uint32_t viewPad[3];      // the atmosphere after the view stays 16-byte aligned
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).
@@ -913,7 +942,7 @@ inline uint64_t resolveTilesBytes(uint32_t width, uint32_t height)
 {
     return RESOLVE_TILES_HEADER + uint64_t(RESOLVE_KINDS) * resolveTileCapacity(width, height) * 4;
 }
-static_assert(sizeof(GpuSceneView) == 1072, "shaders read this layout");
+static_assert(sizeof(GpuSceneView) == 1008, "shaders read this layout");
 static_assert(offsetof(GpuSceneView, shadowDirty) % 8 == 0, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, instanceLods) % 8 == 0, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, shadowViews) % 8 == 0, "std430 aligns a uint64_t to 8");

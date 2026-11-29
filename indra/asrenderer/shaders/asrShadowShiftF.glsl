@@ -24,10 +24,10 @@ void main()
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const uint v = vary_layer;
     const ivec2 texel = ivec2(gl_FragCoord.xy);
-    if (view.shadowUpdate == 0u)
+    if (view.shadowUpdate == 0u || (shadows.drawn[0] & (1u << v)) == 0u)
     {
-        // Between updates: the cache as it is, under this frame's moving casters. Dirty marks
-        // gathered meanwhile wait for the next update.
+        // Between updates, or a view this update's pool left out (layoutShadows()): the cache
+        // as it is, under this frame's moving casters. Dirty marks wait for the next update.
         gl_FragDepth = texelFetch(shadowCache, ivec3(texel, int(v)), 0).r;
         frag_opacity = texelFetch(opacityCache, ivec3(texel, int(v)), 0).rg;
         return;

@@ -4142,7 +4142,7 @@ private:
         }
     }
 
-    bool growList(GpuBuffer& list, uint64_t bytes, const char* what)
+    bool growList(GpuBuffer& list, uint64_t bytes, const char* what, bool slack = true)
     {
         // Lists are regenerated each frame. Reclaim a large unused tail with the same
         // two-to-one hysteresis as tables, retaining the old allocation for in-flight draws.
@@ -4155,7 +4155,8 @@ private:
             mRetiredBuffers.push_back({ list, mFrame + FRAMES_IN_FLIGHT + 1 });
             list = GpuBuffer();
         }
-        return createBufferObject(list, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, what, MemoryCategory::Geometry, true);
+        // The shadow pool is sized with its own steps (SceneStore::noteShadowDemand()).
+        return createBufferObject(list, slack ? listBytesWithSlack(bytes) : bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, what, MemoryCategory::Geometry, true);
     }
 
     // Applies this frame's scene changes on the GPU, and fills in the view.
@@ -4197,9 +4198,9 @@ private:
 
         const uint64_t visibleBytes = mSceneStore.visibleCapacity() * sizeof(GpuListEntry);
         const uint64_t groupBytes = mSceneStore.groupCapacity() * sizeof(GpuListEntry);
-        const uint64_t retestBytes = (mSceneStore.visibleCapacity() + mSceneStore.groupCapacity() + mSceneStore.instanceEnd()) * sizeof(GpuListEntry);
+        const uint64_t retestBytes = mSceneStore.retestCapacity() * sizeof(GpuListEntry);
         if (!growList(mSceneVisible, visibleBytes, "visible cluster list") || !growList(mSceneRetest, retestBytes, "retest list") ||
-            !growList(mSceneGroups, groupBytes, "group list") || !growList(mShadowLists, mSceneStore.shadowListBytes(), "shadow lists"))
+            !growList(mSceneGroups, groupBytes, "group list") || !growList(mShadowLists, mSceneStore.shadowListBytes(), "shadow lists", false))
         {
             return false;
         }
@@ -4275,28 +4276,30 @@ private:
         view.atmosphere = viewAddress + sizeof(GpuSceneView);
         view.exposure = mSky.exposure.address;
         view.resolveTiles = mResolveTiles.address;
-        // A word per instance, kept between frames; a larger table starts unknown.
-        const uint64_t lodBytes = std::max<uint64_t>(view.instanceEnd, 1) * sizeof(uint32_t);
-        if (lodBytes > mInstanceLods.size)
+        // Three words per instance, in three tables of mInstanceWords: the LODs, kept between
+        // frames, the proposed ones, and the shadow reach. A larger buffer starts unknown.
+        if (view.instanceEnd > mInstanceWords || mInstanceLods.buffer == VK_NULL_HANDLE)
         {
             if (mInstanceLods.buffer != VK_NULL_HANDLE)
             {
                 mRetiredBuffers.push_back({ mInstanceLods, mFrame + FRAMES_IN_FLIGHT + 1 });
                 mInstanceLods = GpuBuffer();
             }
-            uint64_t capacity = 4096 * sizeof(uint32_t);
-            while (capacity < lodBytes)
+            mInstanceWords = 4096;
+            while (mInstanceWords < view.instanceEnd)
             {
-                capacity *= 2;
+                mInstanceWords *= 2;
             }
-            if (!createBufferObject(mInstanceLods, capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "instance LODs",
-                                    MemoryCategory::Geometry, true))
+            if (!createBufferObject(mInstanceLods, 3 * uint64_t(mInstanceWords) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                    "instance LODs", MemoryCategory::Geometry, true))
             {
                 return false;
             }
             mLodReset = true;
         }
         view.instanceLods = mInstanceLods.address;
+        view.lodProposals = mInstanceLods.address + uint64_t(mInstanceWords) * sizeof(uint32_t);
+        view.shadowReach = mInstanceLods.address + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = mContactShadows.address;
         fillShadowView(view, mShadowCascades, mSunShadowSize, mShadowViews.address, mShadowLists.address);
         view.shadowLightStep = mShadowLightStep;
@@ -4304,11 +4307,12 @@ private:
         // every-frame rule); between updates every reader uses the last ones, and what went
         // stale meanwhile is gathered for the next update.
         mSceneStore.gatherShadowDirty(mShadowGathered, mShadowGatheredRebake);
-        mShadowUpdate = mShadowReset || mShadowInterval <= 0.f ||
+        mShadowUpdate = mShadowReset || mShadowRetry || mShadowInterval <= 0.f ||
                         std::chrono::duration<float, std::milli>(mRecordTime - mLastShadowUpdate).count() >= mShadowInterval;
         if (mShadowUpdate)
         {
             mLastShadowUpdate = mRecordTime;
+            mShadowRetry = false;
         }
         view.shadowUpdate = mShadowUpdate ? 1 : 0;
         view.anisotropy = std::max(mAnisotropy, 1.f);
@@ -4378,9 +4382,13 @@ private:
         {
             vkCmdDispatchIndirect(commands, mSceneCounts.buffer, offsetof(GpuSceneCounts, shadowMovingGroups));
         }
-        else if (phase == CULL_LOD || phase == CULL_MOVING)
+        else if (phase == CULL_LOD || phase == CULL_MOVING || phase == CULL_REACH_STATIC || phase == CULL_REACH_MOVING)
         {
             vkCmdDispatch(commands, (mSceneInstanceEnd + CULL_GROUP_SIZE - 1) / CULL_GROUP_SIZE, 1, 1);
+        }
+        else if (phase == CULL_LAYOUT_STATIC || phase == CULL_LAYOUT_MOVING)
+        {
+            vkCmdDispatch(commands, 1, 1, 1);
         }
         else if (phase >= CULL_GROUPS_EARLY)
         {
@@ -4637,6 +4645,7 @@ private:
     {
         const VkBufferCopy readback{ 0, 0, sizeof(GpuSceneCounts) };
         vkCmdCopyBuffer(mRecordCommands, mSceneCounts.buffer, mSceneReadback[mRecordSlot].buffer, 1, &readback);
+        mSceneReadbackFrame[mRecordSlot] = mFrame + 1; // only a frame that copied its counts is read back
         return true;
     }
 
@@ -4714,6 +4723,11 @@ private:
             vkCmdDispatch(commands, (mSceneExtent.width + 15) / 16, (mSceneExtent.height + 15) / 16, 1);
             return true;
         });
+        // Static placement only at updates: between them nothing reads it (view.shadowUpdate).
+        mGraph.setBody(PassShadowStaticReach, [this]() { return !mShadowUpdate || passCull(CULL_REACH_STATIC); });
+        mGraph.setBody(PassShadowStaticLayout, [this]() { return !mShadowUpdate || passCull(CULL_LAYOUT_STATIC); });
+        mGraph.setBody(PassShadowMovingReach, [this]() { return passCull(CULL_REACH_MOVING); });
+        mGraph.setBody(PassShadowMovingLayout, [this]() { return passCull(CULL_LAYOUT_MOVING); });
         mGraph.setBody(PassShadowMovingCull, [this]() { return passCull(CULL_MOVING); });
         mGraph.setBody(PassShadowMovingGroups, [this]() { return passCull(CULL_GROUPS_MOVING); });
         mGraph.setBody(PassShadowShift, [this]() { return passShadowShift(); });
@@ -4800,6 +4814,9 @@ private:
             mDiagnostics.completedScene(mSceneReadbackFrame[slot] - 1, *counts, view);
             mSceneReadbackFrame[slot] = 0;
             recordCullListStats(mSceneFrameStats.cullLists, *counts, view);
+            mSceneStore.noteShadowDemand(shadowNeed(*counts, 0), shadowNeed(*counts, 1));
+            // A cascade the pool left out of an update is retried at once, with the pool grown.
+            mShadowRetry = mShadowRetry || (view.shadowUpdate != 0 && (counts->shadowWanted[0] & ~counts->shadowDrawn[0]) != 0);
             mSceneFrameStats.earlyClusters = 0;
             mSceneFrameStats.lateClusters = 0;
             mSceneFrameStats.shadowClusters = 0;
@@ -5408,7 +5425,8 @@ private:
     TargetImage mSunOpacity;   // partly covering casters per cascade (asrShadowAlpha.glsl), drawn with the depth
     TargetImage mOpacityCache; // the same, static casters alone
     TargetImage mOpacityLevels; // mSunOpacity's levels 1 to 5, an atlas per cascade (asrShadowOpacityMipsC.glsl)
-    GpuBuffer mInstanceLods;  // GpuSceneView::instanceLods
+    GpuBuffer mInstanceLods;  // GpuSceneView::instanceLods, then lodProposals and shadowReach
+    uint32_t mInstanceWords = 0; // each of the three tables' room
     bool mLodReset = true;
     MappedBuffer mShadowDirty[FRAMES_IN_FLIGHT]; // GpuSceneView::shadowDirty, per slot
     VkPipeline mShadowShiftPipeline = VK_NULL_HANDLE;
@@ -5425,6 +5443,7 @@ private:
     float mShadowLightStep = 1.f;   // GpuSceneView::shadowLightStep
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
+    bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
     bool mProfileOpacityTiles = false;
     std::chrono::steady_clock::time_point mLastShadowUpdate{};
     std::vector<float> mShadowGathered; // stale spheres since the last update

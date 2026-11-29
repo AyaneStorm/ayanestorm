@@ -34,13 +34,12 @@ void main()
     ViewRef view = ViewRef(push.view);
     const uint triangle = uint(gl_VertexIndex) / 3u;
 #ifdef SHADOW
-    // Static entries from the list's start, moving ones from its end backwards (drawShadow()).
-    const uint base = view.shadowListBase[push.list];
-    const uint end = push.list + 1u < LISTS ? view.shadowListBase[push.list + 1u] : view.shadowListEnd;
-    const uint entry = push.phase == SHADOW_DRAW_MOVING ? end - 1u - uint(gl_InstanceIndex) : base + uint(gl_InstanceIndex);
+    // Where the layout job placed this list (drawShadow()): static, or moving after the store.
+    ShadowViewsRef shadows =ShadowViewsRef(view.shadowViews);
+    const uint entry = shadows.listStart[(push.phase == SHADOW_DRAW_MOVING ? LISTS : 0u) + push.list] + uint(gl_InstanceIndex);
     const ListEntry visible = ListRef(view.shadowLists).items[entry];
     const uint instanceIndex = visible.instance & SHADOW_INSTANCE_MASK;
-    const ShadowView shadow = ShadowViewsRef(view.shadowViews).views[visible.instance >> SHADOW_VIEW_SHIFT];
+    const ShadowView shadow = shadows.views[visible.instance >> SHADOW_VIEW_SHIFT];
     gl_Layer = int(shadow.layer);
 #else
     const uint entry = view.listBase[push.list] + uint(gl_InstanceIndex);
