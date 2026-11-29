@@ -468,6 +468,7 @@ private:
     void trimTables(); // reclaim unused tails, preserving stable indices and live contents
     void compactDeformedPositions(); // fresh GPU output storage; no live source geometry moves
     void countClusters(const Geometry& geometry, uint32_t kind, int64_t instances);
+    uint32_t shadowListCapacity(uint32_t list) const;
     void countInstance(uint32_t id, uint32_t kind, int sign);
 
     uint32_t mFreeDelay;
@@ -507,6 +508,7 @@ private:
     uint64_t mUpdate = 0;
     uint64_t mTableCapacity[SCENE_TABLES]{};
     uint64_t mListTotals[SCENE_LISTS]{};
+    uint64_t mShadowLodTotals[SCENE_LISTS]{}; // sum of each instance's single-LOD bucket maxima
     uint64_t mGroupTotal = 0;
     uint64_t mTriangles = 0;
     uint32_t mInstanceEnd = 0;

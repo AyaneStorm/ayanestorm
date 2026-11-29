@@ -2549,6 +2549,7 @@ private:
         if (timed != 0)
         {
             const GpuSceneCounts* counts = static_cast<const GpuSceneCounts*>(mSceneReadback[slot].contents);
+            recordCullListStats(mSceneFrameStats.cullLists, *counts, *static_cast<const GpuSceneView*>(mSceneViews[slot].contents));
             mSceneFrameStats.earlyClusters = 0;
             mSceneFrameStats.lateClusters = 0;
             mSceneFrameStats.shadowClusters = 0;

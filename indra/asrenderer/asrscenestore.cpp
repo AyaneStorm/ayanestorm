@@ -42,6 +42,17 @@ namespace
 constexpr uint64_t BLOB_ALIGNMENT = 16;
 constexpr uint32_t MINIMUM_LIST_CAPACITY = 1024;
 
+uint32_t roundedListCapacity(uint64_t entries)
+{
+    // Doubling steps, so the list is not recreated for every instance that arrives.
+    uint64_t capacity = MINIMUM_LIST_CAPACITY;
+    while (capacity < entries)
+    {
+        capacity *= 2;
+    }
+    return uint32_t(std::min<uint64_t>(capacity, MAX_VISIBLE_CLUSTERS / SCENE_LISTS));
+}
+
 // FNV-1a: tells whether an instance's transform or state changed since it was last set.
 uint64_t hashBytes(const void* data, size_t bytes)
 {
@@ -235,8 +246,6 @@ void SceneStore::countClusters(const Geometry& geometry, uint32_t kind, int64_t 
     mGroupTotal += uint64_t(instances * int64_t(geometry.groupCount));
 }
 
-// An instance can draw any LOD of its chain, so every LOD keeps room for it. That is a
-// little more than the largest one alone, and the GPU can never run out.
 void SceneStore::countInstance(uint32_t id, uint32_t kind, int sign)
 {
     Geometry& finest = mGeometries[id];
@@ -245,6 +254,7 @@ void SceneStore::countInstance(uint32_t id, uint32_t kind, int sign)
     {
         mTriangles += uint64_t(int64_t(sign) * int64_t(finest.triangles));
     }
+    uint32_t shadowBuckets[CLUSTER_BUCKETS]{};
     uint32_t at = id;
     for (uint32_t lod = 0; lod < MAX_LODS && at != 0; ++lod)
     {
@@ -254,19 +264,31 @@ void SceneStore::countInstance(uint32_t id, uint32_t kind, int sign)
         {
             countClusters(geometry, kind, sign);
         }
+        for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
+        {
+            shadowBuckets[bucket] = std::max(shadowBuckets[bucket], geometry.buckets[bucket]);
+        }
         at = geometry.coarser;
+    }
+    // Only one LOD casts per instance. If a shadow twin is chosen, the main binding
+    // yields to it, and the twin uses that same chain. Count the largest LOD in each
+    // bucket independently so a coarser LOD may still dominate a bucket.
+    for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
+    {
+        mShadowLodTotals[sceneList(kind, bucket)] += uint64_t(int64_t(sign) * shadowBuckets[bucket]);
     }
 }
 
 uint32_t SceneStore::listCapacity(uint32_t list) const
 {
-    // Doubling steps, so the list is not recreated for every instance that arrives.
-    uint64_t capacity = MINIMUM_LIST_CAPACITY;
-    while (capacity < mListTotals[list])
-    {
-        capacity *= 2;
-    }
-    return uint32_t(std::min<uint64_t>(capacity, MAX_VISIBLE_CLUSTERS / SCENE_LISTS));
+    return roundedListCapacity(mListTotals[list]);
+}
+
+uint32_t SceneStore::shadowListCapacity(uint32_t list) const
+{
+    // Both counts bound the number of possible entries per cascade. Intersect them so
+    // pending geometry cannot reserve more than the uploaded LODs already do.
+    return roundedListCapacity(std::min(mListTotals[list], mShadowLodTotals[list])) * SHADOW_CASCADES;
 }
 
 uint64_t SceneStore::visibleCapacity() const
@@ -281,7 +303,12 @@ uint64_t SceneStore::visibleCapacity() const
 
 uint64_t SceneStore::shadowListBytes() const
 {
-    return visibleCapacity() * SHADOW_CASCADES * sizeof(GpuListEntry) + groupCapacity() * SHADOW_GROUP_ENTRY_BYTES;
+    uint64_t total = 0;
+    for (uint32_t list = 0; list < SCENE_LISTS; ++list)
+    {
+        total += shadowListCapacity(list);
+    }
+    return total * sizeof(GpuListEntry) + groupCapacity() * SHADOW_GROUP_ENTRY_BYTES;
 }
 
 void SceneStore::hudList(std::vector<GpuListEntry>& entries, uint32_t& opaque, uint32_t& selected) const
@@ -530,6 +557,12 @@ void SceneStore::applyGeometry(GeometryCommand& command)
     geometry.vertexCount = command.data.vertexCount;
     geometry.clusterCount = uint32_t(command.data.clusters.size());
     geometry.groupCount = uint32_t(command.data.groups.size());
+    // The counts describe the immutable LOD even while its upload waits. This keeps
+    // the per-instance chain bound stable when an instance predates a later upload.
+    for (const ClusterData& cluster : command.data.clusters)
+    {
+        ++geometry.buckets[bucketOf(cluster.triangles)];
+    }
     geometry.skinned = command.data.skinned;
     geometry.jointSpheres = std::move(command.data.jointSpheres);
     geometry.skinJoints = 0;
@@ -1846,7 +1879,7 @@ void SceneStore::fillView(GpuSceneView& view) const
     for (uint32_t list = 0; list < SCENE_LISTS; ++list)
     {
         view.shadowListBase[list] = shadowBase;
-        shadowBase += listCapacity(list) * SHADOW_CASCADES;
+        shadowBase += shadowListCapacity(list);
     }
     view.shadowListEnd = shadowBase;
     view.shadowGroupEnd = uint32_t(groupCapacity());
@@ -2014,8 +2047,6 @@ bool SceneStore::upload(uint32_t id, SceneChunks& chunks)
         to.positions = base + data.positionsOffset + (data.skinned ? 1u : 0u); // float positions
         to.attributes = base + data.attributesOffset;
 
-        const uint32_t bucket = bucketOf(from.triangles);
-        ++geometry.buckets[bucket];
         geometry.triangles += from.triangles;
     }
     writeTable(SceneTable::Clusters, uint32_t(firstCluster), mClusterScratch.data(), clusterCount * sizeof(GpuCluster));

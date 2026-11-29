@@ -4790,10 +4790,16 @@ private:
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], double(ticks) * mTimestampMilliseconds, 0.0);
                 }
             }
+        }
+        if (mSceneReadbackFrame[slot] != 0)
+        {
             vmaInvalidateAllocation(mAllocator, mSceneReadback[slot].allocation, 0, sizeof(GpuSceneCounts));
             const GpuSceneCounts* counts = static_cast<const GpuSceneCounts*>(mSceneReadback[slot].mapped);
+            const auto& view = *static_cast<const GpuSceneView*>(mSceneViews[slot].mapped);
             // Preserve the completed frame's own list capacities before this slot's view changes.
-            mDiagnostics.completedScene(mFrame - FRAMES_IN_FLIGHT, *counts, *static_cast<const GpuSceneView*>(mSceneViews[slot].mapped));
+            mDiagnostics.completedScene(mSceneReadbackFrame[slot] - 1, *counts, view);
+            mSceneReadbackFrame[slot] = 0;
+            recordCullListStats(mSceneFrameStats.cullLists, *counts, view);
             mSceneFrameStats.earlyClusters = 0;
             mSceneFrameStats.lateClusters = 0;
             mSceneFrameStats.shadowClusters = 0;
@@ -4912,6 +4918,7 @@ private:
             }
         }
         mTimedPasses[slot] = passes;
+        mSceneReadbackFrame[slot] = mFrame + 1;
         uint32_t finalCount = 0;
         const GraphTransition* finalTransitions = mGraph.finalTransitions(finalCount);
         applyTransitions(commands, finalTransitions, finalCount);
@@ -5514,6 +5521,7 @@ private:
     FrameGraph mGraph;
     const TargetImage* mResultImages[ResultCount]{}; // null for results that are buffers
     uint32_t mTimedPasses[FRAMES_IN_FLIGHT]{};
+    uint64_t mSceneReadbackFrame[FRAMES_IN_FLIGHT]{}; // submitted frame plus one, independent of timestamp support
     const char* mTimedNames[FRAMES_IN_FLIGHT][MAX_TIMED_PASSES]{};
 
     FrameParts mFrameParts;

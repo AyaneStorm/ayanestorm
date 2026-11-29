@@ -4572,6 +4572,10 @@ void logMain(LogLines& out, F64 elapsed)
     LogLine(out) << "geometry MB: chunks " << stats.chunkBytes / MB << " (" << stats.chunkFreeBytes / MB << " free), tables "
                  << stats.tableBytes / MB << " (deformed positions " << stats.skinnedPositionBytes / MB << ", clusters "
                  << stats.clusterTableBytes / MB << "), lists and the rest " << (geometry > known ? geometry - known : 0) / MB;
+    LogLine(out) << "cull-list peaks since start, visible early+late/room " << asr::formatCullListBuckets(stats.cullLists.visible)
+                 << "; shadow static+moving/room " << asr::formatCullListBuckets(stats.cullLists.shadow)
+                 << "; groups " << asr::formatCullListPeak(stats.cullLists.groups) << ", shadow groups " << asr::formatCullListPeak(stats.cullLists.shadowGroups)
+                 << ", retest " << asr::formatCullListPeak(stats.cullLists.retest) << ", selection " << asr::formatCullListPeak(stats.cullLists.selection);
     if (stats.guardPixels != 0)
     {
         // Temporary: GUARD_* of asrscene.h, the resolve's checks that stopped a bad read.

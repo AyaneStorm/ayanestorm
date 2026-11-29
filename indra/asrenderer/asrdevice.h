@@ -32,6 +32,7 @@
 #pragma once
 
 #include "asratmosphere.h"
+#include "asrcullstats.h"
 #include "asrmemorybudget.h"
 #include "asrscene.h"
 #include "asrtexturequeue.h"
@@ -178,6 +179,7 @@ struct SceneStats
     uint32_t skinnedBindings = 0;     // rigged faces on skeletons (attached ones are moving content too)
     uint64_t retestEntries = 0;       // what the first phase left for the second
     uint64_t groupEntries = 0;        // cluster groups tested a thread per cluster, both phases
+    CullListStats cullLists;         // peak admitted entries and matching room for each list
     uint32_t guardBits = 0;           // temporary: the resolve's failed checks since the start, GUARD_*
     uint64_t guardPixels = 0;         // pixels they stopped, since the start
     uint32_t guardValue = 0;          // the largest bad value seen

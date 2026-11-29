@@ -21,6 +21,7 @@
  *                   [--exposure K]       RenderExposure, to lift a faint sky into view
  *                   [--edge-aa]          enable native spatial antialiasing
  *                   [--shadow-tiles]     count active opacity mip workgroups in the last frame
+ *                   [--expect-cull-overflow] accept an intentional draw/shadow list overflow in a test shader
  *                   [--moon-maps DIR]    the viewer's moon maps as raw RGBA: a lit sphere moon
  *                   [--clouds]           EEP's default 2D clouds over a made-up noise
  *                   [--cloud-cover K]    with --clouds: EEP cloud coverage, 0 to 1
@@ -107,6 +108,7 @@ bool sOverlays = false; // --overlay
 asr::SkyInput sSky = asr::earthSky(); // --sky
 bool sSkyView = false; // --sky-view
 bool sCalm = false;    // --calm: see TestCity::calm
+bool sExpectCullOverflow = false; // only with a test cull shader that limits admission
 std::string sFramesDir; // --frames DIR COUNT: consecutive captures from the screenshot time on
 uint32_t sFramesLeft = 0;
 uint32_t sFramesTaken = 0;
@@ -2917,6 +2919,91 @@ void testFrameGraph()
     expect(scene.passCount() <= asr::MAX_TIMED_PASSES, "every scene pass can be timed");
 }
 
+void testShadowListCapacity()
+{
+    asr::SceneQueue queue;
+    asr::SceneStore store(2);
+    FakeChunks chunks;
+    constexpr uint64_t LIMIT = 1024 * 1024;
+    constexpr uint32_t INSTANCES = 1100;
+    const asr::GeometryBox box{ { 0.f, 0.f, 0.f }, 1.f };
+    const uint32_t coarse = queue.addGeometry(asrtest::build(asrtest::makeSphere(4, 4), &box));
+    const uint32_t middle = queue.addGeometry(asrtest::build(asrtest::makeBoxFace(1, 1.f), &box), coarse, 20.f);
+    const uint32_t fine = queue.addGeometry(asrtest::build(asrtest::makeBoxFace(0, 1.f), &box), middle, 10.f);
+    asr::InstanceDesc desc{};
+    desc.objectToWorld[0] = desc.objectToWorld[5] = desc.objectToWorld[10] = 1.f;
+    desc.geometry = fine;
+    for (uint32_t i = 0; i < INSTANCES; ++i)
+    {
+        queue.addInstance(desc);
+    }
+
+    const auto shadowRoom = [&store](uint32_t bucket)
+    {
+        asr::GpuSceneView view{};
+        store.fillView(view);
+        return view.shadowListBase[bucket + 1] - view.shadowListBase[bucket];
+    };
+    store.update(queue, chunks, 1, 1);
+    expect(store.pendingGeometries() == 2 && store.instanceEnd() == 0, "the coarse upload precedes the finer LODs and their instances");
+    store.update(queue, chunks, 2, LIMIT);
+    expect(store.pendingGeometries() == 0 && store.listCapacity(0) == 4096 && shadowRoom(0) == 2048 * asr::SHADOW_CASCADES &&
+           shadowRoom(2) == 2048 * asr::SHADOW_CASCADES, "shadow buckets reserve each LOD's maximum instead of summing mutually exclusive LODs");
+    asr::GpuSceneView view{};
+    store.fillView(view);
+    expect(store.shadowListBytes() == uint64_t(view.shadowListEnd) * sizeof(asr::GpuListEntry) + uint64_t(view.shadowGroupEnd) * asr::SHADOW_GROUP_ENTRY_BYTES,
+           "the shadow group area follows the same list layout used to allocate the buffer");
+
+    // A separate instance of the middle LOD adds demand even when its chain is shared.
+    desc.geometry = middle;
+    std::vector<uint32_t> direct;
+    for (uint32_t i = 0; i < INSTANCES; ++i)
+    {
+        direct.push_back(queue.addInstance(desc));
+    }
+    store.update(queue, chunks, 3, LIMIT);
+    expect(shadowRoom(0) == 4096 * asr::SHADOW_CASCADES, "instances of a shared LOD add their independent shadow demand");
+    for (uint32_t id : direct)
+    {
+        queue.removeInstance(id);
+    }
+    store.update(queue, chunks, 4, LIMIT);
+    expect(shadowRoom(0) == 2048 * asr::SHADOW_CASCADES, "removing instances returns their single-LOD shadow reservation");
+}
+
+void testCullListStats()
+{
+    asr::GpuSceneView view{};
+    for (uint32_t list = 0; list < asr::SCENE_LISTS; ++list)
+    {
+        view.listBase[list] = list * 16;
+        view.shadowListBase[list] = list * 64;
+    }
+    view.visibleEnd = asr::SCENE_LISTS * 16;
+    view.shadowListEnd = asr::SCENE_LISTS * 64;
+    view.groupEnd = 32;
+    view.instanceEnd = 12;
+    asr::GpuSceneCounts counts{};
+    counts.early[asr::SCENE_LISTS - 1].instanceCount = 9;
+    counts.late[asr::SCENE_LISTS - 1].instanceCount = 5;
+    counts.shadow[0].instanceCount = 12;
+    counts.shadowMoving[0].instanceCount = 18;
+    asr::CullListStats stats{};
+    asr::recordCullListStats(stats, counts, view);
+
+    // A later, larger layout has less use. The peak must retain its own capacity and split.
+    view.visibleEnd += 16;
+    counts.early[asr::SCENE_LISTS - 1].instanceCount = 2;
+    counts.late[asr::SCENE_LISTS - 1].instanceCount = 8;
+    asr::recordCullListStats(stats, counts, view);
+    const asr::CullListPeak& visible = stats.visible[asr::SCENE_LISTS - 1];
+    expect(visible.capacity == 32 && visible.peakCapacity == 16 && visible.peakFirst == 9 && visible.peakSecond == 5,
+           "visible bucket peak preserves concurrent early and late counts and its frame's room");
+    expect(stats.shadow[0].peakFirst == 12 && stats.shadow[0].peakSecond == 18 && stats.shadow[0].peakCapacity == 64 &&
+           stats.retest.capacity == view.visibleEnd + view.groupEnd + view.instanceEnd,
+           "static and moving shadow demand share their bucket, and retests use their own room");
+}
+
 void testPyramidLayout()
 {
     uint32_t offsets[asr::PYRAMID_MAX_LEVELS];
@@ -3537,7 +3624,34 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             printf("resolve guards: bits %u, %llu pixels, largest bad value %u\n", stats.guardBits, (unsigned long long)stats.guardPixels, stats.guardValue);
         }
         expect(stats.guardPixels == 0, "the resolve reads nothing out of place");
-        expect(stats.droppedEntries == 0, "no cull list was full");
+        printf("visible list peaks (early+late/room): %s\nshadow list peaks (static+moving/room): %s\n",
+               asr::formatCullListBuckets(stats.cullLists.visible).c_str(), asr::formatCullListBuckets(stats.cullLists.shadow).c_str());
+        printf("other list peaks: groups %s, shadow groups %s, retest %s, selection %s\n",
+               asr::formatCullListPeak(stats.cullLists.groups).c_str(), asr::formatCullListPeak(stats.cullLists.shadowGroups).c_str(),
+               asr::formatCullListPeak(stats.cullLists.retest).c_str(), asr::formatCullListPeak(stats.cullLists.selection).c_str());
+        if (stats.droppedEntries != 0)
+        {
+            const uint32_t* first = stats.droppedFirst;
+            printf("cull refusals %llu, first: site %u phase %u list %u slot %u of %u, instance %u id %u\n",
+                   (unsigned long long)stats.droppedEntries, first[0] & 0xFF, (first[0] >> 8) & 0xFF, first[0] >> 16, first[1], first[2], first[3], first[4]);
+        }
+        if (sExpectCullOverflow)
+        {
+            const uint32_t site = stats.droppedFirst[0] & 0xFF;
+            const uint32_t list = stats.droppedFirst[0] >> 16;
+            const bool identified = stats.droppedEntries != 0 && (site == 1 || site == 5) && list < asr::SCENE_LISTS &&
+                                    stats.droppedFirst[1] >= stats.droppedFirst[2];
+            expect(identified, "intentional overflow identifies a full draw or shadow bucket");
+            if (identified)
+            {
+                const asr::CullListPeak& peak = site == 1 ? stats.cullLists.visible[list] : stats.cullLists.shadow[list];
+                expect(peak.peakFirst + peak.peakSecond <= stats.droppedFirst[2], "the capped bucket never admits more than its test limit");
+            }
+        }
+        else
+        {
+            expect(stats.droppedEntries == 0, "no cull list was full");
+        }
         double total = 0.0;
         for (uint32_t i = 0; i < stats.passCount; ++i)
         {
@@ -3746,6 +3860,10 @@ int main(int argc, char** argv)
         {
             sTone.exposure = std::stof(argv[++i]); // RenderExposure: lifts faint skies into view
         }
+        else if (arg == "--expect-cull-overflow")
+        {
+            sExpectCullOverflow = true;
+        }
         else if (arg == "--calm")
         {
             sCalm = true;
@@ -3895,6 +4013,8 @@ int main(int argc, char** argv)
         testDeformationCompaction();
         testMacOITKeys();
         testFrameGraph();
+        testShadowListCapacity();
+        testCullListStats();
         testPyramidLayout();
     }
     else
