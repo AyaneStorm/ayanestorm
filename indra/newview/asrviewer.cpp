@@ -972,6 +972,10 @@ void ASRViewer::publishFrame(LLWindow* window)
     state.shadow.resolutionScale = llmax(F32(shadowScale()), 0.f);
     static LLCachedControl<F32> sunStep(gSavedSettings, "ASRendererShadowSunStep", 0.25f);
     state.shadow.sunStep = llclamp(F32(sunStep()), 0.f, 10.f);
+    static LLCachedControl<F32> shadowLodTexels(gSavedSettings, "ASRendererShadowLodTexels", 2.f);
+    state.shadow.lodTexels = llclamp(F32(shadowLodTexels()), 2.f, 64.f);
+    static LLCachedControl<bool> movingOpacity(gSavedSettings, "ASRendererShadowMovingOpacity", true);
+    state.shadow.movingOpacity = movingOpacity();
     static LLCachedControl<F32> shadowInterval(gSavedSettings, "ASRendererShadowInterval", 30.f);
     state.shadow.interval = llclamp(F32(shadowInterval()), 0.f, 1000.f);
     // Everything read from the viewer's world: see worldReady().

@@ -53,6 +53,7 @@
 #include "llimage.h"
 #include "llmaterial.h"
 #include "llmeshrepository.h"
+#include "llmeshoptimizer.h"
 #include "llskinningutil.h"
 #include "lltextureentry.h"
 #include "lltoolpie.h"
@@ -143,6 +144,11 @@ struct ShapeFace
 
     // Empty/coarse LODs do not invalidate another LOD's weighted surface.
     U32 skinJoints[LODS]{}; // highest weighted palette index + 1 per LOD; 0 without weights
+
+    // A rigged face's shadow LODs: simplified from its finest LOD, drawn by its shadow twin
+    // only (InstanceDesc::shadowGeometry). Coarsest first; shadow is the chain's finest.
+    U32 shadowGeometries[2] = { 0, 0 };
+    U32 shadow = 0;
 };
 
 // What makes geometry the same: a repeated mesh, a grass field say, is one shape however
@@ -536,6 +542,73 @@ bool hasGeometry(const LLVolumeFace& face)
     return face.mNumVertices >= 3 && face.mNumIndices >= 3;
 }
 
+void removeShadowLods(ShapeFace& face)
+{
+    for (U32& geometry : face.shadowGeometries)
+    {
+        if (geometry != 0)
+        {
+            sScene->removeGeometry(geometry);
+            geometry = 0;
+        }
+    }
+    face.shadow = 0;
+}
+
+// SL's coarser LODs of rigged meshes are often missing, identical to the finest, or collapsed
+// to slivers, so a crowd's shadows were drawn from full meshes. A rigged face's finest LOD
+// gets two simplified copies instead, about an eighth and a fiftieth of its triangles, each
+// keeping only the vertices it uses. The shadow twin takes the coarsest whose triangles its
+// cascade's texels cannot tell from the finest's (shadowLod() in asrSceneSkinC.glsl).
+constexpr U32 SHADOW_LOD_MIN_TRIANGLES = 512;
+void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::vector<asr::SceneVertex>& vertices,
+                   const std::vector<asr::SkinWeights>& weights)
+{
+    removeShadowLods(face);
+    const U32 indexCount = U32(volumeFace.mNumIndices);
+    if (weights.empty() || indexCount < SHADOW_LOD_MIN_TRIANGLES * 3)
+    {
+        return;
+    }
+    // Coarsest first: each is added with the last as its coarser LOD. The error is a share
+    // of the face's size, so the finer copy keeps silhouettes close.
+    constexpr F32 SHARES[2] = { 1.f / 48.f, 1.f / 8.f };
+    constexpr F32 ERRORS[2] = { 0.04f, 0.01f };
+    std::vector<U16> simplified(indexCount);
+    std::vector<U32> remap;
+    std::vector<asr::SceneVertex> kept;
+    std::vector<asr::SkinWeights> keptWeights;
+    U32 coarser = 0;
+    for (U32 level = 0; level < 2; ++level)
+    {
+        const U64 target = llmax(U64(F32(indexCount) * SHARES[level]) / 3 * 3, U64(64 * 3));
+        const U64 count = LLMeshOptimizer::simplify(simplified.data(), volumeFace.mIndices, indexCount, volumeFace.mPositions,
+                                                    volumeFace.mNumVertices, sizeof(LLVector4a), target, ERRORS[level], false, nullptr);
+        if (count < 3 || count > indexCount / 2)
+        {
+            continue; // nothing gained over the finest
+        }
+        remap.assign(vertices.size(), U32_MAX);
+        kept.clear();
+        keptWeights.clear();
+        for (U64 i = 0; i < count; ++i)
+        {
+            U32& to = remap[simplified[i]];
+            if (to == U32_MAX)
+            {
+                to = U32(kept.size());
+                kept.push_back(vertices[simplified[i]]);
+                keptWeights.push_back(weights[simplified[i]]);
+            }
+            simplified[i] = U16(to);
+        }
+        coarser = sScene->addGeometry(asr::buildGeometry(kept.data(), U32(kept.size()), simplified.data(), U32(count), &face.box, keptWeights.data()),
+                                      coarser, 0.f);
+        face.shadowGeometries[level] = coarser;
+    }
+    face.shadow = coarser;
+}
+
 // Adds one LOD to the fine end of a face's chain. Its box must already be set.
 void addFaceLod(ShapeFace& face, U32 lod, LLVolumeFace& volumeFace)
 {
@@ -581,6 +654,10 @@ void addFaceLod(ShapeFace& face, U32 lod, LLVolumeFace& volumeFace)
                                                          weights.empty() ? nullptr : weights.data()),
                                       face.finest, COARSER_AT[lod]);
     face.geometries[lod] = face.finest;
+    if (lod == LODS - 1)
+    {
+        addShadowLods(face, volumeFace, vertices, weights);
+    }
     for (U32 k = 0; k < 3; ++k) // the last LOD built is the finest
     {
         face.extents[0][k] = volumeFace.mExtents[0][k];
@@ -822,12 +899,13 @@ Shape* useShape(const ShapeKey& key, LLDrawable* drawable)
 
 void forgetShape(Shape* shape)
 {
-    for (const ShapeFace& face : shape->faces)
+    for (ShapeFace& face : shape->faces)
     {
         for (U32 geometry : face.geometries)
         {
             sScene->removeGeometry(geometry);
         }
+        removeShadowLods(face);
     }
     sShapes.erase(shape->key);
 }
@@ -2308,6 +2386,7 @@ bool hiddenSelf(const WorldObject& object)
 void writeFace(ObjectFace& face, const ShapeFace& shapeFace, asr::InstanceDesc& desc, S32 skinnedLod, bool hide = false)
 {
     desc.geometry = face.hidden || hide ? 0 : skinnedLod >= 0 ? skinnedGeometry(shapeFace, skinnedLod) : shapeFace.finest;
+    desc.shadowGeometry = desc.geometry != 0 && skinnedLod >= 0 ? shapeFace.shadow : 0;
     desc.material = face.material->id;
     // Rigged layers (lipstick, eyeliner) sit microns above the skin, under what an ID rank
     // moves a face at a few metres, so the skin would show through. Exact ties go as the
@@ -2978,6 +3057,10 @@ void evictUnusedMeshLods()
                     if (face.geometries[top] == 0) continue;
                     sScene->removeGeometry(face.geometries[top]);
                     face.geometries[top] = 0;
+                    if (top == LODS - 1)
+                    {
+                        removeShadowLods(face); // made from it
+                    }
                     face.skinJoints[top] = 0;
                     face.finest = 0;
                     for (U32 lod = 0; lod < top; ++lod)
@@ -4562,7 +4645,11 @@ void logMain(LogLines& out, F64 elapsed)
         gpuTotal += stats.passes[i].milliseconds;
     }
     LogLine(out) << "GPU ms " << gpuTotal << timings.str() << ", shadow clusters static " << stats.shadowClusters << " moving "
-                 << stats.shadowMovingClusters << " (moving instances " << stats.movingInstances << ", skinned faces " << stats.skinnedBindings
+                 << stats.shadowMovingClusters << " (by kind opaque/two-sided/masked/masked two-sided/blended/blended two-sided "
+                 << stats.shadowMovingKinds[0] << "/" << stats.shadowMovingKinds[1] << "/" << stats.shadowMovingKinds[2] << "/"
+                 << stats.shadowMovingKinds[3] << "/" << stats.shadowMovingKinds[4] << "/" << stats.shadowMovingKinds[5]
+                 << "; moving instances "<< stats.movingInstances << ", skinned faces " << stats.skinnedInstances << " of which with a shadow twin "
+                 << (stats.skinnedBindings - stats.skinnedInstances)
                  << "), retest entries " << stats.retestEntries << ", groups " << stats.groupEntries
                  << ", chunks " << stats.chunks << ", skin work run/in use: palette " << stats.paletteEnd << "/" << stats.paletteLive << ", vertex blocks "
                  << stats.vertexBlockEnd << "/" << stats.vertexBlockLive << ", cluster blocks " << stats.clusterBlockEnd << "/" << stats.clusterBlockLive;

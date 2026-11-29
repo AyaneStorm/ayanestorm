@@ -379,6 +379,8 @@ public:
         // RenderShadowDetail 0 keeps a 1 texel map: the set always names one.
         mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
         mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
+        mShadowLodTexels = input.shadow.lodTexels;
+        mShadowMovingOpacity = input.shadow.movingOpacity;
         mShadowInterval = input.shadow.interval;
         mProfileOpacityTiles = input.shadow.profileOpacityTiles;
         mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
@@ -4304,6 +4306,7 @@ private:
         view.contactShadows = mContactShadows.address;
         fillShadowView(view, mShadowCascades, mSunShadowSize, mShadowViews.address, mShadowLists.address);
         view.shadowLightStep = mShadowLightStep;
+        view.shadowLodTexels = mShadowLodTexels;
         // The maps are redrawn every ASRendererShadowInterval (the user's exception to the
         // every-frame rule); between updates every reader uses the last ones, and what went
         // stale meanwhile is gathered for the next update.
@@ -4551,7 +4554,7 @@ private:
             for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
             {
                 const bool solid = kind < SCENE_OPAQUE_KINDS && (kind & 2) == 0;
-                if (round == 1 && solid)
+                if (round == 1 && (solid || (phase == SHADOW_DRAW_MOVING && !mShadowMovingOpacity)))
                 {
                     continue;
                 }
@@ -4830,6 +4833,14 @@ private:
                 mSceneFrameStats.shadowClusters += counts->shadow[list].instanceCount;
                 mSceneFrameStats.shadowMovingClusters += counts->shadowMoving[list].instanceCount;
             }
+            for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
+            {
+                mSceneFrameStats.shadowMovingKinds[kind] = 0;
+                for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
+                {
+                    mSceneFrameStats.shadowMovingKinds[kind] += counts->shadowMoving[sceneList(kind, bucket)].instanceCount;
+                }
+            }
             for (uint32_t kind = 0; kind < 2; ++kind)
             {
                 for (uint32_t cascade = 0; cascade < SHADOW_CASCADES; ++cascade)
@@ -4948,6 +4959,7 @@ private:
         mSceneFrameStats.triangles = mSceneStore.triangles();
         mSceneFrameStats.movingInstances = mSceneStore.movingInstances();
         mSceneFrameStats.skinnedBindings = mSceneStore.skinnedBindings();
+        mSceneFrameStats.skinnedInstances = mSceneStore.skinnedInstances();
         mSceneFrameStats.pendingGeometries = mSceneStore.pendingGeometries();
         mSceneFrameStats.chunks = mSceneStore.chunkCount();
         mSceneFrameStats.paletteEnd = mSceneStore.rangeEnd(SceneTable::Palette);
@@ -5442,6 +5454,8 @@ private:
     uint32_t mWantedShadowSize = 1; // from ShadowInput, each frame
     uint32_t mShadowCascades = 0;   // 0: RenderShadowDetail 0
     float mShadowLightStep = 1.f;   // GpuSceneView::shadowLightStep
+    float mShadowLodTexels = 2.f;   // GpuSceneView::shadowLodTexels
+    bool mShadowMovingOpacity = true; // ShadowInput::movingOpacity
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame

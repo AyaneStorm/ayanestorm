@@ -274,6 +274,7 @@ private:
         uint32_t vertexCount = 0;
         uint32_t clusterCount = 0;
         bool skinned = false;    // has weights
+        uint32_t twins = 0;      // shadow twins drawing from it as their shadow chain (InstanceDesc::shadowGeometry)
         uint32_t skinJoints = 0; // validate each LOD independently against a skin
         std::vector<GeometryData::JointSphere> jointSpheres; // kept after upload, for skinned bindings' reach
         bool uploaded = false;
@@ -366,6 +367,7 @@ private:
         // with it, its storage only for the LODs below the finest.
         uint32_t twin = 0;         // the main binding: its twin binding
         uint32_t twinInstance = 0; // the main binding: the twin's instance, the store's own
+        bool shadowChain = false;  // the twin: its source is a shadow chain, counted in Geometry::twins
         uint32_t twinOf = 0;       // the twin: its main binding
     };
 
@@ -463,6 +465,7 @@ private:
     // Returns the binding, or 0 when the instance cannot be bound yet and draws nothing.
     uint32_t bindSkinned(uint32_t instance, const InstanceDesc& desc, bool twin = false);
     void bindTwin(uint32_t main, const InstanceDesc& desc);
+    uint32_t shadowChainOf(const InstanceDesc& desc) const; // its usable shadowGeometry, else 0
     void writeTwinInstance(uint32_t main, const GpuInstance& instance);
     uint32_t bindAttached(uint32_t instance, const InstanceDesc& desc, const GpuInstance& placed);
     void unbind(uint32_t binding, uint64_t frame);

@@ -310,6 +310,7 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     float anisotropy;        // GpuSceneView::anisotropy
     uint selectionStamp; // GpuSceneView::selectionStamp
     uint retestEnd;      // GpuSceneView::retestEnd
+    float shadowLodTexels; // GpuSceneView::shadowLodTexels
 };
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw

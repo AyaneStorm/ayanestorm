@@ -916,7 +916,8 @@ struct GpuSceneView
     float anisotropy;         // the samplers' (RenderAnisotropicLevel), 1 for none: giveFeedback() asks for what they read
     uint32_t selectionStamp;  // this frame's mark in the selection tiles (asrOverlayMaskF.glsl), never 0
     uint32_t retestEnd;       // entries the retest list holds
-    uint32_t viewPad[3];      // the atmosphere after the view stays 16-byte aligned
+    float shadowLodTexels;    // ASRendererShadowLodTexels: a shadow twin's widest mean triangle, in texels of its finest cascade
+    uint32_t viewPad[2];      // the atmosphere after the view stays 16-byte aligned
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).
@@ -1027,6 +1028,9 @@ struct InstanceDesc
     uint32_t skin = 0;
     uint32_t joint = 0;
     uint32_t morph = 0; // skinned: from addMorph(), its set made from this geometry's vertices
+    // Skinned, without a morph: the finest of a chain only its shadow twin draws (simplified
+    // shadow LODs), in place of geometry's own coarser LODs. 0 for those.
+    uint32_t shadowGeometry = 0;
 };
 
 // One morph target: the vertices it moves and, for each, deltas of position, normal and

@@ -41,6 +41,8 @@
 
 namespace asrtest
 {
+bool gShadowChain = false;
+
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
                   const std::string& screenshot)
 {
@@ -83,17 +85,22 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         for (uint32_t face = 0; face < FACES; ++face)
         {
             // Unique source storage, as different mesh outfits do not share geometry.
+            // --shadow-chain: the finest alone, as a rigged SL face with no usable coarser LOD,
+            // and the coarser ones as its shadow chain (the viewer's simplified LODs).
             uint32_t ownGeometry = scene.addGeometry(asr::GeometryData(lods[0]));
-            for (uint32_t lod = 1; lod < LODS; ++lod)
+            for (uint32_t lod = 1; lod + 1 < LODS; ++lod)
             {
                 ownGeometry = scene.addGeometry(asr::GeometryData(lods[lod]), ownGeometry, LOD_SWITCH[lod]);
             }
+            const uint32_t shadowGeometry = gShadowChain ? ownGeometry : 0;
+            ownGeometry = scene.addGeometry(asr::GeometryData(lods[LODS - 1]), gShadowChain ? 0 : ownGeometry, LOD_SWITCH[LODS - 1]);
             asr::MaterialDesc material;
             material.color[0] = 0.4f + float(avatar % 5) * 0.12f;
             const uint32_t id = scene.addMaterial(material);
             materials.push_back(id);
             asr::InstanceDesc instance{};
             instance.geometry = ownGeometry;
+            instance.shadowGeometry = shadowGeometry;
             instance.material = id;
             instance.skeleton = skeleton;
             instance.skin = skin;

@@ -633,7 +633,8 @@ void SceneStore::applyInstance(const InstanceCommand& command, uint64_t frame)
     {
         const Binding& binding = mBindings[current.binding];
         if (command.type == InstanceCommand::Type::Set && binding.kind == BINDING_SKINNED && desc.skin == binding.skin &&
-            desc.skeleton == binding.skeleton && desc.geometry == binding.source && desc.morph == binding.morph)
+            desc.skeleton == binding.skeleton && desc.geometry == binding.source && desc.morph == binding.morph &&
+            (binding.twin == 0 ? shadowChainOf(desc) == 0 : mBindings[binding.twin].source == (shadowChainOf(desc) != 0 ? shadowChainOf(desc) : desc.geometry)))
         {
             kept = current.binding;
         }
@@ -1596,7 +1597,11 @@ void SceneStore::writeSkinnedBinding(uint32_t id)
 void SceneStore::bindTwin(uint32_t main, const InstanceDesc& desc)
 {
     const uint32_t instance = mQueue->reserveInstance();
-    const uint32_t twin = bindSkinned(instance, desc, true);
+    // With a shadow chain, the twin draws from it alone, its finest included (bindSkinned()).
+    InstanceDesc own = desc;
+    own.geometry = shadowChainOf(desc) != 0 ? shadowChainOf(desc) : desc.geometry;
+    own.shadowGeometry = own.geometry != desc.geometry ? own.geometry : 0;
+    const uint32_t twin = bindSkinned(instance, own, true);
     if (twin == 0)
     {
         mRetired.push_back({ Retired::Type::InstanceId, instance, 0, 0, 0 });
@@ -1609,6 +1614,19 @@ void SceneStore::bindTwin(uint32_t main, const InstanceDesc& desc)
     writeSkinnedBinding(twin);
     ensureTable(SceneTable::Instances, uint64_t(instance) + 1);
     mInstanceEnd = std::max(mInstanceEnd, instance + 1);
+}
+
+// A shadow chain the twin can draw from: skinned, not being removed, and no morph (a morph's
+// vertices are the main chain's, which a simplified LOD no longer has).
+uint32_t SceneStore::shadowChainOf(const InstanceDesc& desc) const
+{
+    const uint32_t id = desc.shadowGeometry;
+    if (id == 0 || id >= mGeometries.size() || desc.morph != 0)
+    {
+        return 0;
+    }
+    const Geometry& geometry = mGeometries[id];
+    return geometry.skinned && !geometry.removing && geometry.vertexCount != 0 ? id : 0;
 }
 
 // The twin's instance: the main one's, drawing the twin's own geometry, never outlined.
@@ -1644,7 +1662,9 @@ uint32_t SceneStore::bindSkinned(uint32_t instance, const InstanceDesc& desc, bo
     uint32_t at = desc.geometry;
     // Nor a collapsed one (lodSurface()): with none left, there is no twin and the main binding
     // casts its own shadow, off screen too (asrSceneSkinC.glsl's bind()).
-    bool skipFinest = twin;
+    // A twin on a shadow chain (bindTwin()) draws its finest too: the main binding never does.
+    const bool shadowChain = twin && desc.geometry == shadowChainOf(desc);
+    bool skipFinest = twin && !shadowChain;
     double finestSurface = 0.0;
     for (uint32_t lod = 0; lod < MAX_LODS && at != 0; ++lod)
     {
@@ -1702,6 +1722,11 @@ uint32_t SceneStore::bindSkinned(uint32_t instance, const InstanceDesc& desc, bo
     binding.skeleton = desc.skeleton;
     binding.skin = desc.skin;
     binding.source = desc.geometry;
+    binding.shadowChain = shadowChain;
+    if (shadowChain)
+    {
+        ++mGeometries[desc.geometry].twins; // kept until the twin goes (unbind())
+    }
     binding.morph = desc.morph;
     if (desc.morph != 0)
     {
@@ -1876,8 +1901,14 @@ void SceneStore::unbind(uint32_t id, uint64_t frame)
         retireRange(SceneTable::SkinMatrices, binding.matrix, 1, frame);
     }
     const uint32_t skeleton = binding.skeleton;
+    const uint32_t shadowSource = binding.shadowChain ? binding.source : 0;
     binding = Binding();
     mRetired.push_back({ Retired::Type::BindingId, id, 0, 0, frame + mFreeDelay });
+    if (shadowSource != 0)
+    {
+        --mGeometries[shadowSource].twins;
+        removeIfUnused(shadowSource, frame);
+    }
     if (skeleton != 0)
     {
         --mSkeletons[skeleton].users;
@@ -1948,7 +1979,7 @@ void SceneStore::removeGeometry(uint32_t id, uint64_t frame)
 void SceneStore::removeIfUnused(uint32_t id, uint64_t frame)
 {
     Geometry& geometry = mGeometries[id];
-    const bool used = geometry.finer != 0 ||
+    const bool used = geometry.finer != 0 || geometry.twins != 0 ||
                       std::any_of(std::begin(geometry.instances), std::end(geometry.instances), [](uint32_t count) { return count != 0; });
     if (!geometry.removing || used)
     {

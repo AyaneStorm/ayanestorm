@@ -115,6 +115,8 @@ struct ShadowInput
     float sunStep = 0.25f;        // ASRendererShadowSunStep, degrees: SHADOW_LIGHT_STEP; 0 follows the light every frame
     float interval = 30.f;        // ASRendererShadowInterval, milliseconds between shadow updates; 0 every frame
     bool profileOpacityTiles = false; // standalone harness counts active mip workgroups
+    float lodTexels = 2.f;        // ASRendererShadowLodTexels: GpuSceneView::shadowLodTexels
+    bool movingOpacity = true;    // ASRendererShadowMovingOpacity: false draws moving casters' depth round only
 };
 
 // The presented frame, read back for tests (asrenderer_test --screenshot): 8-bit RGBA, top row
@@ -170,6 +172,7 @@ struct SceneStats
     uint64_t lateClusters = 0;        // found by the second
     uint64_t shadowClusters = 0;      // static shadow list entries, redrawn into dirty tiles, every shadow view
     uint64_t shadowMovingClusters = 0; // moving ones, drawn every frame
+    uint64_t shadowMovingKinds[SCENE_KINDS] = {}; // the same per kind (SCENE_KINDS order)
     uint32_t opacityMipTiles = 0;       // active workgroups in the last completed frame with --shadow-tiles
     // --audit only: shadow casters' triangles, static [0] and moving [1], per cascade, and
     // those drawn into more than one cascade, once per further cascade (GpuSceneCounts).
@@ -177,6 +180,7 @@ struct SceneStats
     uint64_t shadowRepeatTriangles[2] = {};
     uint32_t movingInstances = 0;     // INSTANCE_MOVING: moved within SHADOW_SETTLE_FRAMES
     uint32_t skinnedBindings = 0;     // rigged faces on skeletons (attached ones are moving content too)
+    uint32_t skinnedInstances = 0;    // the same without shadow twins: skinnedBindings - this is the faces with a twin
     uint64_t retestEntries = 0;       // what the first phase left for the second
     uint64_t groupEntries = 0;        // cluster groups tested a thread per cluster, both phases
     CullListStats cullLists;         // peak admitted entries and matching room for each list

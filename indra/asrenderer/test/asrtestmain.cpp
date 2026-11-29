@@ -2685,6 +2685,53 @@ void testSkinStore()
     expect(queue.addMorph(1) == morph && queue.addMorphSet(asr::MorphSetDesc()) == morphSet, "freed morph ids are reused");
 }
 
+// A rigged face with no coarser LOD of its own and a shadow chain (InstanceDesc::shadowGeometry):
+// its twin draws from the chain, its finest included, keeps it while bound, and lets it go after.
+void testShadowChain()
+{
+    asr::SceneQueue queue;
+    asr::SceneStore store(2);
+    FakeChunks chunks;
+    constexpr uint64_t LIMIT = 64 * 1024 * 1024;
+    std::vector<asr::SkinWeights> fineWeights, coarseWeights;
+    const asrtest::Mesh fine = asrtest::makeTube(64, 32, fineWeights);
+    const asrtest::Mesh coarse = asrtest::makeTube(16, 8, coarseWeights);
+    const uint32_t geometry = queue.addGeometry(asrtest::build(fine, &asrtest::CREATURE_BOX, fineWeights.data()));
+    const uint32_t shadow = queue.addGeometry(asrtest::build(coarse, &asrtest::CREATURE_BOX, coarseWeights.data()));
+    asr::InstanceDesc desc;
+    desc.geometry = geometry;
+    desc.shadowGeometry = shadow;
+    desc.skin = queue.addSkin(asrtest::creatureSkin());
+    desc.skeleton = queue.addSkeleton(asrtest::CREATURE_JOINTS);
+    const uint32_t instance = queue.addInstance(desc);
+    store.update(queue, chunks, 1, LIMIT);
+    expect(store.skinnedBindings() == 2 && store.skinnedInstances() == 1, "a face with only a shadow chain gets a shadow twin");
+    bool twinOnChain = false;
+    for (const asr::SceneWrite& write : store.writes())
+    {
+        if (write.table == asr::SceneTable::Bindings && write.bytes == sizeof(asr::GpuBinding))
+        {
+            const asr::GpuBinding* entry = writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, uint32_t(write.offset / sizeof(asr::GpuBinding)));
+            twinOnChain |= entry && entry->twinOf != 0 && entry->source == shadow;
+        }
+    }
+    expect(twinOnChain, "the shadow twin draws from the shadow chain");
+
+    // The same description again keeps both bindings; a removed chain waits for its twin.
+    queue.setInstance(instance, desc);
+    queue.removeGeometry(shadow);
+    store.update(queue, chunks, 2, LIMIT);
+    expect(store.skinnedBindings() == 2, "an unchanged face keeps its twin, and the twin its chain");
+    desc.shadowGeometry = 0;
+    queue.setInstance(instance, desc);
+    store.update(queue, chunks, 3, LIMIT);
+    expect(store.skinnedBindings() == 1 && store.skinnedInstances() == 1, "without its chain the face casts itself (no coarser LOD)");
+    queue.removeInstance(instance);
+    queue.removeGeometry(geometry);
+    store.update(queue, chunks, 4, LIMIT);
+    expect(store.skinnedBindings() == 0, "everything is unbound");
+}
+
 void testDeformationCompaction()
 {
     asr::SceneQueue queue;
@@ -3965,6 +4012,18 @@ int main(int argc, char** argv)
         {
             sShadow.sunStep = std::stof(argv[++i]); // ASRendererShadowSunStep
         }
+        else if (arg == "--shadow-lod-texels" && i + 1 < argc)
+        {
+            sShadow.lodTexels = std::stof(argv[++i]); // ASRendererShadowLodTexels
+        }
+        else if (arg == "--shadow-chain")
+        {
+            asrtest::gShadowChain = true;
+        }
+        else if (arg == "--no-moving-opacity")
+        {
+            sShadow.movingOpacity = false; // ASRendererShadowMovingOpacity off
+        }
         else if (arg == "--sun-elevation" && i + 1 < argc)
         {
             setSunElevation(std::stof(argv[++i])); // after --sky
@@ -4070,6 +4129,7 @@ int main(int argc, char** argv)
         testSkinAmounts();
         testSkinStore();
         testDeformationCompaction();
+        testShadowChain();
         testMacOITKeys();
         testFrameGraph();
         testShadowListCapacity();

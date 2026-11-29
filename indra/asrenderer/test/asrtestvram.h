@@ -33,6 +33,7 @@ enum class VramTestMode { Overcommit, ManagedTextures, AvatarSweep };
 // screenshot: not empty, the crowd's first baseline frame is saved there (writePng()).
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
                   const std::string& screenshot);
+extern bool gShadowChain; // --shadow-chain: the crowd's faces cast through shadow chains (InstanceDesc::shadowGeometry)
 }
 
 // asrtestmain.cpp: an uncompressed PNG of 8-bit RGBA rows, top first.

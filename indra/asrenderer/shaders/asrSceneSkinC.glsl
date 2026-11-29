@@ -192,7 +192,9 @@ uint chooseLod(ViewRef view, uint id, vec3 center, float size, uint paletteCount
 const float SHADOW_LOD_TEXELS = 2.0;
 // extent: bindingBox()'s half size on each axis, so a limb or attachment reaching into a
 // finer window than its centre's gets that window's texels (audit S10).
-uint shadowLod(ViewRef view, uint id, vec3 center, float extent, uint mainChosen, uint paletteCount, vec4 lodWidth)
+// ownChain: id is a shadow chain of the twin's own (simplified LODs the camera never draws).
+// Every LOD of it may be taken, the first too, when it has fewer clusters than mainChosen.
+uint shadowLod(ViewRef view, uint id, bool ownChain, vec3 center, float extent, uint mainChosen, uint paletteCount, vec4 lodWidth)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     if (view.shadowCascades == 0u || shadows.count == 0u)
@@ -219,23 +221,24 @@ uint shadowLod(ViewRef view, uint id, vec3 center, float extent, uint mainChosen
     GeometriesRef geometries = GeometriesRef(push.geometries);
     uint finest = 0u;
     uint chosen = 0u;
-    bool reached = mainChosen == 0u; // past the main binding's LOD: coarser ones may be taken
+    bool reached = ownChain || mainChosen == 0u; // past the main binding's LOD: coarser ones may be taken
+    const uint mainClusters = ownChain && mainChosen != 0u ? geometries.items[mainChosen].clusterCount : 0xffffffffu;
     for (uint lod = 0u; lod < MAX_LODS && id != 0u; ++lod)
     {
         const Geometry geometry = geometries.items[id];
         if (geometry.clusterCount != 0u && geometry.skinJoints != 0u && geometry.skinJoints <= paletteCount)
         {
             reached = reached || id == mainChosen;
-            if (finest == 0u)
+            if (finest == 0u && !ownChain)
             {
                 finest = id;
             }
-            else if (reached)
+            else if (reached && geometry.clusterCount < mainClusters)
             {
                 // The LOD's mean triangle width (GpuBinding::lodWidth); 0 is unknown, never fine
                 // enough; negative is collapsed, never taken.
                 const float width = lodWidth[lod];
-                if (width > 0.0 && width <= SHADOW_LOD_TEXELS * texel)
+                if (width > 0.0 && width <= max(view.shadowLodTexels, SHADOW_LOD_TEXELS) * texel)
                 {
                     chosen = id; // coarser and still fine enough; widths only grow from here
                 }
@@ -298,11 +301,15 @@ void bind(ViewRef view, uint id)
     // So is a full detail avatar's (SKELETON_FULL_DETAIL): its twin stays idle.
     const bool fullDetail = (skeleton.flags & SKELETON_FULL_DETAIL) != 0u;
     const bool ownShadow = (binding.twin == 0u || fullDetail) && binding.twinOf == 0u;
-    const uint mainChosen = seen || ownShadow ? chooseLod(view, binding.source, center, size, binding.matrix) : 0u;
+    // A twin on a shadow chain of its own (InstanceDesc::shadowGeometry) chooses the main LOD
+    // from the main binding's chain.
+    const uint mainSource = binding.twinOf != 0u ? bindings.items[binding.twinOf].source : binding.source;
+    const bool ownChain = mainSource != binding.source;
+    const uint mainChosen = seen || ownShadow ? chooseLod(view, mainSource, center, size, binding.matrix) : 0u;
     // A shadow twin shares its main binding's chain, size, palette and reach, so the main
     // binding's choice is the same here as there: the twin takes the coarser shadow LOD, or
     // nothing when that is the main one's. Off screen it may still cast into the view.
-    const uint chosen = binding.twinOf != 0u ? fullDetail ? 0u : shadowLod(view, binding.source, center, box, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
+    const uint chosen = binding.twinOf != 0u ? fullDetail ? 0u : shadowLod(view, binding.source, ownChain, center, box, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
     const Geometry lod = GeometriesRef(push.geometries).items[chosen];
     Geometry own;
     own.firstGroup = binding.targetEntry;
