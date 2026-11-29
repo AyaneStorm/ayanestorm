@@ -1864,7 +1864,9 @@ private:
     bool growList(id<MTLBuffer> __strong& list, uint64_t bytes, const char* what, bool slack = true)
     {
         // Lists are regenerated each frame; reclaim large unused tails after a crowd leaves.
-        if (bytes <= list.length && bytes > list.length / 2)
+        // The shadow pool is sized with its own steps (SceneStore::noteShadowDemand()).
+        const uint64_t wanted = slack ? listBytesWithSlack(bytes) : bytes;
+        if (list && listBufferFits(list.length, bytes, wanted))
         {
             return true;
         }
@@ -1872,8 +1874,7 @@ private:
         {
             mRetiredBuffers.push_back({ list, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::Geometry });
         }
-        // The shadow pool is sized with its own steps (SceneStore::noteShadowDemand()).
-        list = createSceneBuffer(slack ? listBytesWithSlack(bytes) : bytes, MemoryCategory::Geometry, what, true);
+        list = createSceneBuffer(wanted, MemoryCategory::Geometry, what, true);
         return list != nil;
     }
 

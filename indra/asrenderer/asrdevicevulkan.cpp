@@ -4146,7 +4146,9 @@ private:
     {
         // Lists are regenerated each frame. Reclaim a large unused tail with the same
         // two-to-one hysteresis as tables, retaining the old allocation for in-flight draws.
-        if (bytes <= list.size && bytes > list.size / 2)
+        // The shadow pool is sized with its own steps (SceneStore::noteShadowDemand()).
+        const uint64_t wanted = slack ? listBytesWithSlack(bytes) : bytes;
+        if (list.buffer != VK_NULL_HANDLE && listBufferFits(list.size, bytes, wanted))
         {
             return true;
         }
@@ -4155,8 +4157,7 @@ private:
             mRetiredBuffers.push_back({ list, mFrame + FRAMES_IN_FLIGHT + 1 });
             list = GpuBuffer();
         }
-        // The shadow pool is sized with its own steps (SceneStore::noteShadowDemand()).
-        return createBufferObject(list, slack ? listBytesWithSlack(bytes) : bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, what, MemoryCategory::Geometry, true);
+        return createBufferObject(list, wanted, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, what, MemoryCategory::Geometry, true);
     }
 
     // Applies this frame's scene changes on the GPU, and fills in the view.

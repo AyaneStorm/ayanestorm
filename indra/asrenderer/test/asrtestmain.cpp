@@ -2943,6 +2943,14 @@ void testShadowListCapacity()
         queue.addInstance(desc);
     }
 
+    // An empty scene (the viewer at login) still gets list buffers, and a small or empty list
+    // is not recreated every frame; a list far smaller than its buffer gives memory back.
+    expect(store.visibleCapacity() == 0 && asr::listBytesWithSlack(0) == 65536 && asr::listBytesWithSlack(65536) == 2 * 65536,
+           "an empty list still gets a buffer, and lists take an eighth more in steps");
+    expect(asr::listBufferFits(65536, 0, asr::listBytesWithSlack(0)) && asr::listBufferFits(65536, 100, asr::listBytesWithSlack(100)) &&
+           !asr::listBufferFits(65536, 65537, asr::listBytesWithSlack(65537)) && !asr::listBufferFits(1 << 20, 100, asr::listBytesWithSlack(100)),
+           "list buffers are kept while they hold their list and are under twice what would be made");
+
     store.update(queue, chunks, 1, 1);
     expect(store.pendingGeometries() == 2 && store.instanceEnd() == 0, "the coarse upload precedes the finer LODs and their instances");
     store.update(queue, chunks, 2, LIMIT);

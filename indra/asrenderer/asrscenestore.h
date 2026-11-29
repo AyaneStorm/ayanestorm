@@ -34,6 +34,7 @@
 
 #include "asrscene.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -75,11 +76,20 @@ enum class SceneTable : uint32_t
 constexpr uint32_t SCENE_TABLES = uint32_t(SceneTable::Count);
 constexpr uint32_t SCENE_FIRST_SKIN_TABLE = uint32_t(SceneTable::Skeletons);
 // A list buffer's size for `bytes` (both backends' growList()): lists are placed exactly, so the
-// buffer takes an eighth more, in 64 KiB steps, and arriving instances do not recreate it.
+// buffer takes an eighth more, in 64 KiB steps, and arriving instances do not recreate it. At
+// least one step: an empty scene (the viewer before any object arrives) still binds a buffer.
 inline uint64_t listBytesWithSlack(uint64_t bytes)
 {
     constexpr uint64_t STEP = 65536;
-    return (bytes + bytes / 8 + STEP - 1) / STEP * STEP;
+    return std::max<uint64_t>((bytes + bytes / 8 + STEP - 1) / STEP, 1) * STEP;
+}
+
+// Whether a list buffer of `size` bytes still serves `bytes`, of which it would now be made
+// `wanted`: it holds them, and is under twice what would be made, so a shrinking scene gives
+// memory back but a small one is not recreated every frame.
+inline bool listBufferFits(uint64_t size, uint64_t bytes, uint64_t wanted)
+{
+    return bytes <= size && size < 2 * wanted;
 }
 
 constexpr uint32_t SCENE_TABLE_STRIDE[SCENE_TABLES] = { sizeof(GpuInstance), sizeof(GpuGeometry), sizeof(GpuCluster), sizeof(GpuMaterial),
