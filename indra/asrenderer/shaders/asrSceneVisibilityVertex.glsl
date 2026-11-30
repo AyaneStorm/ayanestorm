@@ -36,7 +36,7 @@ void main()
 #ifdef SHADOW
     // Where the layout job placed this list (drawShadow()): static, or moving after the store.
     ShadowViewsRef shadows =ShadowViewsRef(view.shadowViews);
-    const uint entry = shadows.listStart[(push.phase == SHADOW_DRAW_MOVING ? LISTS : 0u) + push.list] + uint(gl_InstanceIndex);
+    const uint entry = shadows.listStart[(push.phase != SHADOW_DRAW_STATIC ? LISTS : 0u) + push.list] + uint(gl_InstanceIndex);
     const ListEntry visible = ListRef(view.shadowLists).items[entry];
     const uint instanceIndex = visible.instance & SHADOW_INSTANCE_MASK;
     const ShadowView shadow = shadows.views[visible.instance >> SHADOW_VIEW_SHIFT];
@@ -63,6 +63,13 @@ void main()
     }
 
     const Instance instance = InstancesRef(push.instances).items[instanceIndex];
+#ifdef SHADOW
+    if (push.phase == SHADOW_DRAW_MOVING_NO_TWINS && (instance.flags & INSTANCE_SHADOW_TWIN) != 0u)
+    {
+        gl_Position = vec4(0.0, 0.0, 0.0, 1.0); // no soft shadow: see SHADOW_DRAW_MOVING_NO_TWINS
+        return;
+    }
+#endif
     uint corner = uint(gl_VertexIndex) % 3u;
     if ((instance.flags & INSTANCE_FLIPPED) != 0u && corner != 0u)
     {

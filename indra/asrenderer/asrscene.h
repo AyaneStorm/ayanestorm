@@ -201,6 +201,9 @@ constexpr uint32_t SHADOW_MAX_DIRTY = 4096;    // world spheres a frame can repo
 constexpr float SHADOW_LIGHT_STEP = 0.25f;     // ASRendererShadowSunStep's default, degrees: 0 follows the light every frame
 constexpr uint32_t SHADOW_DRAW_STATIC = 0;     // ScenePush::phase of the shadow draws
 constexpr uint32_t SHADOW_DRAW_MOVING = 1;
+// The moving casters' opacity round with ASRendererShadowMovingOpacity off: shadow twins (farther
+// avatars not set to full detail) are left out, so only near and full detail avatars cast soft shadows.
+constexpr uint32_t SHADOW_DRAW_MOVING_NO_TWINS = 2;
 constexpr uint32_t SHADOW_INSTANCE_MASK = (1u << SHADOW_VIEW_SHIFT) - 1;
 // Texels across a cascade: the tier's size times RenderShadowResolutionScale. OpenGL sizes
 // its cascades to the screen times that scale; ours are square, from the VRAM tier.
@@ -222,6 +225,28 @@ constexpr uint32_t SHADOW_OPACITY_TILE = 32;
 inline uint32_t shadowOpacityAtlasWidth(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 4 * 3 : 1; }
 inline uint32_t shadowOpacityAtlasHeight(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 2 : 1; }
 constexpr float SHADOW_DISTANCE = 512.f;    // metres the cascades reach at most, as OpenGL's
+// Each cascade at its own rate, static and moving casters alike (user's rule, 30 November 2026):
+// the nearest every ASRendererShadowInterval (15 a second by default), the next every
+// SHADOW_SECOND_FACTOR of it (10 a second), on a frame the nearest skips when it can; the far two
+// once a second, together with the near ones, as static LOD changes need every view redrawn at
+// once (takeLod() in asrSceneCullC.glsl). An interval of 0: every frame.
+constexpr float SHADOW_SECOND_FACTOR = 1.5f;
+constexpr float SHADOW_FAR_INTERVAL = 1000.f; // milliseconds
+inline uint32_t shadowCascadesDue(float interval, const float since[SHADOW_CASCADES])
+{
+    const uint32_t all = (1u << SHADOW_CASCADES) - 1u;
+    if (interval <= 0.f || since[2] >= SHADOW_FAR_INTERVAL || since[3] >= SHADOW_FAR_INTERVAL)
+    {
+        return all;
+    }
+    uint32_t due = since[0] >= interval ? 1u : 0u;
+    const float second = SHADOW_SECOND_FACTOR * interval;
+    if (since[1] >= second && (due == 0 || since[1] >= second + interval))
+    {
+        due |= 2u;
+    }
+    return due;
+}
 constexpr uint32_t SHADOW_GROUP_ENTRY_BYTES = 12; // instance, group, and a bit per shadow view it passed
 constexpr uint32_t SHADOW_LIGHT_NONE = 0;   // GpuShadowViews::light
 constexpr uint32_t SHADOW_LIGHT_SUN = 1;
@@ -917,7 +942,8 @@ struct GpuSceneView
     uint32_t selectionStamp;  // this frame's mark in the selection tiles (asrOverlayMaskF.glsl), never 0
     uint32_t retestEnd;       // entries the retest list holds
     float shadowLodTexels;    // ASRendererShadowLodTexels: a shadow twin's widest mean triangle, in texels of its finest cascade
-    uint32_t viewPad[2];      // the atmosphere after the view stays 16-byte aligned
+    uint32_t shadowDue;       // a bit per cascade redrawn this frame (static and moving casters); 0 with shadowUpdate 0
+    uint32_t viewPad[1];      // the atmosphere after the view stays 16-byte aligned
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).

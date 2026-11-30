@@ -338,6 +338,46 @@
            name="2"
            value="2"/>
         </combo_box>
+        <!-- <AS:Chanayane> New renderer: how often shadows are redrawn (ASRendererShadowInterval). -->
+        <text
+         type="string"
+         length="1"
+         top_pad="4"
+         follows="top|left"
+         height="12"
+         width="185"
+         layout="topleft"
+         left_delta="-5"
+         name="shadow_updates_label"
+         tool_tip="New renderer: how often shadows near you are redrawn, avatars included. Shadows 5 to 23 m away are redrawn 1.5 times less often, farther ones once a second. Fewer updates give more frames per second, in crowds especially.">
+          Shadow updates (new renderer):
+        </text>
+        <combo_box
+         control_name="ASRendererShadowInterval"
+         height="23"
+         layout="topleft"
+         left_delta="5"
+         top_pad="3"
+         name="ShadowUpdates"
+         width="185">
+          <combo_box.item
+           label="Every frame"
+           name="ShadowUpdatesEveryFrame"
+           value="0"/>
+          <combo_box.item
+           label="30 per second"
+           name="ShadowUpdates30"
+           value="33"/>
+          <combo_box.item
+           label="15 per second"
+           name="ShadowUpdates15"
+           value="66"/>
+          <combo_box.item
+           label="10 per second"
+           name="ShadowUpdates10"
+           value="100"/>
+        </combo_box>
+        <!-- </AS:Chanayane> -->
         <text
          type="string"
          length="1"

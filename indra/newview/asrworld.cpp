@@ -54,6 +54,7 @@
 #include "llmaterial.h"
 #include "llmeshrepository.h"
 #include "llmeshoptimizer.h"
+#include <atomic>
 #include "llskinningutil.h"
 #include "lltextureentry.h"
 #include "lltoolpie.h"
@@ -561,13 +562,22 @@ void removeShadowLods(ShapeFace& face)
 // keeping only the vertices it uses. The shadow twin takes the coarsest whose triangles its
 // cascade's texels cannot tell from the finest's (shadowLod() in asrSceneSkinC.glsl).
 constexpr U32 SHADOW_LOD_MIN_TRIANGLES = 512;
+// Temporary: rigged faces' shadow LOD outcomes, for the log (worker threads add to them).
+std::atomic<U32> sShadowLodsMade{ 0 };
+std::atomic<U32> sShadowLodsSmall{ 0 };
+std::atomic<U32> sShadowLodsNoGain{ 0 };
 void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::vector<asr::SceneVertex>& vertices,
                    const std::vector<asr::SkinWeights>& weights)
 {
     removeShadowLods(face);
     const U32 indexCount = U32(volumeFace.mNumIndices);
-    if (weights.empty() || indexCount < SHADOW_LOD_MIN_TRIANGLES * 3)
+    if (weights.empty())
     {
+        return;
+    }
+    if (indexCount < SHADOW_LOD_MIN_TRIANGLES * 3)
+    {
+        ++sShadowLodsSmall;
         return;
     }
     // Coarsest first: each is added with the last as its coarser LOD. The error is a share
@@ -607,6 +617,7 @@ void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::v
         face.shadowGeometries[level] = coarser;
     }
     face.shadow = coarser;
+    ++(coarser != 0 ? sShadowLodsMade : sShadowLodsNoGain);
 }
 
 // Adds one LOD to the fine end of a face's chain. Its box must already be set.
@@ -654,7 +665,9 @@ void addFaceLod(ShapeFace& face, U32 lod, LLVolumeFace& volumeFace)
                                                          weights.empty() ? nullptr : weights.data()),
                                       face.finest, COARSER_AT[lod]);
     face.geometries[lod] = face.finest;
-    if (lod == LODS - 1)
+    // From LOD 2 up: a face held there (a far avatar, or under memory pressure) gets them too,
+    // and a finer LOD replaces them (addShadowLods() removes the old ones).
+    if (lod >= LODS - 2)
     {
         addShadowLods(face, volumeFace, vertices, weights);
     }
@@ -3057,7 +3070,7 @@ void evictUnusedMeshLods()
                     if (face.geometries[top] == 0) continue;
                     sScene->removeGeometry(face.geometries[top]);
                     face.geometries[top] = 0;
-                    if (top == LODS - 1)
+                    if (top >= LODS - 2)
                     {
                         removeShadowLods(face); // made from it
                     }
@@ -4523,7 +4536,8 @@ void logShapes(LogLines& out)
     }
     const asr::MemoryBudget& budget = ASRViewer::device()->memoryBudget();
     LogLine(out) << meshes << " meshes shown by " << meshUsers << " objects, " << meshesWaiting << " with nothing yet, built up to LOD 0/1/2/3: " << meshLods[1] << "/"
-                 << meshLods[2] << "/" << meshLods[3] << "/" << meshLods[4] << ", " << lodsHeld << " LODs waiting for a coarser one, " << sChanged.size()
+                 << meshLods[2] << "/" << meshLods[3] << "/" << meshLods[4] << ", " << lodsHeld << " LODs waiting for a coarser one, rigged faces' shadow LODs since start, made " << sShadowLodsMade.load()
+                 << " (none: small " << sShadowLodsSmall.load() << ", no gain " << sShadowLodsNoGain.load() << "), " << sChanged.size()
                  << " objects left to apply, geometry memory " << budget.used(asr::MemoryCategory::Geometry) / (1024 * 1024) << " of "
                  << budget.limit(asr::MemoryCategory::Geometry) / (1024 * 1024) << " MB" << (memoryPressure() ? ", memory short" : "");
 

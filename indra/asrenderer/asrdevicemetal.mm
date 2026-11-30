@@ -2013,18 +2013,27 @@ private:
         fillShadowView(view, mShadowCascades, mShadowSize, addressOf(mShadowViews), addressOf(mShadowLists));
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
-        // The maps are redrawn every ASRendererShadowInterval (the user's exception to the
-        // every-frame rule); between updates every reader uses the last ones, and what went
-        // stale meanwhile is gathered for the next update.
+        // Each cascade is redrawn at its own rate (shadowCascadesDue(), the user's exception to
+        // the every-frame rule); in between its readers use its last map, and what went stale
+        // meanwhile is gathered for its next update.
         mSceneStore.gatherShadowDirty(mShadowGathered, mShadowGatheredRebake);
-        mShadowUpdate = mShadowReset || mShadowRetry || mShadowInterval <= 0.f ||
-                        std::chrono::duration<float, std::milli>(mRecordTime - mLastShadowUpdate).count() >= mShadowInterval;
+        float since[SHADOW_CASCADES];
+        for (uint32_t c = 0; c < SHADOW_CASCADES; ++c)
+        {
+            since[c] = std::chrono::duration<float, std::milli>(mRecordTime - mCascadeDrawn[c]).count();
+        }
+        mShadowDue = mShadowReset || mShadowRetry ? (1u << SHADOW_CASCADES) - 1u : shadowCascadesDue(mShadowInterval, since);
+        for (uint32_t c = 0; c < SHADOW_CASCADES; ++c)
+        {
+            mCascadeDrawn[c] = (mShadowDue & (1u << c)) != 0 ? mRecordTime : mCascadeDrawn[c];
+        }
+        mShadowUpdate = mShadowDue != 0;
         if (mShadowUpdate)
         {
-            mLastShadowUpdate = mRecordTime;
             mShadowRetry = false;
         }
         view.shadowUpdate = mShadowUpdate ? 1 : 0;
+        view.shadowDue = mShadowDue;
         view.anisotropy = std::max(mAnisotropy, 1.f);
         view.shadowDirtyCount = mShadowUpdate ? fillShadowDirty(mShadowGathered, mShadowGatheredRebake, static_cast<float*>(mShadowDirty[slot].contents)) : 0;
         view.shadowDirty = addressOf(mShadowDirty[slot]);
@@ -2201,9 +2210,15 @@ private:
     }
 
     // The cache shifted into the working map, dirty tiles emptied (asrShadowShiftF.glsl).
+    // Only the cascades due this frame (asrShadowShiftV.glsl): the others keep their maps,
+    // moving casters included.
     bool passShadowShift()
     {
-        id<MTLRenderCommandEncoder> draw = beginShadowPass(false);
+        if (mShadowDue == 0)
+        {
+            return true;
+        }
+        id<MTLRenderCommandEncoder> draw = beginShadowPass(mShadowDue != (1u << SHADOW_CASCADES) - 1u);
         [draw setRenderPipelineState:mShadowShiftPipeline];
         [draw setDepthStencilState:mShadowShiftDepthState];
         [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
@@ -2220,9 +2235,9 @@ private:
     // Static casters into dirty tiles, or moving ones on top (SHADOW_DRAW_*).
     bool passShadowDraw(uint32_t phase)
     {
-        if (!mShadowUpdate && phase == SHADOW_DRAW_STATIC)
+        if (!mShadowUpdate)
         {
-            return true; // moving casters are drawn every frame
+            return true; // no cascade due: every map stays as drawn, moving casters included
         }
         id<MTLRenderCommandEncoder> draw = beginShadowPass(true);
         [draw setDepthStencilState:mShadowDepthState];
@@ -2230,12 +2245,15 @@ private:
         const uint64_t arguments = phase == SHADOW_DRAW_MOVING ? offsetof(GpuSceneCounts, shadowMoving) : offsetof(GpuSceneCounts, shadow);
         // Every kind's depth first, then the kinds with holes again into the opacity map, tested
         // against all that depth (asrShadowAlpha.glsl). Blended kinds cast through their alpha.
-        const uint32_t rounds = phase == SHADOW_DRAW_MOVING && !mShadowMovingOpacity ? 1 : 2;
-        for (uint32_t round = 0; round < rounds; ++round)
+        for (uint32_t round = 0; round < 2; ++round)
         {
             if (round == 1)
             {
                 [draw setDepthStencilState:mShadowOpacityDepthState];
+                if (phase == SHADOW_DRAW_MOVING && !mShadowMovingOpacity)
+                {
+                    mScenePush.phase = SHADOW_DRAW_MOVING_NO_TWINS; // only near and full detail avatars cast soft shadows
+                }
             }
             for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
             {
@@ -2270,12 +2288,22 @@ private:
         }
         id<MTLBlitCommandEncoder> copy = [mRecordCommands blitCommandEncoder];
         [copy waitForFence:mSceneFence];
-        // The dirty tiles are drawn: marks gathered until the next update start from none.
-        [copy fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, dirty), sizeof(GpuShadowViews::dirty)) value:0];
-        [copy copyFromTexture:mSunShadow sourceSlice:0 sourceLevel:0 toTexture:mShadowCache destinationSlice:0 destinationLevel:0
-                   sliceCount:SHADOW_CASCADES levelCount:1];
-        [copy copyFromTexture:mSunOpacity sourceSlice:0 sourceLevel:0 toTexture:mOpacityCache destinationSlice:0 destinationLevel:0
-                   sliceCount:SHADOW_CASCADES levelCount:1];
+        // The due cascades' dirty tiles are drawn: their marks start from none. The others'
+        // marks wait for their own update, and their working maps, which hold moving casters
+        // too, never reach the cache.
+        for (uint32_t c = 0; c < SHADOW_CASCADES; ++c)
+        {
+            if ((mShadowDue & (1u << c)) == 0)
+            {
+                continue;
+            }
+            constexpr uint64_t cascadeBytes = sizeof(GpuShadowViews::dirty[0]); // its SHADOW_TILES rows
+            [copy fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, dirty) + c * cascadeBytes, cascadeBytes) value:0];
+            [copy copyFromTexture:mSunShadow sourceSlice:c sourceLevel:0 toTexture:mShadowCache destinationSlice:c destinationLevel:0
+                       sliceCount:1 levelCount:1];
+            [copy copyFromTexture:mSunOpacity sourceSlice:c sourceLevel:0 toTexture:mOpacityCache destinationSlice:c destinationLevel:0
+                       sliceCount:1 levelCount:1];
+        }
         [copy updateFence:mSceneFence];
         [copy endEncoding];
         return true;
@@ -2485,10 +2513,11 @@ private:
         // Static placement only at updates: between them nothing reads it (view.shadowUpdate).
         mGraph.setBody(PassShadowStaticReach, [this]() { return !mShadowUpdate || passCull(CULL_REACH_STATIC); });
         mGraph.setBody(PassShadowStaticLayout, [this]() { return !mShadowUpdate || passCull(CULL_LAYOUT_STATIC); });
-        mGraph.setBody(PassShadowMovingReach, [this]() { return passCull(CULL_REACH_MOVING); });
-        mGraph.setBody(PassShadowMovingLayout, [this]() { return passCull(CULL_LAYOUT_MOVING); });
-        mGraph.setBody(PassShadowMovingCull, [this]() { return passCull(CULL_MOVING); });
-        mGraph.setBody(PassShadowMovingGroups, [this]() { return passCull(CULL_GROUPS_MOVING); });
+        // Moving placement only when a cascade is due (shadowCascadesDue()), as their draw.
+        mGraph.setBody(PassShadowMovingReach, [this]() { return !mShadowUpdate || passCull(CULL_REACH_MOVING); });
+        mGraph.setBody(PassShadowMovingLayout, [this]() { return !mShadowUpdate || passCull(CULL_LAYOUT_MOVING); });
+        mGraph.setBody(PassShadowMovingCull, [this]() { return !mShadowUpdate || passCull(CULL_MOVING); });
+        mGraph.setBody(PassShadowMovingGroups, [this]() { return !mShadowUpdate || passCull(CULL_GROUPS_MOVING); });
         mGraph.setBody(PassShadowShift, [this]() { return passShadowShift(); });
         mGraph.setBody(PassShadowDraw, [this]() { return passShadowDraw(SHADOW_DRAW_STATIC); });
         mGraph.setBody(PassShadowStore, [this]() { return passShadowStore(); });
@@ -3756,7 +3785,8 @@ private:
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
     bool mProfileOpacityTiles = false;
-    std::chrono::steady_clock::time_point mLastShadowUpdate{};
+    std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update
+    uint32_t mShadowDue = (1u << SHADOW_CASCADES) - 1u; // GpuSceneView::shadowDue, this frame
     std::vector<float> mShadowGathered; // stale spheres since the last update
     bool mShadowGatheredRebake = false;
     id<MTLBuffer> mSceneCountsTemplate = nil;

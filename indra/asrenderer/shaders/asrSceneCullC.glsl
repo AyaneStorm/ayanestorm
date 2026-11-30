@@ -566,7 +566,8 @@ void drawShadow(ViewRef view, Instance instance, uint instanceIndex, uint cluste
     const bool moving = movingCaster(instance);
     const uint side = moving ? 1u : 0u;
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    views &= shadows.drawn[side]; // finestReader() may fold into a finer view than the reach's
+    // finestReader() may fold into a finer view than the reach's, one not due this frame too.
+    views &= shadows.drawn[side] & view.shadowDue;
     if (views == 0u)
     {
         return;
@@ -717,7 +718,8 @@ uint finestReader(ViewRef view, vec3 relative, float radius, uint passed)
 
 uint castingViewsOf(ViewRef view, Instance instance, bool moving, vec3 relative, float radius, uint candidates)
 {
-    const uint inside = shadowViewsOf(view, relative, radius, candidates);
+    // Only the cascades redrawn this frame (view.shadowDue): the others keep their maps as drawn.
+    const uint inside = shadowViewsOf(view, relative, radius, candidates & view.shadowDue);
     // Masked and blended casters also write the opacity map (the second round of the shadow draw).
     const float extra = (instance.flags & (INSTANCE_MASKED | INSTANCE_BLENDED)) != 0u ? SHADOW_OPACITY_REACH - SHADOW_RECEIVER_REACH : 0.0;
     return inside == 0u ? 0u : moving ? receiverViewsOf(view, relative, radius, extra, inside) : dirtyViewsOf(view, relative, radius, inside);
@@ -1054,7 +1056,8 @@ void cullShadowGroupClusters(ViewRef view)
     }
 }
 
-// An update's proposed LOD (selectLod()) is taken only if the update redraws every view: a
+// An update's proposed LOD (selectLod()) is taken only if the update redraws every view (every
+// view due, and none left out by the pool): a
 // view the pool left out keeps the old LOD's shadow, so the old LOD stays and is proposed
 // again at the next update.
 void takeLod(ViewRef view, uint instanceIndex)
@@ -1068,7 +1071,7 @@ void takeLod(ViewRef view, uint instanceIndex)
     proposals.items[instanceIndex] = LOD_UNKNOWN;
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const uint all = (1u << min(shadows.count, SHADOW_CASCADES)) - 1u;
-    if ((shadows.drawn[0] & all) == all)
+    if ((shadows.drawn[0] & view.shadowDue & all) == all) // every view due: once a second at least
     {
         LodsRef(view.instanceLods).items[instanceIndex] = next;
     }

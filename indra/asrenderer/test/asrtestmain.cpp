@@ -4102,6 +4102,7 @@ int main(int argc, char** argv)
     }
 
 #ifdef ASR_HAS_DEVICE
+    asrtest::gShadowInput = sShadow;
     if (vramStress) return asrtest::runVramStress(options, seconds, windowWidth, windowHeight, vramMode, audit, sScreenshot);
     if (encodeTest) return asrtest::runEncodeTest(options);
 #endif

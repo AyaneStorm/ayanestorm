@@ -42,6 +42,7 @@
 namespace asrtest
 {
 bool gShadowChain = false;
+asr::ShadowInput gShadowInput{};
 
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
                   const std::string& screenshot)
@@ -158,6 +159,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         input.camera = &camera;
         input.ui = &ui;
         input.audit = audit; // --audit: also counts shadow casters per cascade
+        input.shadow = gShadowInput; // --shadow-interval, --shadow-lod-texels, --no-moving-opacity
         input.capture = capture;
         if (!device->renderFrame(input))
         {

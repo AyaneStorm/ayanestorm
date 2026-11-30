@@ -112,13 +112,39 @@ void main()
     barrier();
     const bool lit = sLightKind != SHADOW_LIGHT_NONE;
 
-    if (lit && t < cascades)
+    if (lit && t < cascades && shadows.views[t].valid != 0u && (view.shadowDue & (1u << t)) == 0u)
+    {
+        // Not due this frame (each cascade has its own rate: view.shadowDue): as between
+        // updates, its window stays where its map was drawn, and the spheres below still mark
+        // its tiles for its next update.
+        ShadowView shadow = shadows.views[t];
+        shadows.previous[t] = shadow;
+        const vec3 toLight = shadow.lightDirection.xyz;
+        const vec3 u = uAcross(toLight);
+        const vec3 v = cross(toLight, u);
+        const float radius = shadow.lightDirection.w * size * 0.5;
+        sOffset[t] = placeView(shadow, u, v, toLight, radius, view.camera.xyz);
+        shadows.views[t] = shadow;
+        if (t == cascades - 1u)
+        {
+            shadows.splits = vec4(radius);
+        }
+        sU[t] = u;
+        sV[t] = v;
+        sTexel[t] = shadow.lightDirection.w;
+        sShift[t] = ivec2(0);
+        sFull[t] = false;
+    }
+    else if (lit && t < cascades)
     {
         const ShadowView old = shadows.views[t];
         shadows.previous[t] = old; // the static layout puts it back if the pool cannot take this cascade
         const float needed = splitAt(t + 1u, cascades, near, far);
         const float oldRadius = old.lightDirection.w * size * 0.5;
-        const bool keep = old.valid != 0u && !sLightMoved && oldRadius >= needed && oldRadius <= needed * QUARTER_OCTAVE * QUARTER_OCTAVE;
+        // Its own map's light, not only this frame's move: a cascade that was not due when the
+        // light moved still holds the old one.
+        const bool sameLight = all(equal(old.lightDirection.xyz, sLight));
+        const bool keep = old.valid != 0u && !sLightMoved && sameLight && oldRadius >= needed && oldRadius <= needed * QUARTER_OCTAVE * QUARTER_OCTAVE;
         const float radius = keep ? oldRadius : exp2(ceil(log2(needed) * 4.0) * 0.25);
         const float texel = 2.0 * radius / size;
 

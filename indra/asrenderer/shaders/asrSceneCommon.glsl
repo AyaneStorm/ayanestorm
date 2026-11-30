@@ -311,6 +311,7 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint selectionStamp; // GpuSceneView::selectionStamp
     uint retestEnd;      // GpuSceneView::retestEnd
     float shadowLodTexels; // GpuSceneView::shadowLodTexels
+    uint shadowDue;        // GpuSceneView::shadowDue
 };
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw
@@ -360,6 +361,7 @@ const float SHADOW_RECEIVER_REACH = SHADOW_FILTER_MARGIN + 1.5; // texels a look
 const float SHADOW_OPACITY_REACH = SHADOW_FILTER_TEXELS * 0.7071 * (0.5 + 3.0 * 1.4143) + SHADOW_NORMAL_OFFSET;
 const uint SHADOW_DRAW_STATIC = 0u;
 const uint SHADOW_DRAW_MOVING = 1u;
+const uint SHADOW_DRAW_MOVING_NO_TWINS = 2u; // asrscene.h
 layout(buffer_reference, std430) buffer ShadowViewsRef
 {
     vec4 splits;
