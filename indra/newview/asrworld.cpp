@@ -210,6 +210,7 @@ struct ShapeJob
     std::shared_ptr<TerrainJob> terrain;
     Shape* shape = nullptr;
     std::vector<ShapeFace> faces; // what the shape had, and what it has after this job
+    std::vector<U32> retired;     // geometry the shape may still name: removed when the job is merged (retireShadowLods())
     LLVector3 lodBias{ 1.f, 1.f, 1.f };
     LLPointer<LLVolume> mesh;
     U32 lod = 0;
@@ -566,10 +567,27 @@ constexpr U32 SHADOW_LOD_MIN_TRIANGLES = 512;
 std::atomic<U32> sShadowLodsMade{ 0 };
 std::atomic<U32> sShadowLodsSmall{ 0 };
 std::atomic<U32> sShadowLodsNoGain{ 0 };
-void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::vector<asr::SceneVertex>& vertices,
-                   const std::vector<asr::SkinWeights>& weights)
+// On a worker the face is the job's copy: the shape the main thread draws still names its old
+// shadow LODs until the job is merged (applyFinishedShapes()). They go into `retired`, removed at the
+// merge; removed here, instances written meanwhile named removed geometry, and their shadow
+// twins skinned whatever mesh took the id next (device losses, 1 December 2026).
+void retireShadowLods(ShapeFace& face, std::vector<U32>& retired)
 {
-    removeShadowLods(face);
+    for (U32& geometry : face.shadowGeometries)
+    {
+        if (geometry != 0)
+        {
+            retired.push_back(geometry);
+            geometry = 0;
+        }
+    }
+    face.shadow = 0;
+}
+
+void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::vector<asr::SceneVertex>& vertices,
+                   const std::vector<asr::SkinWeights>& weights, std::vector<U32>& retired)
+{
+    retireShadowLods(face, retired);
     const U32 indexCount = U32(volumeFace.mNumIndices);
     if (weights.empty())
     {
@@ -621,7 +639,7 @@ void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::v
 }
 
 // Adds one LOD to the fine end of a face's chain. Its box must already be set.
-void addFaceLod(ShapeFace& face, U32 lod, LLVolumeFace& volumeFace)
+void addFaceLod(ShapeFace& face, U32 lod, LLVolumeFace& volumeFace, std::vector<U32>& retired)
 {
     volumeFace.createTangents();
 
@@ -666,10 +684,10 @@ void addFaceLod(ShapeFace& face, U32 lod, LLVolumeFace& volumeFace)
                                       face.finest, COARSER_AT[lod]);
     face.geometries[lod] = face.finest;
     // From LOD 2 up: a face held there (a far avatar, or under memory pressure) gets them too,
-    // and a finer LOD replaces them (addShadowLods() removes the old ones).
+    // and a finer LOD replaces them (addShadowLods() retires the old ones).
     if (lod >= LODS - 2)
     {
-        addShadowLods(face, volumeFace, vertices, weights);
+        addShadowLods(face, volumeFace, vertices, weights, retired);
     }
     for (U32 k = 0; k < 3; ++k) // the last LOD built is the finest
     {
@@ -678,7 +696,7 @@ void addFaceLod(ShapeFace& face, U32 lod, LLVolumeFace& volumeFace)
     }
 }
 
-void addFaceGeometry(ShapeFace& face, LLVolumeFace* lods[LODS])
+void addFaceGeometry(ShapeFace& face, LLVolumeFace* lods[LODS], std::vector<U32>& retired)
 {
     LLVector4a low(F32_MAX, F32_MAX, F32_MAX);
     LLVector4a high(-F32_MAX, -F32_MAX, -F32_MAX);
@@ -699,7 +717,7 @@ void addFaceGeometry(ShapeFace& face, LLVolumeFace* lods[LODS])
     {
         if (lods[lod])
         {
-            addFaceLod(face, lod, *lods[lod]);
+            addFaceLod(face, lod, *lods[lod], retired);
         }
     }
 }
@@ -740,7 +758,7 @@ void buildShape(ShapeJob& job)
         }
         if (any)
         {
-            addFaceGeometry(job.faces[index], lods);
+            addFaceGeometry(job.faces[index], lods, job.retired);
         }
     }
 }
@@ -760,7 +778,7 @@ void addMeshLod(ShapeJob& job)
         {
             ShapeFace& face = job.faces[index];
             face.box.scale = 0.5f;
-            addFaceLod(face, job.lod, volumeFace);
+            addFaceLod(face, job.lod, volumeFace, job.retired);
         }
     }
 }
@@ -2974,6 +2992,12 @@ void applyFinishedShapes()
         shape->busy = false;
         shape->ready = true;
         shape->faces = std::move(job.faces);
+        // Now that the shape names the new ones: instances written from here use them, and
+        // the store applies earlier ones before these removals.
+        for (U32 geometry : job.retired)
+        {
+            sScene->removeGeometry(geometry);
+        }
         shape->lodBias = job.lodBias;
         if (shape->users.empty())
         {
