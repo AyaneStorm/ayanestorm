@@ -572,6 +572,7 @@ void SceneStore::applyGeometry(GeometryCommand& command)
     }
     Geometry& geometry = mGeometries[command.id];
     geometry = Geometry();
+    geometry.live = true;
     memcpy(geometry.center, command.data.center, sizeof(geometry.center));
     geometry.scale = command.data.scale;
     geometry.radius = command.data.radius;
@@ -598,7 +599,7 @@ void SceneStore::applyGeometry(GeometryCommand& command)
     mPending.push_back(command.id);
 
     // Instances hold the box they were packed in, so an LOD in another box cannot be used.
-    if (command.coarser != 0 && command.coarser < mGeometries.size())
+    if (command.coarser != 0 && command.coarser < mGeometries.size() && mGeometries[command.coarser].live)
     {
         Geometry& coarser = mGeometries[command.coarser];
         if (memcmp(coarser.center, geometry.center, sizeof(geometry.center)) == 0 && coarser.scale == geometry.scale)
@@ -680,7 +681,8 @@ void SceneStore::applyInstance(const InstanceCommand& command, uint64_t frame)
         return;
     }
 
-    if (desc.geometry != 0 && desc.geometry < mGeometries.size())
+    // A geometry removed before this command arrived draws nothing: see Geometry::live.
+    if (desc.geometry != 0 && desc.geometry < mGeometries.size() && mGeometries[desc.geometry].live)
     {
         Geometry& geometry = mGeometries[desc.geometry];
 
@@ -1626,7 +1628,7 @@ uint32_t SceneStore::shadowChainOf(const InstanceDesc& desc) const
         return 0;
     }
     const Geometry& geometry = mGeometries[id];
-    return geometry.skinned && !geometry.removing && geometry.vertexCount != 0 ? id : 0;
+    return geometry.live && geometry.skinned && !geometry.removing && geometry.vertexCount != 0 ? id : 0;
 }
 
 // The twin's instance: the main one's, drawing the twin's own geometry, never outlined.
@@ -1969,6 +1971,13 @@ uint32_t SceneStore::skinThreads(uint32_t phase) const
 
 void SceneStore::removeGeometry(uint32_t id, uint64_t frame)
 {
+    // Once only: a second removal of a freed id would retire it again, and two new meshes
+    // would then share it (Geometry::live).
+    if (id != 0 && id < mGeometries.size() && !mGeometries[id].live)
+    {
+        ++mIgnoredRemovals; // removed already: the caller removed it twice
+        return;
+    }
     if (id != 0 && id < mGeometries.size())
     {
         mGeometries[id].removing = true;
@@ -1986,6 +1995,7 @@ void SceneStore::removeIfUnused(uint32_t id, uint64_t frame)
         return;
     }
     geometry.removing = false;
+    geometry.live = false;
 
     // Its entry in mPending is skipped when it reaches the front. Taking it out here would
     // mean searching the queue, once for each of the thousands removed by a teleport.

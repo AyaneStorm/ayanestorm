@@ -851,6 +851,7 @@ std::string startRenderer(LLWindow* window)
     asr::DeviceOptions options;
     options.shaderDir = gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, "shaders_native");
     options.validation = gSavedSettings.getBOOL("ASRendererValidation");
+    options.validationLight = true; // full checks make a busy viewer unusable; asrenderer_test --validate runs them
     options.report = [](const char* message) { LL_WARNS("ASRenderer") << "renderer: " << message << LL_ENDL; };
     options.vsync = gSavedSettings.getBOOL("RenderVSyncEnable");
     options.memoryCapBytes = U64(gSavedSettings.getU32("ASRendererVRAMBudgetMB")) * 1024 * 1024;

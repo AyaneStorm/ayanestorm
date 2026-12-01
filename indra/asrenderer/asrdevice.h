@@ -60,6 +60,7 @@ struct DeviceOptions
 {
     std::string shaderDir;   // folder holding the compiled shaders
     bool validation = false; // Vulkan validation layers, when installed, GPU-assisted checks included
+    bool validationLight = false; // with validation: only GPU-assisted buffer address checks, fast enough for the viewer
     void (*report)(const char* message) = nullptr; // where validation errors go; stderr when null
     bool vsync = false;      // off by default: the renderer has no built-in cap
     uint64_t memoryCapBytes = 0; // lowers the memory budget; 0 means no cap

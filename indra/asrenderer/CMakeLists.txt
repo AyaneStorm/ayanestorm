@@ -73,7 +73,7 @@ function(asr_add_shader source outputs_var)
     set(spv ${ASR_SHADER_OUTPUT_DIR}/${stem}.spv)
     add_custom_command(OUTPUT ${spv}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${ASR_SHADER_OUTPUT_DIR}
-        COMMAND ${ASR_GLSLANG} -V --target-env vulkan1.3 -S ${stage} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${spv} ${source}
+        COMMAND ${ASR_GLSLANG} -V -g --target-env vulkan1.3 -S ${stage} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${spv} ${source}
         DEPENDS ${source} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCommon.glsl
             ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneVisibilityVertex.glsl VERBATIM)
     set(result ${spv})

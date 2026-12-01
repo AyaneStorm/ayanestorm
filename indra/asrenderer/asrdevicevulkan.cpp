@@ -543,7 +543,7 @@ private:
         if (live != mLiveBuffers.begin())
         {
             --live;
-            return "past " + live->second.what + " by " + std::to_string(address - live->first - live->second.size);
+            return "past " + live->second.what + " of " + std::to_string(live->second.size) + " by " + std::to_string(address - live->first - live->second.size);
         }
         return "no buffer";
     }
@@ -674,9 +674,34 @@ private:
         VkValidationFeaturesEXT features{ VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT };
         features.enabledValidationFeatureCount = 1;
         features.pEnabledValidationFeatures = &gpuChecks;
+        // Light: the CPU-side checks and the descriptor checks over the bindless arrays make a
+        // busy viewer unusable; a shader reading past a buffer through its address is what a
+        // device loss needs found, and those checks alone run near full speed.
+        const VkBool32 off = VK_FALSE;
+        const VkBool32 on = VK_TRUE;
+        const VkLayerSettingEXT lightSettings[] = {
+            { layerName, "validate_core", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+            { layerName, "thread_safety", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+            { layerName, "object_lifetime", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+            { layerName, "stateless_param", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+            { layerName, "gpuav_enable", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on },
+            { layerName, "gpuav_shader_instrumentation", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on },
+            { layerName, "gpuav_buffer_address_oob", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on },
+            { layerName, "gpuav_descriptor_checks", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+            { layerName, "gpuav_post_process_descriptor_indexing", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+            { layerName, "gpuav_buffers_validation", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+            { layerName, "gpuav_vertex_attribute_fetch_oob", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off },
+        };
+        VkLayerSettingsCreateInfoEXT layerSettings{ VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT };
+        layerSettings.settingCount = uint32_t(sizeof(lightSettings) / sizeof(lightSettings[0]));
+        layerSettings.pSettings = lightSettings;
         if (validation)
         {
             create.pNext = &features;
+            if (mOptions.validationLight)
+            {
+                features.pNext = &layerSettings;
+            }
         }
         const VkResult result = vkCreateInstance(&create, nullptr, &mInstance);
         if (result != VK_SUCCESS)
@@ -813,6 +838,26 @@ private:
                 extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
                 fault.pNext = features.pNext;
                 features.pNext = &fault;
+            }
+        }
+
+        // NVIDIA: the driver keeps the map from its machine code back to the SPIR-V lines, so a
+        // GPU crash dump taken by Nsight Aftermath names the shader source line that faulted
+        // (it writes the map only when Aftermath asks). No other diagnostics flag: they cost.
+        VkPhysicalDeviceDiagnosticsConfigFeaturesNV diagnostics{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DIAGNOSTICS_CONFIG_FEATURES_NV };
+        VkDeviceDiagnosticsConfigCreateInfoNV diagnosticsConfig{ VK_STRUCTURE_TYPE_DEVICE_DIAGNOSTICS_CONFIG_CREATE_INFO_NV };
+        diagnosticsConfig.flags = VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_SHADER_DEBUG_INFO_BIT_NV;
+        if (hasDeviceExtension(VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME))
+        {
+            VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &diagnostics };
+            vkGetPhysicalDeviceFeatures2(mGpu, &supported);
+            if (diagnostics.diagnosticsConfig == VK_TRUE)
+            {
+                extensions.push_back(VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
+                diagnostics.pNext = features.pNext;
+                features.pNext = &diagnostics;
+                diagnosticsConfig.pNext = features.pNext;
+                features.pNext = &diagnosticsConfig;
             }
         }
 
@@ -4095,11 +4140,23 @@ private:
         }
     }
 
+    // Each table's own name, so a device fault's address names the table it is past or inside.
+    static const char* sceneTableName(uint32_t table)
+    {
+        static const char* const names[] = { "instances table", "geometries table", "clusters table", "materials table", "terrains table",
+                                              "skeletons table", "joints table", "skin matrices table", "palette jobs table", "palette table",
+                                              "bindings table", "skin blocks table", "skinned positions table", "morphs table",
+                                              "morph vertices table", "morph deltas table", "morph weights table", "morphed positions table",
+                                              "morphed attributes table", "morph work table", "cluster blocks table" };
+        static_assert(sizeof(names) / sizeof(names[0]) == SCENE_TABLES, "a name per SceneTable");
+        return table < SCENE_TABLES ? names[table] : "scene table";
+    }
+
     // Frames still running may read the old table, so it stays until they are done.
-    bool growTable(VkCommandBuffer commands, GpuBuffer& table, uint64_t bytes, bool preserve = true)
+    bool growTable(VkCommandBuffer commands, GpuBuffer& table, uint64_t bytes, bool preserve, const char* what)
     {
         GpuBuffer grown;
-        if (!createBufferObject(grown, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, "scene table", MemoryCategory::Geometry, true))
+        if (!createBufferObject(grown, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, what, MemoryCategory::Geometry, true))
         {
             return false;
         }
@@ -4180,7 +4237,7 @@ private:
             const bool resize = bytes != mSceneTables[i].size || (positions && mSceneStore.positionsCompacted());
             // Every current consumer deforms its positions before drawing. Copying the
             // historical cache would waste bandwidth and defeat interior-hole compaction.
-            if (resize && !growTable(commands, mSceneTables[i], bytes, !positions))
+            if (resize && !growTable(commands, mSceneTables[i], bytes, !positions, sceneTableName(i)))
             {
                 return false;
             }
@@ -4879,6 +4936,19 @@ private:
                 std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
             }
             mSceneFrameStats.droppedEntries += counts->dropped;
+            if (mSceneStore.ignoredRemovals() != mReportedIgnoredRemovals)
+            {
+                mReportedIgnoredRemovals = mSceneStore.ignoredRemovals();
+                const std::string text = "geometries removed twice, the second ignored: " + std::to_string(mReportedIgnoredRemovals) + " since the start";
+                if (mOptions.report)
+                {
+                    mOptions.report(text.c_str());
+                }
+                else
+                {
+                    fprintf(stderr, "%s\n", text.c_str());
+                }
+            }
             mSceneFrameStats.skinAuditSamples += counts->skinAuditSamples;
             mSceneFrameStats.skinAuditErrors += counts->skinAuditErrors;
             float skinError;
@@ -5473,6 +5543,7 @@ private:
     float mShadowLodTexels = 2.f;   // GpuSceneView::shadowLodTexels
     float mShadowDistance = 128.f;  // ASRendererShadowDistance: fillShadowView()
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
+    uint64_t mReportedIgnoredRemovals = 0; // SceneStore::ignoredRemovals() last reported
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update

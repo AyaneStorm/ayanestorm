@@ -214,6 +214,9 @@ public:
 
     // The room the group list needs if every group of every instance passes.
     uint64_t groupCapacity() const;
+    // Removals of a geometry already removed, ignored (Geometry::live): a caller removing an
+    // id twice could otherwise remove the next mesh to take it.
+    uint64_t ignoredRemovals() const { return mIgnoredRemovals; }
 
     // The room the selection list needs: every cluster of every selected instance's finest
     // LOD. 0 when nothing is selected, and the selection passes are skipped.
@@ -275,6 +278,11 @@ private:
         uint32_t clusterCount = 0;
         bool skinned = false;    // has weights
         uint32_t twins = 0;      // shadow twins drawing from it as their shadow chain (InstanceDesc::shadowGeometry)
+        // From applyGeometry() until removed. An instance queued before the removal of a
+        // geometry it names can arrive after it: a removed record keeps its counts until the
+        // id is reused, and a twin bound to it then skinned the next mesh into its old room
+        // (device losses of 1 December 2026). Nothing binds to a geometry that is not live.
+        bool live = false;
         uint32_t skinJoints = 0; // validate each LOD independently against a skin
         std::vector<GeometryData::JointSphere> jointSpheres; // kept after upload, for skinned bindings' reach
         bool uploaded = false;
@@ -514,6 +522,7 @@ private:
     std::vector<InstanceUse> mInstanceUses;
     std::deque<uint32_t> mPending;
     size_t mQueuedGeometries = 0; // mPending can also hold entries of removed geometries
+    uint64_t mIgnoredRemovals = 0; // ignoredRemovals()
     std::vector<Chunk> mChunks;
     RangeAllocator mClusterRanges;
     std::deque<Retired> mRetired;

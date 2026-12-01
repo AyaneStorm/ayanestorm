@@ -144,6 +144,7 @@ public:
         mInfo.name = mDevice.name.UTF8String;
         mInfo.memoryBudgetBytes = mDevice.recommendedMaxWorkingSetSize;
         mMemoryCapBytes = options.memoryCapBytes;
+        mReport = options.report;
         mOcclusion = options.occlusion;
         refreshMemoryBudget();
         mUploadBytesPerFrame = mMemoryBudget.uploadBytesPerFrame(FRAMES_IN_FLIGHT);
@@ -2625,6 +2626,19 @@ private:
                 std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
             }
             mSceneFrameStats.droppedEntries += counts->dropped;
+            if (mSceneStore.ignoredRemovals() != mReportedIgnoredRemovals)
+            {
+                mReportedIgnoredRemovals = mSceneStore.ignoredRemovals();
+                const std::string text = "geometries removed twice, the second ignored: " + std::to_string(mReportedIgnoredRemovals) + " since the start";
+                if (mReport)
+                {
+                    mReport(text.c_str());
+                }
+                else
+                {
+                    fprintf(stderr, "%s\n", text.c_str());
+                }
+            }
             mSceneFrameStats.skinAuditSamples += counts->skinAuditSamples;
             mSceneFrameStats.skinAuditErrors += counts->skinAuditErrors;
             float skinError;
@@ -3764,6 +3778,8 @@ private:
     float mShadowDistance = 128.f;    // ASRendererShadowDistance: fillShadowView()
     bool mShadowReset = true;
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
+    void (*mReport)(const char* message) = nullptr; // DeviceOptions::report
+    uint64_t mReportedIgnoredRemovals = 0; // SceneStore::ignoredRemovals() last reported
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update

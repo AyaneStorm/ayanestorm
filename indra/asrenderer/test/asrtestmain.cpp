@@ -2694,6 +2694,61 @@ void testSkinStore()
     expect(queue.addMorph(1) == morph && queue.addMorphSet(asr::MorphSetDesc()) == morphSet, "freed morph ids are reused");
 }
 
+// An instance naming a shadow chain already removed (a viewer desc sent again after its face's
+// shadow LODs were rebuilt): its twin must not bind to the removed record. The record kept its
+// counts until the next mesh took its id; a twin bound to it then skinned that mesh into the old
+// one's room and overwrote the next range (device losses, 1 December 2026; Geometry::live).
+void testRemovedShadowChainNotBound()
+{
+    asr::SceneQueue queue;
+    asr::SceneStore store(2);
+    FakeChunks chunks;
+    constexpr uint64_t LIMIT = 4 * 1024 * 1024;
+
+    std::vector<asr::SkinWeights> weights;
+    const asrtest::Mesh fine = asrtest::makeTube(64, 24, weights);
+    asrtest::Mesh rough = fine;
+    rough.indices = asrtest::coarseTubeIndices(64, 24, 8, 3);
+    const uint32_t roughId = queue.addGeometry(asrtest::build(rough, &asrtest::CREATURE_BOX, weights.data()));
+    const uint32_t fineId = queue.addGeometry(asrtest::build(fine, &asrtest::CREATURE_BOX, weights.data()), roughId, 30.f);
+    const uint32_t shadowId = queue.addGeometry(asrtest::build(rough, &asrtest::CREATURE_BOX, weights.data()));
+    const uint32_t skin = queue.addSkin(asrtest::creatureSkin());
+    const uint32_t skeleton = queue.addSkeleton(asrtest::CREATURE_JOINTS);
+    float rows[asrtest::CREATURE_JOINTS * 12];
+    asrtest::creaturePose(0.f, 10.f, 20.f, 0.5f, 0.f, rows);
+    queue.poseSkeleton(skeleton, rows, asrtest::CREATURE_JOINTS, std::chrono::steady_clock::now());
+    uint64_t frame = 10;
+    store.update(queue, chunks, frame, LIMIT);
+
+    // Removals apply after a take's instances: the removal first, the instance in a later take.
+    queue.removeGeometry(shadowId);
+    store.update(queue, chunks, ++frame, LIMIT);
+    asr::InstanceDesc tube;
+    tube.geometry = fineId;
+    tube.shadowGeometry = shadowId;
+    tube.skeleton = skeleton;
+    tube.skin = skin;
+    tube.lodSize = asrtest::CREATURE_HEIGHT;
+    const uint32_t tubeId = queue.addInstance(tube);
+    store.update(queue, chunks, ++frame, LIMIT);
+
+    const asr::GpuInstance* entry = writtenEntry<asr::GpuInstance>(store, asr::SceneTable::Instances, tubeId);
+    const asr::GpuBinding* mainBinding = entry ? writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, entry->binding) : nullptr;
+    const asr::GpuBinding* twinBinding = mainBinding && mainBinding->twin != 0
+                                             ? writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, mainBinding->twin) : nullptr;
+    expect(mainBinding != nullptr, "an instance whose shadow chain was removed is still bound");
+    expect(twinBinding == nullptr || twinBinding->source != shadowId, "its shadow twin never draws from the removed chain");
+
+    // A geometry removed twice is freed once: its id released twice would go to two new meshes,
+    // and the second would reset the first's record under its users.
+    queue.removeGeometry(shadowId);
+    store.update(queue, chunks, ++frame, LIMIT);
+    store.update(queue, chunks, frame += 4, LIMIT);
+    const uint32_t a = queue.addGeometry(asrtest::build(rough, &asrtest::CREATURE_BOX, weights.data()));
+    const uint32_t b = queue.addGeometry(asrtest::build(rough, &asrtest::CREATURE_BOX, weights.data()));
+    expect(a != b, "a geometry removed twice gives its id back once");
+}
+
 // A rigged face with no coarser LOD of its own and a shadow chain (InstanceDesc::shadowGeometry):
 // its twin draws from the chain, its finest included, keeps it while bound, and lets it go after.
 void testShadowChain()
@@ -4108,6 +4163,11 @@ int main(int argc, char** argv)
         {
             options.validation = true;
         }
+        else if (arg == "--validate-light")
+        {
+            options.validation = true;
+            options.validationLight = true; // as the viewer's ASRendererValidation
+        }
         else if (arg == "--vsync")
         {
             options.vsync = true;
@@ -4160,6 +4220,7 @@ int main(int argc, char** argv)
         testSkinStore();
         testDeformationCompaction();
         testShadowChain();
+        testRemovedShadowChainNotBound();
         testMacOITKeys();
         testFrameGraph();
         testShadowListCapacity();
