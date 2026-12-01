@@ -199,11 +199,9 @@ constexpr uint32_t SHADOW_TILES = 32;          // dirty tiles across a map, a bi
 constexpr uint32_t SHADOW_SETTLE_FRAMES = 30;  // frames a moved instance stays moving content
 constexpr uint32_t SHADOW_MAX_DIRTY = 4096;    // world spheres a frame can report; past it, everything is redrawn
 constexpr float SHADOW_LIGHT_STEP = 0.25f;     // ASRendererShadowSunStep's default, degrees: 0 follows the light every frame
+constexpr float SHADOW_SLOPE_BIAS = 1.5f;      // casters' hardware depth bias, times their depth slope (asrShadow.glsl)
 constexpr uint32_t SHADOW_DRAW_STATIC = 0;     // ScenePush::phase of the shadow draws
 constexpr uint32_t SHADOW_DRAW_MOVING = 1;
-// The moving casters' opacity round with ASRendererShadowMovingOpacity off: shadow twins (farther
-// avatars not set to full detail) are left out, so only near and full detail avatars cast soft shadows.
-constexpr uint32_t SHADOW_DRAW_MOVING_NO_TWINS = 2;
 constexpr uint32_t SHADOW_INSTANCE_MASK = (1u << SHADOW_VIEW_SHIFT) - 1;
 // Texels across a cascade: the tier's size times RenderShadowResolutionScale. OpenGL sizes
 // its cascades to the screen times that scale; ours are square, from the VRAM tier.
@@ -219,11 +217,6 @@ inline uint32_t shadowMapSize(uint64_t budget, float resolutionScale)
     // A whole number of 64 texel steps, so every dirty tile (SHADOW_TILES across) is whole texels.
     return size <= float(SHADOW_MAP_MIN) ? SHADOW_MAP_MIN : size >= float(SHADOW_MAP_MAX) ? SHADOW_MAP_MAX : (uint32_t(size + 32.f) / 64u) * 64u;
 }
-// The opacity map's levels 1 to 5 in one atlas per cascade, 3/4 by 1/2 of the map
-// (shadowOpacityAtlasOrigin() in asrSceneCommon.glsl), built a 32 texel tile per workgroup.
-constexpr uint32_t SHADOW_OPACITY_TILE = 32;
-inline uint32_t shadowOpacityAtlasWidth(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 4 * 3 : 1; }
-inline uint32_t shadowOpacityAtlasHeight(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 2 : 1; }
 constexpr float SHADOW_DISTANCE_MAX = 512.f; // metres ASRendererShadowDistance may ask for, as OpenGL's reach
 // Each cascade at its own rate, static and moving casters alike (user's rule, 30 November 2026):
 // the nearest every ASRendererShadowInterval (15 a second by default), the next every
@@ -627,7 +620,6 @@ struct GpuSceneCounts
     // (bits 0-7, DROP_*), cull phase (8-15) and list (16-), then the slot asked for, the
     // room, the instance and the cluster or group.
     uint32_t droppedFirst[5];
-    uint32_t opacityMipTiles; // --shadow-tiles: opacity mip workgroups that passed the receiver gate
     // The shadow reach passes' bound on each list's entries, static [0] (update frames) and
     // moving [1], per view: the layout passes place the lists from it (asrShadowFitC.glsl).
     uint32_t shadowDemand[2][SHADOW_CASCADES][SCENE_LISTS];
@@ -635,8 +627,7 @@ struct GpuSceneCounts
     uint32_t shadowDrawn[2];  // views the pool took: static ones updated, moving ones drawn
     uint32_t shadowPlaced[2]; // pool entries the layout placed
 };
-static_assert(sizeof(GpuSceneCounts) == 2776, "shaders read this layout");
-static_assert(offsetof(GpuSceneCounts, opacityMipTiles) == 1980, "asrShadowOpacityMipsC.glsl's counter offset");
+static_assert(sizeof(GpuSceneCounts) == 2772, "shaders read this layout");
 
 // One shadow view, written by the shadow fit pass. Positions are relative to the camera, as
 // scenePosition() places vertices, so a far region keeps its precision.

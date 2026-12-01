@@ -82,7 +82,6 @@ layout(buffer_reference, std430) buffer CountsRef
     uint shadowViewTriangles[2][SHADOW_CASCADES]; // see drawShadow()
     uint shadowRepeatTriangles[2];
     uint droppedFirst[5]; // see GpuSceneCounts
-    uint opacityMipTiles;
     uint shadowDemand[2 * SHADOW_CASCADES * LISTS]; // [(moving * SHADOW_CASCADES + view) * LISTS + list]: see reachShadows()
     uint shadowWanted[2];
     uint shadowDrawn[2];
@@ -372,12 +371,11 @@ uint chooseGeometry(ViewRef view, Instance instance, float scaleBound)
 
 // A blended cluster the camera shows: Mac OIT shades its layers with the shadow maps, but
 // they are not in the depth asrShadowReceiversC.glsl reads, so glass over the sky marked
-// nothing, its moving casters were not drawn and its opacity levels not built (audit S3,
-// S8). Its bound marks what asrShadowReceiversC.glsl marks for each point of it: the
-// cascades its points are read from, as asr_shadow_sun() picks them (the finest whose window
-// holds the point, and the next one in its blend band), with the filter's reach. Where reads
-// are redirected to a finer map, its opacity levels gate looks at these marks itself
-// (asrShadowOpacityMipsC.glsl). The shadow fit cleared the marks before this cull.
+// nothing and its moving casters were not drawn (audit S3, S8). Its bound marks what
+// asrShadowReceiversC.glsl marks for each point of it: the cascades its points are read
+// from, as asr_shadow_sun() picks them (the finest whose window holds the point, and the next
+// one in its blend band), with the filter's reach. The shadow fit cleared the marks before
+// this cull.
 void markTiles(ShadowViewsRef shadows, uint v, vec2 at, float reach, float tile)
 {
     const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
@@ -648,10 +646,8 @@ void addShadowGroup(ViewRef view, uint instanceIndex, uint groupId, uint views, 
 
 // A moving caster's views: where its footprint touches a tile some visible pixel reads
 // (asrShadowReceiversC.glsl), and where it is at least a texel wide: a smaller one casts
-// nothing that view can show. Receivers are marked with the depth filter's reach; `extra`
-// texels widen the caster's footprint by what the opacity filter reads beyond it, the same
-// test as wider marks, paid only by casters that write the opacity map.
-uint receiverViewsOf(ViewRef view, vec3 relative, float radius, float extra, uint candidates)
+// nothing that view can show. Receivers are marked with the depth filter's reach.
+uint receiverViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const float size = view.shadowResolution;
@@ -666,7 +662,7 @@ uint receiverViewsOf(ViewRef view, vec3 relative, float radius, float extra, uin
             continue;
         }
         const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
-        const float reach = radius / texel + extra;
+        const float reach = radius / texel;
         const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
         const int first = max(int(floor((at.y - reach) / tile)), 0);
         const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
@@ -720,9 +716,7 @@ uint castingViewsOf(ViewRef view, Instance instance, bool moving, vec3 relative,
 {
     // Only the cascades redrawn this frame (view.shadowDue): the others keep their maps as drawn.
     const uint inside = shadowViewsOf(view, relative, radius, candidates & view.shadowDue);
-    // Masked and blended casters also write the opacity map (the second round of the shadow draw).
-    const float extra = (instance.flags & (INSTANCE_MASKED | INSTANCE_BLENDED)) != 0u ? SHADOW_OPACITY_REACH - SHADOW_RECEIVER_REACH : 0.0;
-    return inside == 0u ? 0u : moving ? receiverViewsOf(view, relative, radius, extra, inside) : dirtyViewsOf(view, relative, radius, inside);
+    return inside == 0u ? 0u : moving ? receiverViewsOf(view, relative, radius, inside) : dirtyViewsOf(view, relative, radius, inside);
 }
 
 // One LOD's groups or clusters into the views of `views`.

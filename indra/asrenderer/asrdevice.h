@@ -114,9 +114,7 @@ struct ShadowInput
     float resolutionScale = 1.f;  // RenderShadowResolutionScale: see shadowMapSize() in asrscene.h
     float sunStep = 0.25f;        // ASRendererShadowSunStep, degrees: SHADOW_LIGHT_STEP; 0 follows the light every frame
     float interval = 30.f;        // ASRendererShadowInterval, milliseconds between shadow updates; 0 every frame
-    bool profileOpacityTiles = false; // standalone harness counts active mip workgroups
     float lodTexels = 2.f;        // ASRendererShadowLodTexels: GpuSceneView::shadowLodTexels
-    bool movingOpacity = true;    // ASRendererShadowMovingOpacity: false draws moving casters' depth round only
     float distance = 128.f;       // ASRendererShadowDistance, metres the cascades reach (at most the draw distance)
 };
 
@@ -174,7 +172,6 @@ struct SceneStats
     uint64_t shadowClusters = 0;      // static shadow list entries, redrawn into dirty tiles, every shadow view
     uint64_t shadowMovingClusters = 0; // moving ones, drawn every frame
     uint64_t shadowMovingKinds[SCENE_KINDS] = {}; // the same per kind (SCENE_KINDS order)
-    uint32_t opacityMipTiles = 0;       // active workgroups in the last completed frame with --shadow-tiles
     // --audit only: shadow casters' triangles, static [0] and moving [1], per cascade, and
     // those drawn into more than one cascade, once per further cascade (GpuSceneCounts).
     uint64_t shadowViewTriangles[2][4] = {};

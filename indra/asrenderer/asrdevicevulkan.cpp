@@ -78,21 +78,16 @@ constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
-constexpr VkFormat SHADOW_OPACITY_FORMAT = VK_FORMAT_R16G16_SFLOAT; // optical depth and its depth sum: asrShadowAlpha.glsl
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 25; // set 1, see createScene()
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 23; // set 1, see createScene()
+constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 8; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
-constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 21; // asrShadowShiftF.glsl's shadowCache
-constexpr uint32_t SCENE_BINDING_SUN_OPACITY = 22; // asrShadow.glsl's sunOpacity
-constexpr uint32_t SCENE_BINDING_OPACITY_CACHE = 23; // asrShadowShiftF.glsl's opacityCache
-constexpr uint32_t SCENE_BINDING_OPACITY_LEVELS = 24; // asrShadowOpacityMipsC.glsl's opacityAtlas, written
-constexpr uint32_t SCENE_BINDING_OPACITY_LEVELS_SAMPLED = 8; // asrShadow.glsl's sunOpacityLevels: the same atlas, read
 constexpr uint32_t SKY_FIRST_SAMPLED_BINDING = 15; // the sky's tables read through samplers: 15 to 18
-constexpr uint32_t SCENE_SAMPLED_BINDINGS = 10; // the depth, the sky's four tables, the sun's shadow and opacity, their caches, the opacity levels
+constexpr uint32_t SCENE_SAMPLED_BINDINGS = 7; // the depth, the sky's four tables, the sun's shadow and its cache
 
-// Set 1's sampled images: the depth, the sky's tables, the sun's shadow and opacity, their caches and the opacity levels. The rest are storage images.
+// Set 1's sampled images: the depth, the sky's tables, the sun's shadow and its cache. The rest are storage images.
 bool sceneBindingSampled(uint32_t binding)
 {
-    return binding == 3 || (binding >= SCENE_BINDING_SUN_SHADOW && binding <= SCENE_BINDING_OPACITY_CACHE) || binding == SCENE_BINDING_OPACITY_LEVELS_SAMPLED ||
+    return binding == 3 || binding == SCENE_BINDING_SHADOW_CACHE || binding == SCENE_BINDING_SUN_SHADOW ||
            (binding >= SKY_FIRST_SAMPLED_BINDING && binding < SKY_FIRST_SAMPLED_BINDING + 4);
 }
 
@@ -381,9 +376,7 @@ public:
         mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
         mShadowLodTexels = input.shadow.lodTexels;
         mShadowDistance = input.shadow.distance;
-        mShadowMovingOpacity = input.shadow.movingOpacity;
         mShadowInterval = input.shadow.interval;
-        mProfileOpacityTiles = input.shadow.profileOpacityTiles;
         mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
         if (input.camera && !ensureSceneTargets())
         {
@@ -1344,7 +1337,8 @@ private:
         bool depthEqualPasses = false; // as OpenGL's LEQUAL: at equal depth the later draw wins
         bool shadow = false;          // a shadow map: SHADOW_FORMAT, depth clamp, both sides; no fragment shader with a null name
         bool depthAlways = false;     // every fragment's depth is written, whatever was there
-        bool colorsOff = false;       // the targets are bound but not written (shadow depth with the opacity map)
+        bool colorsOff = false;       // the targets are bound but not written
+        float slopeBias = 0.f;        // depth bias times the triangle's depth slope (shadow casters: SHADOW_SLOPE_BIAS)
     };
 
     VkPipeline createSceneRasterPipeline(const char* vertexName, const char* fragmentName, VkFormat colorFormat, bool depth, std::string& error)
@@ -1383,6 +1377,8 @@ private:
             raster.polygonMode = VK_POLYGON_MODE_FILL;
             raster.cullMode = depth && !setup.shadow ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE; // OpenGL's shadows cast from both sides
             raster.depthClampEnable = setup.shadow;
+            raster.depthBiasEnable = setup.slopeBias != 0.f;
+            raster.depthBiasSlopeFactor = setup.slopeBias;
             raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
             raster.lineWidth = 1.f;
             VkPipelineMultisampleStateCreateInfo multisample{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
@@ -1526,7 +1522,10 @@ private:
         mResolvePipelines[1] = mResolvePipelines[0] ? createComputePipeline("asrSceneResolveSurfaceC", error) : VK_NULL_HANDLE;
         mResolvePipelines[2] = mResolvePipelines[1] ? createComputePipeline("asrSceneResolveTerrainC", error) : VK_NULL_HANDLE;
         static_assert(RESOLVE_KINDS == 3, "a pipeline per kind");
-        mVisibilityPipeline = mResolvePipelines[2] ?createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
+        mSunShadowPipelines[0] = mResolvePipelines[2] ? createComputePipeline("asrSunShadowSurfaceC", error) : VK_NULL_HANDLE;
+        mSunShadowPipelines[1] = mSunShadowPipelines[0] ? createComputePipeline("asrSunShadowTerrainC", error) : VK_NULL_HANDLE;
+        mSunShadowBlurPipeline = mSunShadowPipelines[1] ? createComputePipeline("asrSunShadowBlurC", error) : VK_NULL_HANDLE;
+        mVisibilityPipeline = mSunShadowBlurPipeline ? createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mMaskedPipeline = mVisibilityPipeline ? createSceneRasterPipeline("asrSceneMaskedV", "asrSceneMaskedF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mCompositePipeline = mMaskedPipeline ? createSceneRasterPipeline("asrSceneCompositeV", "asrSceneCompositeF", mSurfaceFormat.format, false, error) : VK_NULL_HANDLE;
         mBloomPipeline = mCompositePipeline ? createComputePipeline("asrSceneBloomC", error) : VK_NULL_HANDLE;
@@ -1546,10 +1545,9 @@ private:
         mResultImages[ResultDepth] = &mDepthImage;
         mResultImages[ResultSunShadow] = &mSunShadow;
         mResultImages[ResultShadowCache] = &mShadowCache;
-        mResultImages[ResultSunOpacity] = &mSunOpacity;
-        mResultImages[ResultOpacityCache] = &mOpacityCache;
-        mResultImages[ResultOpacityLevels] = &mOpacityLevels;
         mResultImages[ResultSunShadowMask] = &mContactMask;
+        mResultImages[ResultSunShadowScreen] = &mSunShadowScreen;
+        mResultImages[ResultSunShadowBlur] = &mSunShadowBlur;
         mResultImages[ResultSceneColor] = &mSceneColorImage;
         mResultImages[ResultBloom] = &mBloomImage;
         mResultImages[ResultMacOITMoments] = &mMacOIT.moments;
@@ -1641,34 +1639,26 @@ private:
     // frames, and the pipelines. The maps are made with the scene targets: createSunShadow().
     bool createShadows(std::string& error)
     {
-        // Every shadow draw binds the opacity map beside the depth; only the opacity pipeline and the shift write it.
+        // Depth only. Casters move away from the light (depth 1) by their slope (asrShadow.glsl's bias).
         RasterSetup setup;
-        setup.colors = { SHADOW_OPACITY_FORMAT };
-        setup.colorsOff = true;
         setup.depthTest = true;
         setup.depthWrite = true;
         setup.shadow = true;
+        setup.slopeBias = -SHADOW_SLOPE_BIAS;
         mShadowFitPipeline = createComputePipeline("asrShadowFitC", error);
         mShadowPipeline = mShadowFitPipeline ? createSceneRasterPipeline("asrShadowV", nullptr, setup, error) : VK_NULL_HANDLE;
         mShadowMaskedPipeline = mShadowPipeline ? createSceneRasterPipeline("asrShadowMaskedV", "asrShadowMaskedF", setup, error) : VK_NULL_HANDLE;
-        RasterSetup opacity = setup;
-        opacity.colorsOff = false;
-        opacity.depthWrite = false;
-        opacity.additive = true;
-        mShadowOpacityPipeline = mShadowMaskedPipeline ? createSceneRasterPipeline("asrShadowMaskedV", "asrShadowOpacityF", opacity, error) : VK_NULL_HANDLE;
         RasterSetup shift;
-        shift.colors = { SHADOW_OPACITY_FORMAT };
         shift.depthTest = true;
         shift.depthWrite = true;
         shift.shadow = true;
         shift.depthAlways = true; // every texel written, from the cache or empty
-        mShadowShiftPipeline = mShadowOpacityPipeline ? createSceneRasterPipeline("asrShadowShiftV", "asrShadowShiftF", shift, error) : VK_NULL_HANDLE;
+        mShadowShiftPipeline = mShadowMaskedPipeline ? createSceneRasterPipeline("asrShadowShiftV", "asrShadowShiftF", shift, error) : VK_NULL_HANDLE;
         mShadowReceiversPipeline = mShadowShiftPipeline ? createComputePipeline("asrShadowReceiversC", error) : VK_NULL_HANDLE;
         mShadowDemandPipeline = mShadowReceiversPipeline ? createComputePipeline("asrShadowDemandC", error) : VK_NULL_HANDLE;
         mContactSetupPipeline = mShadowDemandPipeline ? createComputePipeline("asrContactSetupC", error) : VK_NULL_HANDLE;
         mContactShadowsPipeline = mContactSetupPipeline ? createComputePipeline("asrContactShadowsC", error) : VK_NULL_HANDLE;
-        mShadowOpacityLevelsPipeline = mContactShadowsPipeline ? createComputePipeline("asrShadowOpacityMipsC", error) : VK_NULL_HANDLE;
-        if (!mShadowOpacityLevelsPipeline ||
+        if (!mContactShadowsPipeline ||
             !createBufferObject(mShadowViews, sizeof(GpuShadowViews), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "shadow views",
                                 MemoryCategory::Shadows, true) ||
             !createBufferObject(mContactShadows, CONTACT_SHADOWS_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
@@ -1695,11 +1685,7 @@ private:
         const VkImageUsageFlags read = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         const VkImageUsageFlags cache = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (!createShadowArray(mSunShadow, size, SHADOW_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | read, "sun shadow") ||
-            !createShadowArray(mShadowCache, size, SHADOW_FORMAT, cache, "shadow cache") ||
-            !createShadowArray(mSunOpacity, size, SHADOW_OPACITY_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | read, "sun opacity") ||
-            !createShadowArray(mOpacityCache, size, SHADOW_OPACITY_FORMAT, cache, "opacity cache") ||
-            !createShadowArray(mOpacityLevels, size, SHADOW_OPACITY_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, "opacity levels",
-                               shadowOpacityAtlasWidth(size), shadowOpacityAtlasHeight(size)))
+            !createShadowArray(mShadowCache, size, SHADOW_FORMAT, cache, "shadow cache"))
         {
             return false;
         }
@@ -1708,14 +1694,12 @@ private:
         return true;
     }
 
-    // `size` square, or `width` by `height` when given (the opacity levels' atlas).
-    bool createShadowArray(TargetImage& target, uint32_t size, VkFormat format, VkImageUsageFlags usage, const char* what, uint32_t width = 0,
-                           uint32_t height = 0)
+    // `size` square, a layer per cascade.
+    bool createShadowArray(TargetImage& target, uint32_t size, VkFormat format, VkImageUsageFlags usage, const char* what)
     {
-        width = width != 0 ? width : size;
-        height = height != 0 ? height : size;
-        const bool depth = format == SHADOW_FORMAT;
-        const uint64_t bytes = uint64_t(width) * height * SHADOW_CASCADES * (depth ? 2 : 4);
+        const uint32_t width = size;
+        const uint32_t height = size;
+        const uint64_t bytes = uint64_t(width) * height * SHADOW_CASCADES * 2;
         mMemoryBudget.reserveAnyway(MemoryCategory::Shadows, bytes);
         VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
         image.imageType = VK_IMAGE_TYPE_2D;
@@ -1739,7 +1723,7 @@ private:
         view.image = target.image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         view.format = format;
-        view.subresourceRange = { VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, SHADOW_CASCADES };
+        view.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, SHADOW_CASCADES };
         return check(vkCreateImageView(mDevice, &view, nullptr, &target.view), what);
     }
 
@@ -1761,9 +1745,6 @@ private:
     {
         destroyShadowArray(mSunShadow);
         destroyShadowArray(mShadowCache);
-        destroyShadowArray(mSunOpacity);
-        destroyShadowArray(mOpacityCache);
-        destroyShadowArray(mOpacityLevels);
         mSunShadowSize = 0;
     }
 
@@ -1778,17 +1759,16 @@ private:
         {
             destroyBuffer(spheres, MemoryCategory::Staging);
         }
-        for (VkPipeline pipeline : { mShadowFitPipeline, mShadowPipeline, mShadowMaskedPipeline, mShadowOpacityPipeline, mShadowShiftPipeline,
-                                     mShadowReceiversPipeline, mShadowDemandPipeline, mContactSetupPipeline, mContactShadowsPipeline,
-                                     mShadowOpacityLevelsPipeline })
+        for (VkPipeline pipeline : { mShadowFitPipeline, mShadowPipeline, mShadowMaskedPipeline, mShadowShiftPipeline, mShadowReceiversPipeline,
+                                     mShadowDemandPipeline, mContactSetupPipeline, mContactShadowsPipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
             {
                 vkDestroyPipeline(mDevice, pipeline, nullptr);
             }
         }
-        mShadowFitPipeline = mShadowPipeline = mShadowMaskedPipeline = mShadowOpacityPipeline = mShadowShiftPipeline = mShadowReceiversPipeline = VK_NULL_HANDLE;
-        mShadowDemandPipeline = mContactSetupPipeline = mContactShadowsPipeline = mShadowOpacityLevelsPipeline = VK_NULL_HANDLE;
+        mShadowFitPipeline = mShadowPipeline = mShadowMaskedPipeline = mShadowShiftPipeline = mShadowReceiversPipeline = VK_NULL_HANDLE;
+        mShadowDemandPipeline = mContactSetupPipeline = mContactShadowsPipeline = VK_NULL_HANDLE;
     }
 
     void destroyTarget(TargetImage& target)
@@ -1839,6 +1819,8 @@ private:
         destroyTarget(mVisibilityImage);
         destroyTarget(mDepthImage);
         destroyTarget(mContactMask);
+        destroyTarget(mSunShadowScreen);
+        destroyTarget(mSunShadowBlur);
         destroyTarget(mAuditImage);
         destroyTarget(mSceneColorImage);
         destroyTarget(mBloomImage);
@@ -1857,6 +1839,8 @@ private:
         if (!createTarget(mVisibilityImage, VISIBILITY_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "visibility buffer") ||
             !createTarget(mDepthImage, DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, 4, "depth buffer") ||
             !createTarget(mContactMask, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, "sun shadow mask") ||
+            !createTarget(mSunShadowScreen, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "sun shadow screen") ||
+            !createTarget(mSunShadowBlur, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "sun shadow blur") ||
             !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
                           { bloomAtlasWidth(mSceneExtent.width), bloomAtlasHeight(mSceneExtent.height) }) ||
@@ -1886,12 +1870,11 @@ private:
     {
         const VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   mSelectionTiles.view,  mDepthImage.view,
                                                           mMacOIT.moments.view,   mMacOIT.tailDepth.view, mMacOIT.color.view, mMacOIT.weights.view,
-                                                          mOpacityLevels.view,    mSceneColorImage.view,  mSelectionMask.view,
+                                                          mShadowCache.view,      mSceneColorImage.view,  mSelectionMask.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
-                                                          mBloomImage.view,       mSunShadow.view,        mShadowCache.view,
-                                                          mSunOpacity.view,       mOpacityCache.view,
-                                                          mOpacityLevels.view };
+                                                          mBloomImage.view,       mSunShadow.view,
+                                                          mSunShadowScreen.view,  mSunShadowBlur.view };
         VkDescriptorImageInfo images[SCENE_IMAGE_BINDINGS]{};
         VkWriteDescriptorSet writes[SCENE_IMAGE_BINDINGS]{};
         uint32_t count = 0;
@@ -2825,6 +2808,8 @@ private:
         destroyTarget(mVisibilityImage);
         destroyTarget(mDepthImage);
         destroyTarget(mContactMask);
+        destroyTarget(mSunShadowScreen);
+        destroyTarget(mSunShadowBlur);
         destroyTarget(mAuditImage);
         destroyTarget(mSceneColorImage);
         destroyTarget(mBloomImage);
@@ -2837,7 +2822,8 @@ private:
         destroySky();
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mResolvePipelines[0],
-                                     mResolvePipelines[1], mResolvePipelines[2], mCompositePipeline, mBloomPipeline, mSkinPipeline,
+                                     mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
+                                     mSunShadowBlurPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
@@ -4491,16 +4477,9 @@ private:
         depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depth.loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        VkRenderingAttachmentInfo opacity{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        opacity.imageView = mSunOpacity.view;
-        opacity.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        opacity.loadOp = depth.loadOp;
-        opacity.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo rendering{ VK_STRUCTURE_TYPE_RENDERING_INFO };
         rendering.renderArea = { { 0, 0 }, { mSunShadowSize, mSunShadowSize } };
         rendering.layerCount = SHADOW_CASCADES;
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachments = &opacity;
         rendering.pDepthAttachment = &depth;
         vkCmdBeginRendering(commands, &rendering);
 
@@ -4556,12 +4535,6 @@ private:
             region.extent = { mSunShadowSize, mSunShadowSize, 1 };
         }
         vkCmdCopyImage(mRecordCommands, mSunShadow.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mShadowCache.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions);
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            regions[i].srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            regions[i].dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        }
-        vkCmdCopyImage(mRecordCommands, mSunOpacity.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mOpacityCache.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions);
         return true;
     }
 
@@ -4578,29 +4551,16 @@ private:
         mScenePush.phase = phase;
         pushScene(commands);
         const uint64_t arguments = phase == SHADOW_DRAW_MOVING ? offsetof(GpuSceneCounts, shadowMoving) : offsetof(GpuSceneCounts, shadow);
-        // Every kind's depth first, then the kinds with holes again into the opacity map, tested
-        // against all that depth (asrShadowAlpha.glsl). Blended kinds cast through their alpha.
-        for (uint32_t round = 0; round < 2; ++round)
+        // Kinds with holes, masked and blended, are alpha tested (asrShadowAlpha.glsl).
+        for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
         {
-            if (round == 1 && phase == SHADOW_DRAW_MOVING && !mShadowMovingOpacity)
+            const bool solid = kind < SCENE_OPAQUE_KINDS && (kind & 2) == 0;
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, solid ? mShadowPipeline : mShadowMaskedPipeline);
+            for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
             {
-                mScenePush.phase = SHADOW_DRAW_MOVING_NO_TWINS; // only near and full detail avatars cast soft shadows
-                pushScene(commands);
-            }
-            for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
-            {
-                const bool solid = kind < SCENE_OPAQUE_KINDS && (kind & 2) == 0;
-                if (round == 1 && solid)
-                {
-                    continue;
-                }
-                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, round == 1 ? mShadowOpacityPipeline : solid ? mShadowPipeline : mShadowMaskedPipeline);
-                for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
-                {
-                    const uint32_t list = sceneList(kind, bucket);
-                    vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, offsetof(ScenePush, list), sizeof(list), &list);
-                    vkCmdDrawIndirect(commands, mSceneCounts.buffer, arguments + list * sizeof(GpuDrawArguments), 1, sizeof(GpuDrawArguments));
-                }
+                const uint32_t list = sceneList(kind, bucket);
+                vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, offsetof(ScenePush, list), sizeof(list), &list);
+                vkCmdDrawIndirect(commands, mSceneCounts.buffer, arguments + list * sizeof(GpuDrawArguments), 1, sizeof(GpuDrawArguments));
             }
         }
         vkCmdEndRendering(commands);
@@ -4627,6 +4587,43 @@ private:
             vkCmdDispatch(commands, (pyramidLevelSize(mSceneExtent.width, coarsest) + PYRAMID_GROUP_SIZE - 1) / PYRAMID_GROUP_SIZE,
                           (pyramidLevelSize(mSceneExtent.height, coarsest) + PYRAMID_GROUP_SIZE - 1) / PYRAMID_GROUP_SIZE, 1);
         }
+        return true;
+    }
+
+    // The maps' shadow per opaque pixel, over the resolve's surface and terrain tiles.
+    bool passSunShadow()
+    {
+        VkCommandBuffer commands = mRecordCommands;
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        pushScene(commands);
+        for (uint32_t kind = 1; kind < RESOLVE_KINDS; ++kind) // RESOLVE_KIND_SURFACE, RESOLVE_KIND_TERRAIN
+        {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mSunShadowPipelines[kind - 1]);
+            vkCmdDispatchIndirect(commands, mResolveTiles.buffer, kind * 16);
+        }
+        return true;
+    }
+
+    // The disc's grain blurred (asrSunShadowBlurC.glsl): along x into the blur image, then y back.
+    bool passSunShadowBlur()
+    {
+        VkCommandBuffer commands = mRecordCommands;
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mSunShadowBlurPipeline);
+        for (uint32_t phase = 0; phase < 2; ++phase)
+        {
+            if (phase == 1)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            }
+            mScenePush.phase = phase;
+            pushScene(commands);
+            vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
+        }
+        mScenePush.phase = 0;
         return true;
     }
 
@@ -4775,21 +4772,6 @@ private:
         mGraph.setBody(PassShadowDraw, [this]() { return passShadowDraw(SHADOW_DRAW_STATIC); });
         mGraph.setBody(PassShadowStore, [this]() { return passShadowStore(); });
         mGraph.setBody(PassShadowMoving, [this]() { return passShadowDraw(SHADOW_DRAW_MOVING); });
-        mGraph.setBody(PassShadowOpacityLevels, [this]()
-        {
-            if (mSunShadowSize < SHADOW_OPACITY_TILE)
-            {
-                return true; // no shadows: nothing reads them
-            }
-            VkCommandBuffer commands = mRecordCommands;
-            const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mShadowOpacityLevelsPipeline);
-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
-            mScenePush.phase = mProfileOpacityTiles ? 1u : 0u;
-            pushScene(commands);
-            vkCmdDispatch(commands, mSunShadowSize / SHADOW_OPACITY_TILE, mSunShadowSize / SHADOW_OPACITY_TILE, SHADOW_CASCADES);
-            return true;
-        });
         mGraph.setBody(PassGroupsLate, [this]() { return passCull(CULL_GROUPS_LATE); });
         mGraph.setBody(PassAuditGroups, [this]() { return passCull(CULL_GROUPS_AUDIT); });
         mGraph.setBody(PassDrawEarly, [this]() { return passDraw(mVisibilityImage.view, offsetof(GpuSceneCounts, early), false, false); });
@@ -4814,6 +4796,8 @@ private:
             return true;
         });
         mGraph.setBody(PassClassify, [this]() { return passClassify(); });
+        mGraph.setBody(PassSunShadow, [this]() { return passSunShadow(); });
+        mGraph.setBody(PassSunShadowBlur, [this]() { return passSunShadowBlur(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
@@ -4862,7 +4846,6 @@ private:
             mSceneFrameStats.lateClusters = 0;
             mSceneFrameStats.shadowClusters = 0;
             mSceneFrameStats.shadowMovingClusters = 0;
-            mSceneFrameStats.opacityMipTiles = counts->opacityMipTiles;
             for (uint32_t list = 0; list < SCENE_LISTS; ++list)
             {
                 mSceneFrameStats.earlyClusters += counts->early[list].instanceCount;
@@ -5472,9 +5455,6 @@ private:
     std::vector<uint32_t> mFreshDemandSlots; // slots given a new image since the last demand pass
     TargetImage mSunShadow;  // a depth layer per cascade, mSunShadowSize across
     TargetImage mShadowCache; // the same, static casters alone, kept between frames
-    TargetImage mSunOpacity;   // partly covering casters per cascade (asrShadowAlpha.glsl), drawn with the depth
-    TargetImage mOpacityCache; // the same, static casters alone
-    TargetImage mOpacityLevels; // mSunOpacity's levels 1 to 5, an atlas per cascade (asrShadowOpacityMipsC.glsl)
     GpuBuffer mInstanceLods;  // GpuSceneView::instanceLods, then lodProposals and shadowReach
     uint32_t mInstanceWords = 0; // each of the three tables' room
     bool mLodReset = true;
@@ -5484,7 +5464,6 @@ private:
     VkPipeline mShadowDemandPipeline = VK_NULL_HANDLE;
     VkPipeline mContactSetupPipeline = VK_NULL_HANDLE;
     VkPipeline mContactShadowsPipeline = VK_NULL_HANDLE;
-    VkPipeline mShadowOpacityLevelsPipeline = VK_NULL_HANDLE; // the opacity map's coarser levels
     GpuBuffer mContactShadows; // ContactShadowsRef: the contact shadow pass's work list
     bool mShadowReset = true; // new maps: the views buffer is cleared, so every cascade is redrawn
     uint32_t mSunShadowSize = 0;
@@ -5493,11 +5472,9 @@ private:
     float mShadowLightStep = 1.f;   // GpuSceneView::shadowLightStep
     float mShadowLodTexels = 2.f;   // GpuSceneView::shadowLodTexels
     float mShadowDistance = 128.f;  // ASRendererShadowDistance: fillShadowView()
-    bool mShadowMovingOpacity = true; // ShadowInput::movingOpacity
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
-    bool mProfileOpacityTiles = false;
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update
     uint32_t mShadowDue = (1u << SHADOW_CASCADES) - 1u; // GpuSceneView::shadowDue, this frame
     std::vector<float> mShadowGathered; // stale spheres since the last update
@@ -5505,7 +5482,6 @@ private:
     VkPipeline mShadowFitPipeline = VK_NULL_HANDLE;
     VkPipeline mShadowPipeline = VK_NULL_HANDLE;
     VkPipeline mShadowMaskedPipeline = VK_NULL_HANDLE;
-    VkPipeline mShadowOpacityPipeline = VK_NULL_HANDLE; // partly covering texels into the opacity map
     MappedBuffer mSceneCountsTemplate;
     MappedBuffer mSceneViews[FRAMES_IN_FLIGHT];
     MappedBuffer mSceneStaging[FRAMES_IN_FLIGHT];
@@ -5563,6 +5539,10 @@ private:
     TargetImage mVisibilityImage;
     TargetImage mDepthImage;
     TargetImage mContactMask; // the sun shadow mask: contact shadows, R8
+    TargetImage mSunShadowScreen; // the maps' shadow per opaque pixel and its blur radius, RG8 (asrSunShadowBlurC.glsl)
+    TargetImage mSunShadowBlur;   // the blur's pass along x
+    VkPipeline mSunShadowPipelines[2] = {}; // surface and terrain tiles (asrSunShadowSurfaceC, asrSunShadowTerrainC)
+    VkPipeline mSunShadowBlurPipeline = VK_NULL_HANDLE;
     TargetImage mAuditImage;
     TargetImage mSceneColorImage; // the opaque image, then Mac OIT's result in place
     TargetImage mBloomImage; // set 1 binding 19, see asrBloom.glsl

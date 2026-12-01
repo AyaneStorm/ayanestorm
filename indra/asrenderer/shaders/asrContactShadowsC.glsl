@@ -5,7 +5,7 @@
  * the maps' bias leaves above every receiver (asrShadow.glsl), where small things on a table
  * lose their shadow's foot. Farther blockers are the maps' alone, with PCSS edges: a fixed
  * 6 cm reach (once the hair push) shadowed faces in a high sun with hard patches under the
- * brows and nose (user's capture, 27 November 2026). Hair casts through the opacity maps.
+ * brows and nose (user's capture, 27 November 2026). Hair casts alpha tested into the maps.
  * Only what is in the depth casts: blended surfaces (Mac OIT) do not.
  *
  * One group follows one ray across one band (asrContactShadows.glsl). The ray's own depth
@@ -112,17 +112,23 @@ void main()
     const vec3 relative = eye.x * view.viewRows[0].xyz + eye.y * view.viewRows[1].xyz + eye.z * view.viewRows[2].xyz;
     ExposureRef e = ExposureRef(view.exposure);
     const vec3 toLight = work.light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;
-    // The bias of the cascade the resolve reads here, as it moves a receiver (SHADOW_NORMAL_OFFSET
-    // texels along its normal, SHADOW_DEPTH_BIAS in depth), and a texel more for its filter.
-    // asr_shadow_sun() takes the first cascade whose usable window (shadowPlace(): the map less
-    // SHADOW_FILTER_MARGIN) holds the moved point, and within SHADOW_BLEND of that window's
-    // edge the next one too. The normal is not known here, so the window is tested both ways
-    // by the offset: a cascade the resolve may skip or blend gives the next one's larger bias
-    // (review P2, 28 November: the raw map edge kept the finer reach in a band at the blend).
+    // The bias of the cascade the resolve reads here, as it moves a receiver (shadowPlace(): the
+    // narrowest filter's radius and a texel along its normal, SHADOW_DEPTH_BIAS in depth), and
+    // a texel more for its filter. asr_shadow_sun() picks the cascade by depth along the view
+    // against the splits, the next one over the last SHADOW_SPLIT_BLEND of a slice, and the next
+    // one again where the moved point leaves the usable window. The normal is not known here,
+    // so the window is tested with the largest offset: a cascade the resolve may skip or blend
+    // gives the next one's larger bias (review P2, 28 November).
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const float resolution = view.shadowResolution;
-    float texel = CONTACT_REACH_MAX / CONTACT_BIAS_TEXELS;
-    for (uint i = 0u; i < shadows.count; ++i)
+    const float viewDepth = dot(relative, normalize(view.planes[4].xyz));
+    float texel = CONTACT_REACH_MAX;
+    uint i = 0u;
+    while (i + 1u < shadows.count && viewDepth >= shadows.splits[i])
+    {
+        ++i;
+    }
+    for (; i < shadows.count; ++i)
     {
         const vec4 clip = shadows.views[i].viewProjection * vec4(relative, 1.0);
         if (clip.z < 0.0)
@@ -136,11 +142,12 @@ void main()
         {
             continue; // skipped whatever the normal
         }
-        const bool next = window - SHADOW_NORMAL_OFFSET < SHADOW_BLEND * resolution && i + 1u < shadows.count;
+        const float start = i == 0u ? 0.0 : shadows.splits[i - 1u];
+        const bool next = (window - SHADOW_NORMAL_OFFSET < 0.0 || viewDepth > mix(shadows.splits[i], start, SHADOW_SPLIT_BLEND)) && i + 1u < shadows.count;
         texel = shadows.views[next ? i + 1u : i].lightDirection.w;
         break;
     }
-    float reach = min(CONTACT_BIAS_TEXELS * texel, CONTACT_REACH_MAX);
+    float reach = min((clamp(SHADOW_MIN_RADIUS / texel, 1.0, SHADOW_MIN_RADIUS_TEXELS) + CONTACT_BIAS_TEXELS) * texel, CONTACT_REACH_MAX);
     const float endAlong = here - reach * dot(toLight, view.viewRows[2].xyz);
     // A ray towards the camera stops halfway to it.
     if (endAlong < 0.5 * here)

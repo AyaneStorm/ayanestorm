@@ -182,7 +182,7 @@ inline asr::GeometryData build(const Mesh& mesh, const asr::GeometryBox* box = n
 // scanned figure, millimetres). Read into metres, Z up, turned to face `front` (x, y), feet at
 // 0, quads split, smooth normals. `bald` is set for a 'body' group (no hair of its own).
 // False when the file cannot be read or holds no faces.
-inline bool loadBody(const std::string& path, const float front[2], float scale, Mesh& mesh, bool& bald)
+inline bool loadBody(const std::string& path, const float front[2], float scale, Mesh& mesh, bool& bald, std::vector<Mesh>* full = nullptr)
 {
     FILE* file = std::fopen(path.c_str(), "rb");
     if (!file)
@@ -282,11 +282,20 @@ inline bool loadBody(const std::string& path, const float front[2], float scale,
         }
     }
 
-    // One vertex per position and uv pair.
+    // One vertex per position and uv pair. With `full` given, a mesh that fills its 16-bit
+    // indices goes there whole and the next triangle starts another (a hair mesh's 274,000
+    // vertices); `mesh` is then the last.
     std::map<std::pair<uint32_t, uint32_t>, uint16_t> unique;
     mesh = Mesh();
-    for (const std::array<uint32_t, 2>& corner : corners)
+    for (size_t i = 0; i < corners.size(); ++i)
     {
+        const std::array<uint32_t, 2>& corner = corners[i];
+        if (full && i % 3 == 0 && mesh.vertices.size() + 3 > 0xFFFFu)
+        {
+            full->push_back(std::move(mesh));
+            mesh = Mesh();
+            unique.clear();
+        }
         const auto key = std::make_pair(corner[0], corner[1]);
         auto found = unique.find(key);
         if (found == unique.end())
@@ -757,8 +766,12 @@ public:
     // over the shoulders. Body and hair sway a few millimetres every frame (updateCloseup()),
     // caster and receiver moving together as an avatar's. `camera` gets an eye 0.35 m in front
     // of the upper chest and its target. `scale`: metres per unit of the file (loadBody()).
-    // False when the body cannot be read.
-    bool addCloseup(asr::TextureQueue& textures, const float sun[3], const std::string& bodyPath, float scale, float camera[6])
+    // `hairPath` and `hairTexture` (--closeup-hair): a hair mesh in metres, crown up, facing as
+    // the body file does, and its square texture as raw RGBA, in place of the locks: its crown
+    // 1 cm over the head's top, centred on the head, masked at 0.5 as SL hair often is.
+    // False when the body or a given hair cannot be read.
+    bool addCloseup(asr::TextureQueue& textures, const float sun[3], const std::string& bodyPath, float scale, const std::string& hairPath,
+                    const std::string& hairTexture, float camera[6])
     {
         const float top = 200.1f;
         const float flatLength = std::max(std::sqrt(sun[0] * sun[0] + sun[1] * sun[1]), 1e-6f);
@@ -841,7 +854,76 @@ public:
         skin.texture = filled(textures, 4, [](uint32_t, uint32_t) { return 0xFF5A82B4u; }); // a warm skin tone, ABGR
         mCloseSkin = mScene.addMaterial(skin);
         mCloseBodyInstance = mScene.addInstance(instanceDesc(mCloseBody, mCloseSkin, mCloseBase[0], mCloseBase[1], mCloseBase[2], 1.f, 1.f, 1.f, 0));
-        mCloseLocksOn = bald;
+        if (!hairPath.empty())
+        {
+            std::vector<Mesh> hairMeshes(1);
+            bool unused = false;
+            std::vector<uint32_t> pixels;
+            if (FILE* file = std::fopen(hairTexture.c_str(), "rb"))
+            {
+                std::fseek(file, 0, SEEK_END);
+                pixels.resize(size_t(std::ftell(file)) / 4);
+                std::fseek(file, 0, SEEK_SET);
+                pixels.resize(std::fread(pixels.data(), 4, pixels.size(), file));
+                std::fclose(file);
+            }
+            const uint32_t side = uint32_t(std::sqrt(double(pixels.size())));
+            Mesh last;
+            if (side == 0 || side * side != pixels.size() || !loadBody(hairPath, f, 1.f, last, unused, &hairMeshes))
+            {
+                return false;
+            }
+            hairMeshes.front() = std::move(last); // the first slot was a placeholder
+            std::rotate(hairMeshes.begin(), hairMeshes.begin() + 1, hairMeshes.end());
+            // Its top 15 cm, centred on the head's top band; its crown 1 cm over the head. The
+            // crown is taken from the bulk (99.5 % of vertices below it): an exported hair can
+            // carry a few stray points far off (96 at its origin, 60 cm over the crown).
+            std::vector<float> heights;
+            for (const Mesh& mesh : hairMeshes)
+            {
+                for (const asr::SceneVertex& vertex : mesh.vertices)
+                {
+                    heights.push_back(vertex.position[2]);
+                }
+            }
+            if (heights.empty())
+            {
+                return false;
+            }
+            const size_t crown = std::min(heights.size() - 1, size_t(double(heights.size()) * 0.995));
+            std::nth_element(heights.begin(), heights.begin() + crown, heights.end());
+            const float hairTop = heights[crown];
+            double sum[2] = { 0.0, 0.0 };
+            uint32_t count = 0;
+            for (const Mesh& mesh : hairMeshes)
+            {
+                for (const asr::SceneVertex& vertex : mesh.vertices)
+                {
+                    if (vertex.position[2] >= hairTop - 0.15f && vertex.position[2] <= hairTop + 0.02f)
+                    {
+                        sum[0] += vertex.position[0];
+                        sum[1] += vertex.position[1];
+                        ++count;
+                    }
+                }
+            }
+            mCloseHairOffset[0] = mCloseHead[0] - float(sum[0] / std::max(count, 1u));
+            mCloseHairOffset[1] = mCloseHead[1] - float(sum[1] / std::max(count, 1u));
+            mCloseHairOffset[2] = mCloseHeight + 0.01f - hairTop;
+            asr::MaterialDesc strands;
+            strands.texture = filled(textures, side, [&pixels, side](uint32_t x, uint32_t y) { return pixels[size_t(y) * side + x]; });
+            strands.alphaCutoff = 0.5f;
+            mCloseHairMaterial = mScene.addMaterial(strands);
+            for (const Mesh& mesh : hairMeshes)
+            {
+                if (!mesh.indices.empty())
+                {
+                    mCloseHairMeshes.push_back(mScene.addGeometry(build(mesh)));
+                    mCloseHairInstances.push_back(mScene.addInstance(instanceDesc(mCloseHairMeshes.back(), mCloseHairMaterial, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 0)));
+                }
+            }
+        }
+        mCloseLocksOn = bald && hairPath.empty();
         for (uint32_t lock = 0; lock < CLOSE_LOCKS && bald; ++lock)
         {
             for (uint32_t face = 0; face < 6; ++face)
@@ -876,6 +958,14 @@ public:
         const float front = 0.002f * std::sin(1.3f * seconds + 0.5f);
         mScene.setInstance(mCloseBodyInstance, instanceDesc(mCloseBody, mCloseSkin, mCloseBase[0] + f[0] * front + s[0] * side,
                                                             mCloseBase[1] + f[1] * front + s[1] * side, mCloseBase[2], 1.f, 1.f, 1.f, 0));
+        for (size_t i = 0; i < mCloseHairInstances.size(); ++i)
+        {
+            // The hair moves with the head.
+            mScene.setInstance(mCloseHairInstances[i],
+                               instanceDesc(mCloseHairMeshes[i], mCloseHairMaterial, mCloseBase[0] + mCloseHairOffset[0] + f[0] * front + s[0] * side,
+                                            mCloseBase[1] + mCloseHairOffset[1] + f[1] * front + s[1] * side, mCloseBase[2] + mCloseHairOffset[2], 1.f,
+                                            1.f, 1.f, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_MASKED));
+        }
         const auto at = [&](float alongFront, float alongSide, float up, float out[3])
         {
             for (int i = 0; i < 2; ++i)
@@ -1486,6 +1576,10 @@ private:
     uint32_t mCloseSkin = 0;
     uint32_t mCloseLocks[CLOSE_LOCKS][6]{};
     uint32_t mCloseHair = 0;
+    std::vector<uint32_t> mCloseHairMeshes; // --closeup-hair: its geometries (16-bit pieces), material and instances
+    uint32_t mCloseHairMaterial = 0;
+    std::vector<uint32_t> mCloseHairInstances;
+    float mCloseHairOffset[3]{};     // from the body's base, to sit on its head
     float mLastSwap = 0.f;
     uint32_t mTube = 0;
     uint32_t mSkin = 0;

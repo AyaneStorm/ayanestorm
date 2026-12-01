@@ -15,6 +15,7 @@
  *                   [--screenshot FILE [SECONDS]] the presented frame as a PNG, at 3 s by default
  *                   [--closeup BODY]     a human body close-up for the sun shadows (BODY: an OBJ, Y up, facing +Z), on its own camera
  *                   [--closeup-scale S]  metres per unit of that OBJ: 0.1 by default (MakeHuman), 0.001 for a scan in millimetres
+ *                   [--closeup-hair OBJ RGBA] hair on that body: a mesh in metres, crown up, and its square texture as raw RGBA
  *                   [--step SECONDS]     scene time per frame, so --frames captures compare run to run
  *                   [--sun-elevation DEG] after --sky: its sun at this elevation
  *                   [--sunrise FROM TO STEP DIR] after --sky: one run, the sun from FROM to TO
@@ -23,7 +24,6 @@
  *                   [--adaptation K]     ASRendererExposureAdaptation
  *                   [--exposure K]       RenderExposure, to lift a faint sky into view
  *                   [--edge-aa]          enable native spatial antialiasing
- *                   [--shadow-tiles]     count active opacity mip workgroups in the last frame
  *                   [--expect-cull-overflow] accept an intentional draw/shadow list overflow in a test shader
  *                   [--shadow-pool-limit N] cap the shadow list pool at N entries: updates leave cascades out
  *                   [--moon-maps DIR]    the viewer's moon maps as raw RGBA: a lit sphere moon
@@ -126,6 +126,8 @@ bool sContactTest = false; // --contact-test: small things on a platform 200 m u
 bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
 std::string sCloseupBody;  // the body OBJ (MakeHuman base mesh, e.g. anny/src/anny/data/mpfb2/3dobjs/base.obj)
 float sCloseupScale = 0.1f; // --closeup-scale S: metres per unit of that OBJ (MakeHuman: decimetres; a scan in millimetres: 0.001)
+std::string sCloseupHair;  // --closeup-hair OBJ RGBA: a hair mesh in metres, crown up, and its texture as raw RGBA (square)
+std::string sCloseupHairTexture;
 float sSceneStep = 0.f;    // --step SECONDS: scene time advances this much per frame, so captures compare frame for frame
 std::string sMoonMaps;  // --moon-maps DIR
 asr::ToneInput sTone;   // the sky's, as the viewer sets it (--sky starley)
@@ -3484,7 +3486,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         if (sCloseup)
         {
             float camera[6];
-            if (!city->addCloseup(device->textures(), sSky.sunDirection, sCloseupBody, sCloseupScale, camera))
+            if (!city->addCloseup(device->textures(), sSky.sunDirection, sCloseupBody, sCloseupScale, sCloseupHair, sCloseupHairTexture, camera))
             {
                 fprintf(stderr, "--closeup: cannot read a body from %s\n", sCloseupBody.c_str());
                 return 1;
@@ -3711,13 +3713,6 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                stats.instances, stats.triangles / 1e6, (unsigned long long)stats.earlyClusters, (unsigned long long)stats.lateClusters,
                (unsigned long long)stats.shadowClusters, (unsigned long long)stats.shadowMovingClusters,
                (unsigned long long)stats.retestEntries, (unsigned long long)stats.groupEntries, stats.chunks, (unsigned long long)stats.pendingGeometries);
-        if (sShadow.profileOpacityTiles)
-        {
-            // One 32x32 RG16F source block, then five levels from 16x16 down to 1x1.
-            const double tiles = stats.opacityMipTiles;
-            printf("opacity mip tiles: %u, %.2f MiB nominal read, %.2f MiB nominal written in last frame\n", stats.opacityMipTiles,
-                   tiles * 4096.0 / (1024.0 * 1024.0), tiles * 1364.0 / (1024.0 * 1024.0));
-        }
         if (audit)
         {
             // D1 (shadows doc): how many caster triangles each cascade draws, and how many of
@@ -3947,6 +3942,11 @@ int main(int argc, char** argv)
         {
             sCloseupScale = std::stof(argv[++i]);
         }
+        else if (arg == "--closeup-hair" && i + 2 < argc)
+        {
+            sCloseupHair = argv[++i];
+            sCloseupHairTexture = argv[++i];
+        }
         else if (arg == "--step" && i + 1 < argc)
         {
             sSceneStep = std::stof(argv[++i]);
@@ -4029,10 +4029,6 @@ int main(int argc, char** argv)
         {
             sShadow.detail = uint32_t(std::stoul(argv[++i])); // RenderShadowDetail
         }
-        else if (arg == "--shadow-tiles")
-        {
-            sShadow.profileOpacityTiles = true;
-        }
         else if (arg == "--shadow-scale" && i + 1 < argc)
         {
             sShadow.resolutionScale = std::stof(argv[++i]); // RenderShadowResolutionScale
@@ -4056,10 +4052,6 @@ int main(int argc, char** argv)
         else if (arg == "--shadow-chain")
         {
             asrtest::gShadowChain = true;
-        }
-        else if (arg == "--no-moving-opacity")
-        {
-            sShadow.movingOpacity = false; // ASRendererShadowMovingOpacity off
         }
         else if (arg == "--sun-elevation" && i + 1 < argc)
         {

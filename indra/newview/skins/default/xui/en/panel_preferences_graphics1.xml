@@ -377,6 +377,41 @@
            name="ShadowUpdates10"
            value="100"/>
         </combo_box>
+        <!-- New renderer: how far sun shadows reach (ASRendererShadowDistance). -->
+        <text
+         type="string"
+         length="1"
+         top_pad="4"
+         follows="top|left"
+         height="12"
+         width="185"
+         layout="topleft"
+         left_delta="-5"
+         name="shadow_distance_label"
+         tool_tip="New renderer: how far from the camera sun and moon shadows reach. Shorter gives sharper shadows near you; never farther than the draw distance.">
+          Shadow distance (new renderer):
+        </text>
+        <combo_box
+         control_name="ASRendererShadowDistance"
+         height="23"
+         layout="topleft"
+         left_delta="5"
+         top_pad="3"
+         name="ShadowDistance"
+         width="185">
+          <combo_box.item
+           label="64 m"
+           name="ShadowDistance64"
+           value="64"/>
+          <combo_box.item
+           label="128 m"
+           name="ShadowDistance128"
+           value="128"/>
+          <combo_box.item
+           label="256 m"
+           name="ShadowDistance256"
+           value="256"/>
+        </combo_box>
         <!-- </AS:Chanayane> -->
         <text
          type="string"

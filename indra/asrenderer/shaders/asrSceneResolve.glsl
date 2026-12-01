@@ -35,6 +35,41 @@ float contactShadow(ivec2 pixel)
     return contactInRange(max(stored, 0.0) / view.projection.z) ? imageLoad(contactMask, pixel).r : 1.0;
 }
 
+// The maps' shadow on screen: r the shadowing light's share, g the blur radius over
+// SUN_SHADOW_BLUR_MAX pixels (0: nothing to blur). The shadow pass (RESOLVE_SHADOW, this file
+// stopped at the surface's normal) writes it, asrSunShadowBlurC.glsl blurs the disc's grain,
+// and the resolve reads it.
+#ifdef RESOLVE_SHADOW
+layout(set = 1, binding = 21, rg8) uniform writeonly image2D sunShadowScreen;
+
+void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 seen)
+{
+    ViewRef view = ViewRef(push.view);
+    gShadowPath = 0u;
+    const uint light = ShadowViewsRef(view.shadowViews).light;
+    const vec2 both = unlit ? vec2(1.0) : sunMoonShadow(relative, normal, seen);
+    const float reaching = light == SHADOW_LIGHT_MOON ? both.y : both.x;
+    float radius = 0.0;
+    if (gShadowPath == 2u)
+    {
+        // The disc's pattern turns once per shadow texel: blur over about two of them on screen.
+        const float pixelMetres = 2.0 * length(relative) / (view.projection.y * view.pixelSize.y);
+        radius = clamp(2.0 * gShadowTexel / pixelMetres, 1.0, SUN_SHADOW_BLUR_MAX);
+    }
+    imageStore(sunShadowScreen, pixel, vec4(reaching, radius / SUN_SHADOW_BLUR_MAX, 0.0, 0.0));
+}
+#else
+layout(set = 1, binding = 21, rg8) uniform readonly image2D sunShadowScreen;
+
+// sunMoonShadow()'s pair, from the blurred screen shadow.
+vec2 screenSunShadow(ivec2 pixel)
+{
+    const uint light = ShadowViewsRef(ViewRef(push.view).shadowViews).light;
+    const float reaching = imageLoad(sunShadowScreen, pixel).r;
+    return light == SHADOW_LIGHT_SUN ? vec2(reaching, 1.0) : light == SHADOW_LIGHT_MOON ? vec2(1.0, reaching) : vec2(1.0);
+}
+#endif
+
 vec4 sampleBits(ivec2 pixel, uint bits, vec2 uv, vec2 uvDx, vec2 uvDy); // below
 
 // A sun or moon image: a square of half side `radius` facing the camera, its top towards
@@ -443,11 +478,13 @@ layout(buffer_reference, std430) buffer GuardRef
 
 void reject(ivec2 pixel, uint bit, uint value)
 {
+#ifndef RESOLVE_SHADOW // the resolve reports and paints the same pixel; the shadow pass writes no colour
     GuardRef guard = GuardRef(push.output_counts + GUARD_OFFSET);
     atomicOr(guard.bits, bit);
     atomicAdd(guard.pixels, 1u);
     atomicMax(guard.value, value);
     imageStore(sceneColor, pixel, vec4(1.0, 0.0, 1.0, 0.0));
+#endif
 }
 
 // A texture by its bits (see uiTextureBits()), with the steps of its UVs one pixel across and down.
@@ -680,7 +717,9 @@ void main()
     vec4 color;
     vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0); // a flat normal map, glossiness kept
     vec4 specularSample = vec4(1.0);            // no specular map: white
-#if RESOLVE_KIND == 2 // RESOLVE_KIND_TERRAIN
+#ifdef RESOLVE_SHADOW
+    color = vec4(1.0); // the shadow pass reads no texture
+#elif RESOLVE_KIND == 2 // RESOLVE_KIND_TERRAIN
     {
         // Ground: its position in region metres places the layers, and its UVs blend them.
         const mat3 region = mat3(packedPosition(cluster.positions, i0) * material.planarScale + material.planarOffset,
@@ -754,7 +793,13 @@ void main()
     // Fullbright shows no lit colour (shadeLegacy()); the debug views still show its shadow.
     const bool unlit = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u && view.debugView == 0u;
 #endif
-    vec2 shadow = unlit ? vec2(1.0) : sunMoonShadow(surfacePoint - view.camera.xyz, worldNormal, seen); // the surface's own normal, before maps
+#ifdef RESOLVE_SHADOW
+    storeSunShadow(pixel, unlit, surfacePoint - view.camera.xyz, worldNormal, seen); // the surface's own normal, before maps
+    return;
+    vec2 shadow = vec2(1.0); // the rest is never reached here, but compiled
+#else
+    vec2 shadow = unlit ? vec2(1.0) : screenSunShadow(pixel);
+#endif
     {
         const uint light = ShadowViewsRef(view.shadowViews).light;
         const float reaching = light == SHADOW_LIGHT_SUN ? shadow.x : shadow.y;
@@ -833,8 +878,8 @@ void main()
     }
     else if (view.debugView == DEBUG_VIEW_SHADOW_PATH)
     {
-        // asr_shadow_sun()'s path for the finest cascade read: green the box alone, yellow the
-        // box with high blockers about, magenta the disc; as bright as the light let through.
+        // asr_shadow_sun()'s path for the last cascade read: green no blocker near, yellow the
+        // tent, magenta the disc; as bright as the light let through.
         gShadowPath = 0u;
         const float through = asr_shadow_sun(surfacePoint - view.camera.xyz, surfaceNormal);
         const vec3 paths[3] = vec3[](vec3(0.1, 1.0, 0.1), vec3(1.0, 1.0, 0.1), vec3(1.0, 0.1, 1.0));

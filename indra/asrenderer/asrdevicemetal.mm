@@ -321,9 +321,7 @@ public:
             mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
             mShadowLodTexels = input.shadow.lodTexels;
             mShadowDistance = input.shadow.distance;
-            mShadowMovingOpacity = input.shadow.movingOpacity;
             mShadowInterval = input.shadow.interval;
-            mProfileOpacityTiles = input.shadow.profileOpacityTiles;
             mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
             useAnisotropy(slot, input.anisotropy);
             if (input.camera && !recordScene(commands, slot, *input.camera, worldWidth, worldHeight, input.audit, input.overlay))
@@ -673,26 +671,13 @@ private:
         return pipeline;
     }
 
-    // Every shadow draw binds the opacity map beside the depth (asrShadowAlpha.glsl): depth
-    // pipelines leave it, the opacity pipeline adds to it, the shift writes it.
-    enum class ShadowOpacity { Off, Add, Write };
-    id<MTLRenderPipelineState> createShadowPipeline(id<MTLFunction> vertex, id<MTLFunction> fragment, ShadowOpacity opacity, std::string& error)
+    // Depth only; the casters' slope bias is set on the encoder (passShadowDraw()).
+    id<MTLRenderPipelineState> createShadowPipeline(id<MTLFunction> vertex, id<MTLFunction> fragment, std::string& error)
     {
         MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
         descriptor.vertexFunction = vertex;
         descriptor.fragmentFunction = fragment; // nil: depth only
         descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth16Unorm;
-        MTLRenderPipelineColorAttachmentDescriptor* color = descriptor.colorAttachments[0];
-        color.pixelFormat = MTLPixelFormatRG16Float;
-        color.writeMask = opacity == ShadowOpacity::Off ? MTLColorWriteMaskNone : MTLColorWriteMaskAll;
-        if (opacity == ShadowOpacity::Add)
-        {
-            color.blendingEnabled = YES;
-            color.sourceRGBBlendFactor = MTLBlendFactorOne;
-            color.destinationRGBBlendFactor = MTLBlendFactorOne;
-            color.sourceAlphaBlendFactor = MTLBlendFactorOne;
-            color.destinationAlphaBlendFactor = MTLBlendFactorOne;
-        }
         descriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle; // the vertex picks the layer
         NSError* failure = nil;
         id<MTLRenderPipelineState> pipeline = [mDevice newRenderPipelineStateWithDescriptor:descriptor error:&failure];
@@ -712,8 +697,7 @@ private:
         mShadowDemandPipeline = mShadowReceiversPipeline ? createComputePipeline(shaderDir, "asrShadowDemandC", error) : nil;
         mContactSetupPipeline = mShadowDemandPipeline ? createComputePipeline(shaderDir, "asrContactSetupC", error) : nil;
         mContactShadowsPipeline = mContactSetupPipeline ? createComputePipeline(shaderDir, "asrContactShadowsC", error) : nil;
-        mShadowOpacityLevelsPipeline = mContactShadowsPipeline ? createComputePipeline(shaderDir, "asrShadowOpacityMipsC", error) : nil;
-        if (!mShadowOpacityLevelsPipeline)
+        if (!mContactShadowsPipeline)
         {
             return false;
         }
@@ -722,19 +706,15 @@ private:
         id<MTLFunction> maskedFragment = loadFunction(shaderDir, "asrShadowMaskedF", error);
         id<MTLFunction> shiftVertex = loadFunction(shaderDir, "asrShadowShiftV", error);
         id<MTLFunction> shiftFragment = loadFunction(shaderDir, "asrShadowShiftF", error);
-        id<MTLFunction> opacityFragment = loadFunction(shaderDir, "asrShadowOpacityF", error);
-        if (!mShadowFitPipeline || !vertex || !maskedVertex || !maskedFragment || !shiftVertex || !shiftFragment || !opacityFragment)
+        if (!mShadowFitPipeline || !vertex || !maskedVertex || !maskedFragment || !shiftVertex || !shiftFragment)
         {
             return false;
         }
-        mShadowPipeline = createShadowPipeline(vertex, nil, ShadowOpacity::Off, error);
-        mShadowMaskedPipeline = createShadowPipeline(maskedVertex, maskedFragment, ShadowOpacity::Off, error);
-        mShadowOpacityPipeline = createShadowPipeline(maskedVertex, opacityFragment, ShadowOpacity::Add, error);
-        mShadowShiftPipeline = createShadowPipeline(shiftVertex, shiftFragment, ShadowOpacity::Write, error);
+        mShadowPipeline = createShadowPipeline(vertex, nil, error);
+        mShadowMaskedPipeline = createShadowPipeline(maskedVertex, maskedFragment, error);
+        mShadowShiftPipeline = createShadowPipeline(shiftVertex, shiftFragment, error);
         MTLDepthStencilDescriptor* depth = [MTLDepthStencilDescriptor new];
         depth.depthCompareFunction = MTLCompareFunctionGreater; // depth 1 lies towards the light
-        depth.depthWriteEnabled = NO;
-        mShadowOpacityDepthState = [mDevice newDepthStencilStateWithDescriptor:depth];
         depth.depthWriteEnabled = YES;
         mShadowDepthState = [mDevice newDepthStencilStateWithDescriptor:depth];
         depth.depthCompareFunction = MTLCompareFunctionAlways;
@@ -750,13 +730,13 @@ private:
                 return false;
             }
         }
-        if (!mShadowPipeline || !mShadowMaskedPipeline || !mShadowOpacityPipeline || !mShadowShiftPipeline)
+        if (!mShadowPipeline || !mShadowMaskedPipeline || !mShadowShiftPipeline)
         {
             return false; // the pipeline said why
         }
         // Every frame records all of these, the contact buffer too (asrContactSetupC writes its
         // header before it looks at the light).
-        if (!mShadowOpacityDepthState || !mShadowDepthState || !mShadowShiftDepthState)
+        if (!mShadowDepthState || !mShadowShiftDepthState)
         {
             error = "cannot create the shadow depth states";
             return false;
@@ -777,12 +757,8 @@ private:
         {
             return true;
         }
-        // Depth (2 bytes) and opacity (4 bytes), each working and cached, and the opacity levels' atlas.
-        const auto shadowBytes = [](uint32_t size)
-        {
-            return uint64_t(size) * size * SHADOW_CASCADES * 2 * (2 + 4) +
-                   uint64_t(shadowOpacityAtlasWidth(size)) * shadowOpacityAtlasHeight(size) * SHADOW_CASCADES * 4;
-        };
+        // Depth (2 bytes), working and cached.
+        const auto shadowBytes = [](uint32_t size) { return uint64_t(size) * size * SHADOW_CASCADES * 2 * 2; };
         if (mSunShadow)
         {
             mMemoryBudget.release(MemoryCategory::Shadows, shadowBytes(mShadowSize));
@@ -798,16 +774,8 @@ private:
         mSunShadow = [mDevice newTextureWithDescriptor:descriptor];
         descriptor.usage = MTLTextureUsageShaderRead;
         mShadowCache = [mDevice newTextureWithDescriptor:descriptor];
-        descriptor.pixelFormat = MTLPixelFormatRG16Float;
-        mOpacityCache = [mDevice newTextureWithDescriptor:descriptor];
-        descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        mSunOpacity = [mDevice newTextureWithDescriptor:descriptor];
-        descriptor.width = shadowOpacityAtlasWidth(mShadowSize);
-        descriptor.height = shadowOpacityAtlasHeight(mShadowSize);
-        descriptor.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
-        mOpacityLevels = [mDevice newTextureWithDescriptor:descriptor];
         mShadowReset = true;
-        if (!mSunShadow || !mShadowCache || !mSunOpacity || !mOpacityCache || !mOpacityLevels)
+        if (!mSunShadow || !mShadowCache)
         {
             mError = "cannot create the sun's shadow maps";
             return false;
@@ -823,6 +791,13 @@ private:
         mResolvePipelines[0] = createComputePipeline(shaderDir, "asrSceneResolveSkyC", error);
         mResolvePipelines[1] = createComputePipeline(shaderDir, "asrSceneResolveSurfaceC", error);
         mResolvePipelines[2] = createComputePipeline(shaderDir, "asrSceneResolveTerrainC", error);
+        mSunShadowPipelines[0] = createComputePipeline(shaderDir, "asrSunShadowSurfaceC", error);
+        mSunShadowPipelines[1] = createComputePipeline(shaderDir, "asrSunShadowTerrainC", error);
+        mSunShadowBlurPipeline = createComputePipeline(shaderDir, "asrSunShadowBlurC", error);
+        if (!mSunShadowPipelines[0] || !mSunShadowPipelines[1] || !mSunShadowBlurPipeline)
+        {
+            return false; // the pipeline said why
+        }
         static_assert(RESOLVE_KINDS == 3, "a pipeline per kind");
         mBloomPipeline = createComputePipeline(shaderDir, "asrSceneBloomC", error);
         mSkinPipeline = createComputePipeline(shaderDir, "asrSceneSkinC", error);
@@ -1416,8 +1391,6 @@ private:
             [draw setFragmentTexture:mSky.skyView atIndex:17]; // shiny layers reflect the sky
             [draw setFragmentTexture:mSky.aerial atIndex:18];
             [draw setFragmentTexture:mSunShadow atIndex:20]; // asrShadow.glsl
-            [draw setFragmentTexture:mSunOpacity atIndex:22];
-            [draw setFragmentTexture:mOpacityLevels atIndex:8];
         }
         for (uint32_t kind = SCENE_BLENDED_KIND; kind < SCENE_KINDS; ++kind)
         {
@@ -1818,6 +1791,8 @@ private:
         mVisibilityTarget = createTarget(MTLPixelFormatR32Uint, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "visibility buffer");
         mDepthTarget = createTarget(MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "depth buffer");
         mContactMask = createTarget(MTLPixelFormatR8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 1, "sun shadow mask");
+        mSunShadowScreen = createTarget(MTLPixelFormatRG8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 2, "sun shadow screen");
+        mSunShadowBlur = createTarget(MTLPixelFormatRG8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 2, "sun shadow blur");
         mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8,
                                          "scene colour target");
         mSelectionMask = createTarget(MTLPixelFormatRGBA8Unorm, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "selection mask");
@@ -1842,7 +1817,7 @@ private:
             mRetiredBuffers.push_back({ mResolveTiles, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
         }
         mResolveTiles = createSceneBuffer(resolveTilesBytes(width, height), MemoryCategory::RenderTargets, "resolve tiles", true);
-        return mVisibilityTarget && mDepthTarget && mContactMask && mScenePyramid && mResolveTiles;
+        return mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mScenePyramid && mResolveTiles;
     }
 
     // Frames still running may read the old table, so it stays until they are done.
@@ -2196,9 +2171,6 @@ private:
         pass.depthAttachment.texture = mSunShadow;
         pass.depthAttachment.loadAction = load ? MTLLoadActionLoad : MTLLoadActionDontCare;
         pass.depthAttachment.storeAction = MTLStoreActionStore;
-        pass.colorAttachments[0].texture = mSunOpacity;
-        pass.colorAttachments[0].loadAction = pass.depthAttachment.loadAction;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.renderTargetArrayLength = SHADOW_CASCADES;
         attachPassSamples(pass);
         id<MTLRenderCommandEncoder> draw = [mRecordCommands renderCommandEncoderWithDescriptor:pass];
@@ -2224,8 +2196,7 @@ private:
         [draw setDepthStencilState:mShadowShiftDepthState];
         [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
         [draw setFragmentBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-        [draw setFragmentTexture:mShadowCache atIndex:21];
-        [draw setFragmentTexture:mOpacityCache atIndex:23];
+        [draw setFragmentTexture:mShadowCache atIndex:8];
         [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3 instanceCount:SHADOW_CASCADES];
         [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
         [draw endEncoding];
@@ -2242,37 +2213,23 @@ private:
         }
         id<MTLRenderCommandEncoder> draw = beginShadowPass(true);
         [draw setDepthStencilState:mShadowDepthState];
+        // Casters move away from the light (depth 1) by their slope (asrShadow.glsl's bias).
+        [draw setDepthBias:0.f slopeScale:-SHADOW_SLOPE_BIAS clamp:0.f];
         mScenePush.phase = phase;
         const uint64_t arguments = phase == SHADOW_DRAW_MOVING ? offsetof(GpuSceneCounts, shadowMoving) : offsetof(GpuSceneCounts, shadow);
-        // Every kind's depth first, then the kinds with holes again into the opacity map, tested
-        // against all that depth (asrShadowAlpha.glsl). Blended kinds cast through their alpha.
-        for (uint32_t round = 0; round < 2; ++round)
+        // Kinds with holes, masked and blended, are alpha tested (asrShadowAlpha.glsl).
+        for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
         {
-            if (round == 1)
+            const bool solid = kind < SCENE_OPAQUE_KINDS && (kind & 2) == 0;
+            [draw setRenderPipelineState:solid ? mShadowPipeline : mShadowMaskedPipeline];
+            for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
             {
-                [draw setDepthStencilState:mShadowOpacityDepthState];
-                if (phase == SHADOW_DRAW_MOVING && !mShadowMovingOpacity)
-                {
-                    mScenePush.phase = SHADOW_DRAW_MOVING_NO_TWINS; // only near and full detail avatars cast soft shadows
-                }
-            }
-            for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
-            {
-                const bool solid = kind < SCENE_OPAQUE_KINDS && (kind & 2) == 0;
-                if (round == 1 && solid)
-                {
-                    continue;
-                }
-                [draw setRenderPipelineState:round == 1 ? mShadowOpacityPipeline : solid ? mShadowPipeline : mShadowMaskedPipeline];
-                for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
-                {
-                    mScenePush.list = sceneList(kind, bucket);
-                    // The fragment stages read it too: texture demand, the static opacity dirty-tile gate.
-                    [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-                    [draw setFragmentBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-                    [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mSceneCounts
-                      indirectBufferOffset:arguments + mScenePush.list * sizeof(GpuDrawArguments)];
-                }
+                mScenePush.list = sceneList(kind, bucket);
+                // The fragment stages read it too: texture demand.
+                [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+                [draw setFragmentBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+                [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mSceneCounts
+                  indirectBufferOffset:arguments + mScenePush.list * sizeof(GpuDrawArguments)];
             }
         }
         [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
@@ -2301,8 +2258,6 @@ private:
             constexpr uint64_t cascadeBytes = sizeof(GpuShadowViews::dirty[0]); // its SHADOW_TILES rows
             [copy fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, dirty) + c * cascadeBytes, cascadeBytes) value:0];
             [copy copyFromTexture:mSunShadow sourceSlice:c sourceLevel:0 toTexture:mShadowCache destinationSlice:c destinationLevel:0
-                       sliceCount:1 levelCount:1];
-            [copy copyFromTexture:mSunOpacity sourceSlice:c sourceLevel:0 toTexture:mOpacityCache destinationSlice:c destinationLevel:0
                        sliceCount:1 levelCount:1];
         }
         [copy updateFence:mSceneFence];
@@ -2334,6 +2289,52 @@ private:
         return true;
     }
 
+    // The maps' shadow per opaque pixel, over the resolve's surface and terrain tiles.
+    bool passSunShadow()
+    {
+        id<MTLComputeCommandEncoder> shadow = beginCompute();
+        [shadow setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        [shadow setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [shadow setTexture:mVisibilityTarget atIndex:0];
+        [shadow setTexture:mDepthTarget atIndex:3];
+        [shadow setTexture:mSunShadow atIndex:20]; // asrShadow.glsl
+        [shadow setTexture:mSunShadowScreen atIndex:21];
+        for (uint32_t kind = 1; kind < RESOLVE_KINDS; ++kind) // RESOLVE_KIND_SURFACE, RESOLVE_KIND_TERRAIN
+        {
+            [shadow setComputePipelineState:mSunShadowPipelines[kind - 1]];
+            [shadow dispatchThreadgroupsWithIndirectBuffer:mResolveTiles indirectBufferOffset:kind * 16
+                                     threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
+        }
+        [shadow updateFence:mSceneFence];
+        [shadow endEncoding];
+        return true;
+    }
+
+    // The disc's grain blurred (asrSunShadowBlurC.glsl): along x into the blur image, then y back.
+    bool passSunShadowBlur()
+    {
+        id<MTLComputeCommandEncoder> blur = beginCompute();
+        [blur setComputePipelineState:mSunShadowBlurPipeline];
+        [blur setTexture:mDepthTarget atIndex:3];
+        [blur setTexture:mSunShadowScreen atIndex:21];
+        [blur setTexture:mSunShadowBlur atIndex:22];
+        const MTLSize groups = MTLSizeMake((mSunShadowScreen.width + 7) / 8, (mSunShadowScreen.height + 7) / 8, 1);
+        for (uint32_t phase = 0; phase < 2; ++phase)
+        {
+            if (phase == 1)
+            {
+                [blur memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            mScenePush.phase = phase;
+            [blur setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [blur dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        mScenePush.phase = 0;
+        [blur updateFence:mSceneFence];
+        [blur endEncoding];
+        return true;
+    }
+
     bool passResolve()
     {
         if (mFeedbackCollector.takeClear())
@@ -2352,9 +2353,8 @@ private:
         [resolve setTexture:mContactMask atIndex:1];
         [resolve setTexture:mDepthTarget atIndex:3]; // where the mask was written
         [resolve setTexture:mSceneColorTarget atIndex:9];
-        [resolve setTexture:mSunShadow atIndex:20]; // asrShadow.glsl
-        [resolve setTexture:mSunOpacity atIndex:22];
-        [resolve setTexture:mOpacityLevels atIndex:8];
+        [resolve setTexture:mSunShadow atIndex:20]; // asrShadow.glsl, for debug views 8 and 11
+        [resolve setTexture:mSunShadowScreen atIndex:21]; // the blurred shadow (asrSunShadowBlurC.glsl)
         bindSkyTables(resolve); // the background
         // Each kind writes only its own pixels, so the dispatches need nothing between them.
         for (uint32_t kind = 0; kind < RESOLVE_KINDS; ++kind)
@@ -2523,24 +2523,6 @@ private:
         mGraph.setBody(PassShadowDraw, [this]() { return passShadowDraw(SHADOW_DRAW_STATIC); });
         mGraph.setBody(PassShadowStore, [this]() { return passShadowStore(); });
         mGraph.setBody(PassShadowMoving, [this]() { return passShadowDraw(SHADOW_DRAW_MOVING); });
-        mGraph.setBody(PassShadowOpacityLevels, [this]()
-        {
-            if (mShadowSize < SHADOW_OPACITY_TILE)
-            {
-                return true; // no shadows: nothing reads them
-            }
-            id<MTLComputeCommandEncoder> encoder = beginCompute();
-            [encoder setComputePipelineState:mShadowOpacityLevelsPipeline];
-            mScenePush.phase = mProfileOpacityTiles ? 1u : 0u;
-            [encoder setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-            [encoder setTexture:mSunOpacity atIndex:22];
-            [encoder setTexture:mOpacityLevels atIndex:24];
-            [encoder dispatchThreadgroups:MTLSizeMake(mShadowSize / SHADOW_OPACITY_TILE, mShadowSize / SHADOW_OPACITY_TILE, SHADOW_CASCADES)
-                    threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-            [encoder updateFence:mSceneFence];
-            [encoder endEncoding];
-            return true;
-        });
         mGraph.setBody(PassCullEarly, [this]() { return passCull(CULL_EARLY); });
         mGraph.setBody(PassGroupsEarly, [this]() { return passCull(CULL_GROUPS_EARLY); });
         mGraph.setBody(PassGroupsLate, [this]() { return passCull(CULL_GROUPS_LATE); });
@@ -2551,6 +2533,8 @@ private:
         mGraph.setBody(PassDrawLate, [this]() { return passDraw(mVisibilityTarget, offsetof(GpuSceneCounts, late), true, true); });
         mGraph.setBody(PassPyramidFinal, [this]() { return passPyramid(true); });
         mGraph.setBody(PassClassify, [this]() { return passClassify(); });
+        mGraph.setBody(PassSunShadow, [this]() { return passSunShadow(); });
+        mGraph.setBody(PassSunShadowBlur, [this]() { return passSunShadowBlur(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
@@ -2608,7 +2592,6 @@ private:
             mSceneFrameStats.lateClusters = 0;
             mSceneFrameStats.shadowClusters = 0;
             mSceneFrameStats.shadowMovingClusters = 0;
-            mSceneFrameStats.opacityMipTiles = counts->opacityMipTiles;
             for (uint32_t list = 0; list < SCENE_LISTS; ++list)
             {
                 mSceneFrameStats.earlyClusters += counts->early[list].instanceCount;
@@ -3757,23 +3740,21 @@ private:
     id<MTLBuffer> mContactShadows = nil; // ContactShadowsRef: the contact shadow pass's work list
     id<MTLComputePipelineState> mContactSetupPipeline = nil;
     id<MTLComputePipelineState> mContactShadowsPipeline = nil;
-    id<MTLComputePipelineState> mShadowOpacityLevelsPipeline = nil; // the opacity map's coarser levels
     id<MTLTexture> mContactMask = nil; // the sun shadow mask: contact shadows, R8
+    id<MTLTexture> mSunShadowScreen = nil; // the maps' shadow per opaque pixel and its blur radius, RG8 (asrSunShadowBlurC.glsl)
+    id<MTLTexture> mSunShadowBlur = nil;   // the blur's pass along x
+    id<MTLComputePipelineState> mSunShadowPipelines[2] = {}; // surface and terrain tiles (asrSunShadowSurfaceC, asrSunShadowTerrainC)
+    id<MTLComputePipelineState> mSunShadowBlurPipeline = nil;
     id<MTLBuffer> mShadowDirty[FRAMES_IN_FLIGHT] = {};
     id<MTLTexture> mSunShadow = nil;   // the working map, a layer per cascade
     id<MTLTexture> mShadowCache = nil; // static casters alone, kept between frames
-    id<MTLTexture> mSunOpacity = nil;  // partly covering casters per cascade (asrShadowAlpha.glsl), drawn with the depth
-    id<MTLTexture> mOpacityCache = nil; // the same, static casters alone
-    id<MTLTexture> mOpacityLevels = nil; // mSunOpacity's levels 1 to 5, an atlas per cascade (asrShadowOpacityMipsC.glsl)
     id<MTLComputePipelineState> mShadowFitPipeline = nil;
     id<MTLComputePipelineState> mShadowReceiversPipeline = nil;
     id<MTLComputePipelineState> mShadowDemandPipeline = nil;
     id<MTLRenderPipelineState> mShadowPipeline = nil;
     id<MTLRenderPipelineState> mShadowMaskedPipeline = nil;
-    id<MTLRenderPipelineState> mShadowOpacityPipeline = nil; // partly covering texels into the opacity map
     id<MTLRenderPipelineState> mShadowShiftPipeline = nil;
     id<MTLDepthStencilState> mShadowDepthState = nil;      // nearer the light wins
-    id<MTLDepthStencilState> mShadowOpacityDepthState = nil; // tested, not written
     id<MTLDepthStencilState> mShadowShiftDepthState = nil; // every texel written
     uint32_t mShadowSize = 0;
     uint32_t mWantedShadowSize = 1;
@@ -3781,12 +3762,10 @@ private:
     float mShadowLightStep = 1.f;
     float mShadowLodTexels = 2.f;     // GpuSceneView::shadowLodTexels
     float mShadowDistance = 128.f;    // ASRendererShadowDistance: fillShadowView()
-    bool mShadowMovingOpacity = true; // ShadowInput::movingOpacity
     bool mShadowReset = true;
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
-    bool mProfileOpacityTiles = false;
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update
     uint32_t mShadowDue = (1u << SHADOW_CASCADES) - 1u; // GpuSceneView::shadowDue, this frame
     std::vector<float> mShadowGathered; // stale spheres since the last update

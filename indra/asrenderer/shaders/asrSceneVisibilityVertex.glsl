@@ -63,13 +63,6 @@ void main()
     }
 
     const Instance instance = InstancesRef(push.instances).items[instanceIndex];
-#ifdef SHADOW
-    if (push.phase == SHADOW_DRAW_MOVING_NO_TWINS && (instance.flags & INSTANCE_SHADOW_TWIN) != 0u)
-    {
-        gl_Position = vec4(0.0, 0.0, 0.0, 1.0); // no soft shadow: see SHADOW_DRAW_MOVING_NO_TWINS
-        return;
-    }
-#endif
     uint corner = uint(gl_VertexIndex) % 3u;
     if ((instance.flags & INSTANCE_FLIPPED) != 0u && corner != 0u)
     {

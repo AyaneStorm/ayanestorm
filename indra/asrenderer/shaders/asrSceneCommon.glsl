@@ -340,28 +340,19 @@ const uint MAX_SHADOW_VIEWS = 32u;
 const uint SHADOW_TILES = 32u;
 const uint SHADOW_DEMAND_SLOTS = 65536u; // GpuShadowViews::demand
 const float SHADOW_FILTER_TEXELS = 24.0;  // asr_shadow_sun()'s widest search and filter radius, texels
-const float SHADOW_NORMAL_OFFSET = 1.5; // texels a receiver moves along its normal (asrShadow.glsl's shadowPlace())
-const float SHADOW_FILTER_MARGIN = SHADOW_FILTER_TEXELS + 3.0; // what a point's filter reads around it, texels
-// The opacity map's levels 1 to 5 (asrShadowOpacityMipsC.glsl), side by side in one atlas per
-// cascade, 3/4 by 1/2 of the map: level 1 on the left, the others stacked to its right. Level 5
-// (32 texels) is the widest filter's tap spacing. Keep in step with asrscene.h.
-const uint SHADOW_OPACITY_LEVELS = 5u;
-const float SHADOW_OPACITY_MIN_TRANSMISSION = 1e-6; // an optical depth of 13.8 at most
-uvec2 shadowOpacityAtlasOrigin(uint level, uint resolution)
-{
-    return level == 1u ? uvec2(0u) : uvec2(resolution / 2u, resolution / 2u - resolution / (1u << (level - 1u)));
-}
+const float SHADOW_MIN_RADIUS = 0.01;     // metres: the narrowest edge's filter radius (asrShadow.glsl)
+const float SHADOW_MIN_RADIUS_TEXELS = 12.0; // at most, in texels: a short ASRendererShadowDistance gives finer texels
+const float SHADOW_TENT_RADIUS = 3.0;     // texels: the widest tent asr_shadow_sun()'s 4 by 4 gathers hold
+// Texels a receiver moves along its normal at most: the minimum filter radius and one more,
+// times the sine of the light's angle to the normal (asrShadow.glsl's shadowPlace()).
+const float SHADOW_NORMAL_OFFSET = SHADOW_MIN_RADIUS_TEXELS + 1.0;
+const float SHADOW_FILTER_MARGIN = SHADOW_FILTER_TEXELS + 2.0; // what a point's filter reads around it, texels
 const float SHADOW_BLEND = 0.08; // the share of a cascade's width, at its edge, blended into the next
-const float SHADOW_RECEIVER_REACH = SHADOW_FILTER_MARGIN + 1.5; // texels a lookup reads around its point, with the normal offset
-// Texels shadowOpacity() reads around its point, which only partly covering casters (masked,
-// blended) write: 4 taps at half its radius r (up to 0.71 SHADOW_FILTER_TEXELS), each a
-// bilinear read of a level whose texel is up to 2r wide, so 1.5 of those; a read redirected
-// to a finer cascade rounds the scale's log2, so its texel can be up to 1.42 times as wide;
-// then the normal offset (audit S3: 28.5 texels left level 5 short).
-const float SHADOW_OPACITY_REACH = SHADOW_FILTER_TEXELS * 0.7071 * (0.5 + 3.0 * 1.4143) + SHADOW_NORMAL_OFFSET;
+const float SUN_SHADOW_BLUR_MAX = 8.0; // pixels: the screen blur's widest radius (asrSunShadowBlurC.glsl)
+const float SHADOW_SPLIT_BLEND = 0.1; // the share of a view slice, at its far end, blended into the next cascade (asr_shadow_sun())
+const float SHADOW_RECEIVER_REACH = SHADOW_FILTER_MARGIN + SHADOW_NORMAL_OFFSET; // texels a lookup reads around its point, with the normal offset
 const uint SHADOW_DRAW_STATIC = 0u;
 const uint SHADOW_DRAW_MOVING = 1u;
-const uint SHADOW_DRAW_MOVING_NO_TWINS = 2u; // asrscene.h
 layout(buffer_reference, std430) buffer ShadowViewsRef
 {
     vec4 splits;

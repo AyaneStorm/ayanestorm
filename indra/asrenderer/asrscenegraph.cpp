@@ -98,12 +98,11 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("shadow lists", ResultScope::Frame);
     graph.addResult("sun shadow", ResultScope::Persistent); // read as is between updates (ASRendererShadowInterval)
     graph.addResult("shadow cache", ResultScope::Persistent);
-    graph.addResult("sun opacity", ResultScope::Persistent);
-    graph.addResult("opacity cache", ResultScope::Persistent);
-    graph.addResult("opacity levels", ResultScope::Frame);
     graph.addResult("instance lods", ResultScope::Persistent);
     graph.addResult("contact shadows", ResultScope::Frame);
     graph.addResult("sun shadow mask", ResultScope::Frame);
+    graph.addResult("sun shadow screen", ResultScope::Frame);
+    graph.addResult("sun shadow blur", ResultScope::Persistent); // scratch, written and read inside its pass
     graph.addResult("shadow reach", ResultScope::Frame);
 
     // The group passes read their dispatch size from the counts, so they take the draw
@@ -212,21 +211,16 @@ void declareSceneGraph(FrameGraph& graph)
     // casters are culled after the store, so their lists reuse the pool the static ones used.
     graph.addPass("shadow shift", { { ResultShadowViews, FragmentRead },
                                     { ResultShadowCache, FragmentRead | PreviousFrame },
-                                    { ResultOpacityCache, FragmentRead | PreviousFrame },
-                                    { ResultSunShadow, DepthTarget | Keep },
-                                    { ResultSunOpacity, ColorTarget | Keep } });
+                                    { ResultSunShadow, DepthTarget | Keep } });
     // Masked casters add the texture levels they read to GpuShadowViews::demand.
     graph.addPass("shadow draw", { { ResultSceneData, VertexRead },
                                    { ResultDrawArguments, Indirect },
                                    { ResultShadowViews, VertexRead | FragmentRead | FragmentWrite | Keep },
                                    { ResultShadowLists, VertexRead },
-                                   { ResultSunShadow, DepthTarget | Keep },
-                                   { ResultSunOpacity, ColorTarget | Keep } });
+                                   { ResultSunShadow, DepthTarget | Keep } });
     // Also clears the dirty tiles it has drawn: marks gathered until the next update add up.
     graph.addPass("shadow store", { { ResultSunShadow, CopyRead | Keep },
                                     { ResultShadowCache, CopyWrite },
-                                    { ResultSunOpacity, CopyRead | Keep },
-                                    { ResultOpacityCache, CopyWrite },
                                     { ResultShadowViews, CopyWrite | Keep } });
     graph.addPass("shadow moving reach", { { ResultSceneData, ComputeRead },
                                            { ResultInstanceLods, ComputeRead },
@@ -251,12 +245,7 @@ void declareSceneGraph(FrameGraph& graph)
                                      { ResultShadowViews, VertexRead | FragmentRead | FragmentWrite | Keep },
                                      { ResultShadowLists, VertexRead },
                                      { ResultSunShadow, DepthTarget | Keep },
-                                     { ResultSunOpacity, ColorTarget | Keep },
                                      { ResultTextureFeedback, FragmentWrite | Keep } }); // moving casters' demand (S7)
-    graph.addPass("shadow opacity levels", { { ResultShadowViews, ComputeRead }, // receivers: the tiles to build
-                                             { ResultSunOpacity, ComputeRead },
-                                             { ResultDrawArguments, ComputeWrite | Keep }, // optional tile counter
-                                             { ResultOpacityLevels, ComputeWrite } });
     // The sky's tables, rebuilt every frame since EEP skies blend: each reads the ones before.
     graph.addPass("transmittance lut", { { ResultTransmittanceLut, ComputeWrite } });
     graph.addPass("multiscatter lut", { { ResultTransmittanceLut, ComputeRead }, { ResultMultiscatterLut, ComputeWrite } });
@@ -278,8 +267,22 @@ void declareSceneGraph(FrameGraph& graph)
                                 { ResultVisibleClusters, ComputeRead },
                                 { ResultVisibility, ComputeRead },
                                 { ResultResolveTiles, ComputeWrite } });
+    // The resolve's body up to the surface's normal (asrSunShadowSurfaceC.glsl), then the
+    // disc's grain blurred on screen (asrSunShadowBlurC.glsl), with a barrier between its two passes.
+    graph.addPass("sun shadow", { { ResultSceneData, ComputeRead },
+                                  { ResultVisibleClusters, ComputeRead },
+                                  { ResultVisibility, ComputeRead },
+                                  { ResultResolveTiles, Indirect | ComputeRead },
+                                  { ResultExposure, ComputeRead },
+                                  { ResultShadowViews, ComputeRead },
+                                  { ResultSunShadow, ComputeRead },
+                                  { ResultSunShadowScreen, ComputeWrite } });
+    graph.addPass("sun shadow blur", { { ResultDepth, ComputeRead | Keep },
+                                       { ResultSunShadowScreen, ComputeRead | ComputeWrite | Keep },
+                                       { ResultSunShadowBlur, ComputeRead | ComputeWrite | Keep } }); // read back inside the pass, after its own barrier
     graph.addPass("resolve", { { ResultSceneData, ComputeRead },
                                { ResultSunShadowMask, ComputeRead },
+                               { ResultSunShadowScreen, ComputeRead },
                                { ResultDepth, ComputeRead | Keep }, // where the mask was written
                                { ResultVisibleClusters, ComputeRead },
                                { ResultVisibility, ComputeRead },
@@ -290,8 +293,6 @@ void declareSceneGraph(FrameGraph& graph)
                                { ResultExposure, ComputeRead },
                                { ResultShadowViews, ComputeRead },
                                { ResultSunShadow, ComputeRead },
-                               { ResultSunOpacity, ComputeRead },
-                               { ResultOpacityLevels, ComputeRead },
                                { ResultSceneColor, ComputeWrite },
                                { ResultTextureFeedback, ComputeWrite | Keep } });
     // The stars, added to the lit image where the depth is still the far plane, before the
@@ -384,8 +385,6 @@ void declareMacOIT(FrameGraph& graph)
                                     { ResultSkyViewLut, FragmentRead }, // shiny layers reflect the sky
                                     { ResultShadowViews, FragmentRead },
                                     { ResultSunShadow, FragmentRead },
-                                    { ResultSunOpacity, FragmentRead },
-                                    { ResultOpacityLevels, FragmentRead },
                                     { ResultMacOITColor, ColorTarget | Keep },
                                     { ResultMacOITWeights, ColorTarget | Keep },
                                     { ResultTextureFeedback, FragmentWrite | Keep } });

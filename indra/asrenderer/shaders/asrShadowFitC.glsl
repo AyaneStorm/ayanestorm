@@ -30,26 +30,13 @@ layout(local_size_x = 128) in;
 
 // The practical split scheme: mostly logarithmic from the camera's near plane to
 // ASRendererShadowDistance, a little even so the far cascades are not all at the far end. At
-// 128 m and a 0.1 m near plane: 1.5, 5.4, 23.6 and 128 m.
+// 128 m and a 0.1 m near plane: 1.5, 5.4, 23.6 and 128 m. Cascade 0's texels (about 1.5 mm)
+// are finer than the narrowest edge needs, on purpose: sized to it (3.3 mm, cascade 0 to 3 m),
+// alpha tested hair locks switched whole texels as they swayed and the edges jumped from frame
+// to frame (close-up, 1 December 2026); finer texels move smoothly under the disc.
 const float SPLIT_LOG_SHARE = 0.97;
 const float SHADOW_NEAREST = 0.05; // metres: the near plane the splits start from, at least
 const float QUARTER_OCTAVE = 1.18920712; // 2^(1/4)
-
-shared vec3 sLight;
-shared bool sLightMoved;
-shared uint sLightKind;
-shared vec3 sU[SHADOW_CASCADES];
-shared vec3 sV[SHADOW_CASCADES];
-shared vec2 sOffset[SHADOW_CASCADES]; // the camera's place in its window, metres from the window's centre
-shared float sTexel[SHADOW_CASCADES];
-shared ivec2 sShift[SHADOW_CASCADES];
-shared bool sFull[SHADOW_CASCADES];
-
-float splitAt(uint k, uint cascades, float near, float far)
-{
-    const float t = float(k) / float(cascades);
-    return mix(near + (far - near) * t, near * pow(far / near, t), SPLIT_LOG_SHARE);
-}
 
 // The bounding sphere of the view frustum between distances `from` and `to` along the view
 // axis (the stable CSM fit): its radius depends only on the slice and the field of view, so
@@ -61,6 +48,26 @@ vec2 sliceSphere(float from, float to, float spread)
     const float along = min(to, 0.5 * (from + to) * (1.0 + spread));
     const float radius = sqrt((to - along) * (to - along) + to * to * spread);
     return vec2(along, radius);
+}
+
+shared vec3 sLight;
+shared bool sLightMoved;
+shared uint sLightKind;
+shared vec3 sU[SHADOW_CASCADES];
+shared vec3 sV[SHADOW_CASCADES];
+shared vec2 sOffset[SHADOW_CASCADES]; // the camera's place in its window, metres from the window's centre
+shared float sTexel[SHADOW_CASCADES];
+// Each cascade's split, written to GpuShadowViews::splits whole by one thread: Metal writes a
+// vector's element in device memory as the whole vector, so four threads writing one each
+// lost all but one, and every point lay past the reach (close-up, 1 December 2026).
+shared float sSplit[SHADOW_CASCADES];
+shared ivec2 sShift[SHADOW_CASCADES];
+shared bool sFull[SHADOW_CASCADES];
+
+float splitAt(uint k, uint cascades, float near, float far)
+{
+    const float t = float(k) / float(cascades);
+    return mix(near + (far - near) * t, near * pow(far / near, t), SPLIT_LOG_SHARE);
 }
 
 #include "asrShadowPlace.glsl"
@@ -141,7 +148,7 @@ void main()
         const float radius = shadow.lightDirection.w * size * 0.5;
         sOffset[t] = placeView(shadow, u, v, toLight, radius, view.camera.xyz);
         shadows.views[t] = shadow;
-        shadows.splits[t] = splitAt(t + 1u, cascades, near, far); // where readers leave it, along the view
+        sSplit[t] = splitAt(t + 1u, cascades, near, far); // where readers leave it, along the view
         sU[t] = u;
         sV[t] = v;
         sTexel[t] = shadow.lightDirection.w;
@@ -190,7 +197,7 @@ void main()
         shadow.pad[1] = 0.0;
         shadow.pad[2] = 0.0;
         shadows.views[t] = shadow;
-        shadows.splits[t] = to; // where readers leave it, along the view
+        sSplit[t] = to; // where readers leave it, along the view
 
         sU[t] = u;
         sV[t] = v;
@@ -200,6 +207,10 @@ void main()
         sFull[t] = full;
     }
     barrier();
+    if (t == 0u && lit)
+    {
+        shadows.splits = vec4(sSplit[0], cascades > 1u ? sSplit[1] : 0.0, cascades > 2u ? sSplit[2] : 0.0, cascades > 3u ? sSplit[3] : 0.0);
+    }
 
     // A cascade drawn whole, or gone, holds none of what it held: its demand starts again
     // (asrShadowDemandC.glsl).

@@ -159,7 +159,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         input.camera = &camera;
         input.ui = &ui;
         input.audit = audit; // --audit: also counts shadow casters per cascade
-        input.shadow = gShadowInput; // --shadow-interval, --shadow-lod-texels, --no-moving-opacity
+        input.shadow = gShadowInput; // --shadow-interval, --shadow-lod-texels
         input.capture = capture;
         if (!device->renderFrame(input))
         {

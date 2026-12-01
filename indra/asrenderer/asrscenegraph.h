@@ -82,12 +82,11 @@ enum SceneResult : ResultId
     ResultShadowLists,   // the shadow views' clusters, tagged by view, then their group entries
     ResultSunShadow,     // the sun's or moon's cascades, a depth layer each
     ResultShadowCache,   // their static casters alone, kept between frames
-    ResultSunOpacity,    // partly covering casters per cascade, drawn with the depth (asrShadowAlpha.glsl)
-    ResultOpacityCache,  // their static ones alone, kept between frames
-    ResultOpacityLevels, // the sun opacity's coarser levels, one atlas per cascade (asrShadowOpacityMipsC.glsl)
     ResultInstanceLods,  // each instance's LOD, kept to see it change
     ResultContactShadows, // the contact shadow pass's work list (asrContactShadows.glsl)
     ResultSunShadowMask, // contact shadows for the opaque pixels, read by the resolve
+    ResultSunShadowScreen, // the maps' shadow per opaque pixel and its blur radius, blurred, read by the resolve
+    ResultSunShadowBlur,   // the blur's pass along x
     ResultShadowReach,   // a word per instance: the shadow views each caster reaches (GpuSceneView::shadowReach)
     ResultCount
 };
@@ -128,7 +127,6 @@ enum ScenePass : PassId
     PassShadowMovingGroups,
     PassSkinVerticesShadow, // avatars only a shadow asked for
     PassShadowMoving,  // moving casters on top
-    PassShadowOpacityLevels, // the opacity map's coarser levels, for wide penumbrae
     PassTransmittanceLut,
     PassMultiscatterLut,
     PassSkyViewLut,
@@ -136,6 +134,8 @@ enum ScenePass : PassId
     PassExposure,
     PassContactShadows, // towards the light through the final depth, into the sun shadow mask
     PassClassify,     // the resolve's tiles by material kind
+    PassSunShadow,     // the maps' shadow per opaque pixel, over the resolve's surface and terrain tiles
+    PassSunShadowBlur, // the disc's grain blurred, along x then y
     PassResolve,       // one indirect dispatch per kind
     PassStars,         // only while the sky has stars to show
     PassMacOITKeys,   // Mac OIT, declared by declareMacOIT()

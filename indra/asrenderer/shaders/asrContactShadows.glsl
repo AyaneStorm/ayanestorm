@@ -19,7 +19,9 @@ const uint CONTACT_GROUP = 128u;      // threads per group, and rows per band
 const int CONTACT_SAMPLES = 128;      // depths compared per pixel: 6 cm up to about 0.3 m away
 const uint CONTACT_MAX_BANDS = 132u;  // per sector: 16384 rows
 const uint CONTACT_MAX_ENTRIES = 4u * CONTACT_MAX_BANDS;
-const float CONTACT_BIAS_TEXELS = 3.5; // reach in cascade 0 texels: its bias (1.5 + 1) and a texel for its filter
+// Reach in texels past the narrowest filter's radius: the normal offset's texel, the depth
+// bias's half and a texel for the filter, rounded up (asrShadow.glsl's shadowPlace()).
+const float CONTACT_BIAS_TEXELS = 3.0;
 const float CONTACT_REACH_MAX = 0.06;  // metres towards the light, at most
 const float CONTACT_THICKNESS = 0.03; // metres: a surface in the depth hides the ray this far behind it
 const float CONTACT_RANGE = 12.0;     // metres along the view; farther, the maps alone
