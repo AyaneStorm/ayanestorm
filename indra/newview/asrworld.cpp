@@ -1954,7 +1954,7 @@ bool shadowInView(LLViewerCamera* camera, const LLVector3& middle, F32 radius)
         return false;
     }
     const F32 top = middle.mV[VZ] + radius - LLWorld::getInstance()->resolveLandHeightAgent(middle);
-    const F32 length = llmin(llmax(top, 0.f) / light.mV[VZ], asr::SHADOW_DISTANCE);
+    const F32 length = llmin(llmax(top, 0.f) / light.mV[VZ], asr::SHADOW_DISTANCE_MAX); // the longest ASRendererShadowDistance
     constexpr S32 MAX_STEPS = 16;
     const S32 steps = llclamp(S32(ceilf(length / radius)), 1, MAX_STEPS);
     const F32 step = length / F32(steps);
