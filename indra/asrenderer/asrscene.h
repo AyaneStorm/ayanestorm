@@ -224,7 +224,7 @@ inline uint32_t shadowMapSize(uint64_t budget, float resolutionScale)
 constexpr uint32_t SHADOW_OPACITY_TILE = 32;
 inline uint32_t shadowOpacityAtlasWidth(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 4 * 3 : 1; }
 inline uint32_t shadowOpacityAtlasHeight(uint32_t size) { return size >= SHADOW_OPACITY_TILE ? size / 2 : 1; }
-constexpr float SHADOW_DISTANCE = 512.f;    // metres the cascades reach at most, as OpenGL's
+constexpr float SHADOW_DISTANCE_MAX = 512.f; // metres ASRendererShadowDistance may ask for, as OpenGL's reach
 // Each cascade at its own rate, static and moving casters alike (user's rule, 30 November 2026):
 // the nearest every ASRendererShadowInterval (15 a second by default), the next every
 // SHADOW_SECOND_FACTOR of it (10 a second), on a frame the nearest skips when it can; the far two
@@ -1017,7 +1017,7 @@ constexpr uint32_t SELECTION_COLORS = 9;
 static_assert(offsetof(GpuSceneView, selection) % 8 == 0, "std430 aligns a uint64_t to 8");
 
 // The view's shadow part, after SceneStore::fillView(): `cascades` 0 turns shadows off.
-void fillShadowView(GpuSceneView& view, uint32_t cascades, uint32_t mapSize, uint64_t shadowViews, uint64_t shadowLists);
+void fillShadowView(GpuSceneView& view, uint32_t cascades, uint32_t mapSize, float distance, uint64_t shadowViews, uint64_t shadowLists);
 
 // The time skeletons and views are stamped with.
 uint32_t sceneTime(std::chrono::steady_clock::time_point time);

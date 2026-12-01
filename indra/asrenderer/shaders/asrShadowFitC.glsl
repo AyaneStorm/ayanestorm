@@ -28,8 +28,11 @@ layout(set = 0, binding = 1) uniform sampler samplers[4];
 layout(local_size_x = 128) in;
 
 
-const float SPLIT_LOG_SHARE = 1.0;
-const float SHADOW_NEAREST = 1.0; // metres where the logarithmic splits start
+// The practical split scheme: mostly logarithmic from the camera's near plane to
+// ASRendererShadowDistance, a little even so the far cascades are not all at the far end. At
+// 128 m and a 0.1 m near plane: 1.5, 5.4, 23.6 and 128 m.
+const float SPLIT_LOG_SHARE = 0.97;
+const float SHADOW_NEAREST = 0.05; // metres: the near plane the splits start from, at least
 const float QUARTER_OCTAVE = 1.18920712; // 2^(1/4)
 
 shared vec3 sLight;
@@ -46,6 +49,18 @@ float splitAt(uint k, uint cascades, float near, float far)
 {
     const float t = float(k) / float(cascades);
     return mix(near + (far - near) * t, near * pow(far / near, t), SPLIT_LOG_SHARE);
+}
+
+// The bounding sphere of the view frustum between distances `from` and `to` along the view
+// axis (the stable CSM fit): its radius depends only on the slice and the field of view, so
+// it does not change as the camera turns, and nothing shimmers. `spread` is the squared
+// tangent of the half-diagonal of the view. Returns the centre's distance along the axis, and
+// the radius.
+vec2 sliceSphere(float from, float to, float spread)
+{
+    const float along = min(to, 0.5 * (from + to) * (1.0 + spread));
+    const float radius = sqrt((to - along) * (to - along) + to * to * spread);
+    return vec2(along, radius);
 }
 
 #include "asrShadowPlace.glsl"
@@ -83,13 +98,14 @@ void main()
     const uint t = gl_LocalInvocationID.x;
     const float size = view.shadowResolution;
 
-    // A fixed reach: sized from what the screen shows, the cascades jumped as the camera turned
-    // or a head moved, and self-shadowing flickered with them (user's capture, 26 November 2026).
-    // Logarithmic from 1 m: 4.8, 23, 108 and 512 m at the full reach, so the nearest cascade
-    // has texels of a few millimetres (an even share left it 26 m wide, and small moving
-    // things such as earrings shadowed themselves in a pattern that flickered).
-    const float near = SHADOW_NEAREST;
+    // Fixed splits from the near plane: never sized from what the screen shows (that made the
+    // cascades jump as the camera turned, 26 November 2026). Each cascade is its slice's
+    // bounding sphere, centred along the view (sliceSphere()), so the nearest one covers the
+    // first metre or two at about 2 mm a texel for a close-up.
+    const float near = max(view.projection.z, SHADOW_NEAREST);
     const float far = max(view.shadowDistance, near * 4.0);
+    const vec3 forward = normalize(view.planes[4].xyz);
+    const float spread = 1.0 / (view.projection.x * view.projection.x) + 1.0 / (view.projection.y * view.projection.y);
 
     if (t == 0u)
     {
@@ -125,10 +141,7 @@ void main()
         const float radius = shadow.lightDirection.w * size * 0.5;
         sOffset[t] = placeView(shadow, u, v, toLight, radius, view.camera.xyz);
         shadows.views[t] = shadow;
-        if (t == cascades - 1u)
-        {
-            shadows.splits = vec4(radius);
-        }
+        shadows.splits[t] = splitAt(t + 1u, cascades, near, far); // where readers leave it, along the view
         sU[t] = u;
         sV[t] = v;
         sTexel[t] = shadow.lightDirection.w;
@@ -139,7 +152,9 @@ void main()
     {
         const ShadowView old = shadows.views[t];
         shadows.previous[t] = old; // the static layout puts it back if the pool cannot take this cascade
-        const float needed = splitAt(t + 1u, cascades, near, far);
+        const float to = splitAt(t + 1u, cascades, near, far);
+        const vec2 sphere = sliceSphere(t == 0u ? near : splitAt(t, cascades, near, far), to, spread);
+        const float needed = sphere.y;
         const float oldRadius = old.lightDirection.w * size * 0.5;
         // Its own map's light, not only this frame's move: a cascade that was not due when the
         // light moved still holds the old one.
@@ -152,9 +167,10 @@ void main()
         const vec3 u = uAcross(toLight);
         const vec3 v = cross(toLight, u);
         const vec3 camera = view.camera.xyz;
-        const ivec2 origin = ivec2(floor(vec2(dot(camera, u), dot(camera, v)) / texel + 0.5));
+        const vec3 centre = camera + forward * sphere.x; // the window's centre: whole texels of the world grid
+        const ivec2 origin = ivec2(floor(vec2(dot(centre, u), dot(centre, v)) / texel + 0.5));
         const float depthStep = radius * 0.25;
-        const float depthOrigin = floor(dot(camera, toLight) / depthStep + 0.5) * depthStep;
+        const float depthOrigin = floor(dot(centre, toLight) / depthStep + 0.5) * depthStep;
 
         const ivec2 shift = origin - old.origin;
         // A cascade an earlier update left out (GpuShadowViews::redraw) kept its cache, whatever
@@ -174,10 +190,7 @@ void main()
         shadow.pad[1] = 0.0;
         shadow.pad[2] = 0.0;
         shadows.views[t] = shadow;
-        if (t == cascades - 1u)
-        {
-            shadows.splits = vec4(radius); // the reach, read by the fade; inner splits are the radii below
-        }
+        shadows.splits[t] = to; // where readers leave it, along the view
 
         sU[t] = u;
         sV[t] = v;

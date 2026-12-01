@@ -380,6 +380,7 @@ public:
         mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
         mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
         mShadowLodTexels = input.shadow.lodTexels;
+        mShadowDistance = input.shadow.distance;
         mShadowMovingOpacity = input.shadow.movingOpacity;
         mShadowInterval = input.shadow.interval;
         mProfileOpacityTiles = input.shadow.profileOpacityTiles;
@@ -4304,7 +4305,7 @@ private:
         view.lodProposals = mInstanceLods.address + uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.shadowReach = mInstanceLods.address + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = mContactShadows.address;
-        fillShadowView(view, mShadowCascades, mSunShadowSize, mShadowViews.address, mShadowLists.address);
+        fillShadowView(view, mShadowCascades, mSunShadowSize, mShadowDistance, mShadowViews.address, mShadowLists.address);
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
         // Each cascade is redrawn at its own rate (shadowCascadesDue(), the user's exception to
@@ -5491,6 +5492,7 @@ private:
     uint32_t mShadowCascades = 0;   // 0: RenderShadowDetail 0
     float mShadowLightStep = 1.f;   // GpuSceneView::shadowLightStep
     float mShadowLodTexels = 2.f;   // GpuSceneView::shadowLodTexels
+    float mShadowDistance = 128.f;  // ASRendererShadowDistance: fillShadowView()
     bool mShadowMovingOpacity = true; // ShadowInput::movingOpacity
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame

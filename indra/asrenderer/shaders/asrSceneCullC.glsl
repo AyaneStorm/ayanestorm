@@ -1016,11 +1016,7 @@ void layoutShadows(ViewRef view, bool moving)
         ShadowView shadow = shadows.previous[t];
         if (shadow.valid != 0u)
         {
-            keepView(shadow, view.camera.xyz);
-            if (t == count - 1u)
-            {
-                shadows.splits = vec4(shadow.lightDirection.w * view.shadowResolution * 0.5); // the reach, as the fit pass sets it
-            }
+            keepView(shadow, view.camera.xyz); // shadows.splits stay: they follow the view, not the window
         }
         shadows.views[t] = shadow;
     }

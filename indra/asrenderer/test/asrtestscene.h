@@ -32,10 +32,14 @@
 #include "asrscene.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace asrtest
@@ -170,6 +174,138 @@ inline Mesh makeBoxFace(int axis, float sign)
 inline asr::GeometryData build(const Mesh& mesh, const asr::GeometryBox* box = nullptr, const asr::SkinWeights* weights = nullptr)
 {
     return asr::buildGeometry(mesh.vertices.data(), uint32_t(mesh.vertices.size()), mesh.indices.data(), uint32_t(mesh.indices.size()), box, weights);
+}
+
+// A human body for --closeup: an OBJ, Y up, facing +Z, `scale` metres per unit. A MakeHuman base
+// mesh (CC0; shipped with the Anny model, src/anny/data/mpfb2/3dobjs/base.obj, decimetres) is
+// read from its 'body' group alone, leaving out its helper shapes; any other file whole (a
+// scanned figure, millimetres). Read into metres, Z up, turned to face `front` (x, y), feet at
+// 0, quads split, smooth normals. `bald` is set for a 'body' group (no hair of its own).
+// False when the file cannot be read or holds no faces.
+inline bool loadBody(const std::string& path, const float front[2], float scale, Mesh& mesh, bool& bald)
+{
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file)
+    {
+        return false;
+    }
+    std::vector<float> positions; // x, y, z: metres, Z up, facing +X before the turn
+    std::vector<float> uvs;
+    std::vector<std::array<uint32_t, 2>> corners; // position and uv index per triangle corner
+    std::vector<std::array<uint32_t, 2>> bodyCorners; // the same, of the 'body' group alone
+    bool body = false;
+    char line[512];
+    while (std::fgets(line, sizeof(line), file))
+    {
+        if (line[0] == 'v' && line[1] == ' ')
+        {
+            float x, y, z;
+            if (std::sscanf(line + 2, "%f %f %f", &x, &y, &z) == 3)
+            {
+                positions.insert(positions.end(), { z * scale, x * scale, y * scale }); // a cyclic swap keeps the handedness
+            }
+        }
+        else if (line[0] == 'v' && line[1] == 't')
+        {
+            float u, v;
+            if (std::sscanf(line + 3, "%f %f", &u, &v) == 2)
+            {
+                uvs.insert(uvs.end(), { u, 1.f - v });
+            }
+        }
+        else if (line[0] == 'g' && line[1] == ' ')
+        {
+            body = std::strncmp(line + 2, "body", 4) == 0 && (line[6] == '\n' || line[6] == '\r' || line[6] == '\0');
+        }
+        else if (line[0] == 'f' && line[1] == ' ')
+        {
+            std::array<uint32_t, 2> face[4];
+            uint32_t count = 0;
+            for (char* token = std::strtok(line + 2, " \r\n"); token && count < 4; token = std::strtok(nullptr, " \r\n"))
+            {
+                uint32_t p = 0, t = 0;
+                const int read = std::sscanf(token, "%u/%u", &p, &t);
+                face[count++] = { p - 1u, read == 2 ? t - 1u : 0u };
+            }
+            std::vector<std::array<uint32_t, 2>>& into = body ? bodyCorners : corners;
+            for (uint32_t k = 1; k + 1 < count; ++k)
+            {
+                into.push_back(face[0]);
+                into.push_back(face[k]);
+                into.push_back(face[k + 1]);
+            }
+        }
+    }
+    std::fclose(file);
+    bald = !bodyCorners.empty();
+    if (bald)
+    {
+        corners.swap(bodyCorners);
+    }
+    if (corners.empty())
+    {
+        return false;
+    }
+
+    // Turned so its +X faces `front`, standing on z 0.
+    const float length = std::max(std::sqrt(front[0] * front[0] + front[1] * front[1]), 1e-6f);
+    const float c = front[0] / length, s = front[1] / length;
+    float lowest = 1e30f;
+    for (size_t i = 0; i < positions.size(); i += 3)
+    {
+        const float x = positions[i], y = positions[i + 1];
+        positions[i] = c * x - s * y;
+        positions[i + 1] = s * x + c * y;
+        lowest = std::min(lowest, positions[i + 2]);
+    }
+    for (size_t i = 2; i < positions.size(); i += 3)
+    {
+        positions[i] -= lowest;
+    }
+
+    // Smooth normals per position, so uv seams do not crease the shading.
+    std::vector<float> normals(positions.size(), 0.f);
+    for (size_t i = 0; i < corners.size(); i += 3)
+    {
+        const float* a = &positions[corners[i][0] * 3];
+        const float* b = &positions[corners[i + 1][0] * 3];
+        const float* d = &positions[corners[i + 2][0] * 3];
+        const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+        const float e2[3] = { d[0] - a[0], d[1] - a[1], d[2] - a[2] };
+        const float n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+        for (uint32_t k = 0; k < 3; ++k)
+        {
+            for (uint32_t j = 0; j < 3; ++j)
+            {
+                normals[corners[i + k][0] * 3 + j] += n[j]; // area weighted
+            }
+        }
+    }
+
+    // One vertex per position and uv pair.
+    std::map<std::pair<uint32_t, uint32_t>, uint16_t> unique;
+    mesh = Mesh();
+    for (const std::array<uint32_t, 2>& corner : corners)
+    {
+        const auto key = std::make_pair(corner[0], corner[1]);
+        auto found = unique.find(key);
+        if (found == unique.end())
+        {
+            if (mesh.vertices.size() >= 0xFFFFu)
+            {
+                return false; // 16-bit indices
+            }
+            const float* p = &positions[corner[0] * 3];
+            const float* n = &normals[corner[0] * 3];
+            const float nl = std::max(std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1e-12f);
+            const float u = corner[1] * 2 + 1 < uvs.size() ? uvs[corner[1] * 2] : 0.f;
+            const float v = corner[1] * 2 + 1 < uvs.size() ? uvs[corner[1] * 2 + 1] : 0.f;
+            found = unique.emplace(key, uint16_t(mesh.vertices.size())).first;
+            mesh.vertices.push_back(vertexAt(p[0], p[1], p[2], n[0] / nl, n[1] / nl, n[2] / nl, u, v));
+        }
+        mesh.indices.push_back(found->second);
+    }
+    return true;
 }
 
 // A creature: a tapering tube standing on a chain of joints one metre apart, each vertex
@@ -615,6 +751,164 @@ public:
     //   beyond them, the same two with TEXTURE alpha 0.6 and colour alpha 1.
     // - at `canopySpot`, 9 m down-sun: the shadow of a 3 m blended canopy 8 m up, leaves of
     //   alpha 0.8 with gaps, as a tree's over an avatar (wide opacity penumbra).
+    // --closeup BODY: a close-up of a human body for the sun shadows (doc/ayanestorm-new-
+    // renderer-shadows-rebuild.md), on --contact-test's platform: the body (loadBody()) facing
+    // the sun, and, for a bald body, 8 hair locks of soft-alpha strands hanging beside the face
+    // over the shoulders. Body and hair sway a few millimetres every frame (updateCloseup()),
+    // caster and receiver moving together as an avatar's. `camera` gets an eye 0.35 m in front
+    // of the upper chest and its target. `scale`: metres per unit of the file (loadBody()).
+    // False when the body cannot be read.
+    bool addCloseup(asr::TextureQueue& textures, const float sun[3], const std::string& bodyPath, float scale, float camera[6])
+    {
+        const float top = 200.1f;
+        const float flatLength = std::max(std::sqrt(sun[0] * sun[0] + sun[1] * sun[1]), 1e-6f);
+        const float f[2] = { sun[0] / flatLength, sun[1] / flatLength }; // the avatar faces the sun
+        const float s[2] = { -f[1], f[0] };
+        std::copy(f, f + 2, mCloseFront);
+        std::copy(s, s + 2, mCloseSide);
+        mCloseBase[0] = -10.f;
+        mCloseBase[1] = 10.f;
+        mCloseBase[2] = top;
+
+        // Strands: vertical lanes 1 to 4 pixels wide with soft edges, wavy along the lock.
+        const uint32_t strands = filled(textures, 256, [](uint32_t x, uint32_t y)
+        {
+            float alpha = 0.f;
+            for (uint32_t k = 0; k < 40; ++k)
+            {
+                const float centre = std::fmod(float(k) * 6.37f + 3.f * std::sin(float(y) * 0.031f + float(k)), 256.f);
+                const float width = 0.6f + float((k * 7u) % 4u) * 0.5f;
+                const float d = std::abs(float(x) - centre);
+                alpha = std::max(alpha, std::clamp(1.f - (d - width) / 1.2f, 0.f, 1.f));
+            }
+            return (uint32_t(alpha * 255.f + 0.5f) << 24) | 0x00182430u; // dark brown
+        });
+        asr::MaterialDesc hair;
+        hair.texture = strands;
+        hair.alphaCutoff = 0.5f;
+        mCloseHair = mScene.addMaterial(hair);
+
+        // The body, standing on the platform, its skin one plain colour.
+        Mesh body;
+        bool bald = false;
+        if (!loadBody(bodyPath, f, scale, body, bald))
+        {
+            return false;
+        }
+        float low[3] = { 1e30f, 1e30f, 1e30f }, high[3] = { -1e30f, -1e30f, -1e30f };
+        for (const asr::SceneVertex& vertex : body.vertices)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                low[i] = std::min(low[i], vertex.position[i]);
+                high[i] = std::max(high[i], vertex.position[i]);
+            }
+        }
+        mCloseHeight = high[2];
+        // The head and the upper chest found in the mesh, whatever its pose and origin: the mean
+        // of the vertices in a height band, and the chest's most forward point.
+        const auto band = [&](float from, float to, float centre[2], float& forward)
+        {
+            double sum[2] = { 0.0, 0.0 };
+            uint32_t count = 0;
+            for (const asr::SceneVertex& vertex : body.vertices)
+            {
+                if (vertex.position[2] >= from && vertex.position[2] <= to)
+                {
+                    sum[0] += vertex.position[0];
+                    sum[1] += vertex.position[1];
+                    ++count;
+                }
+            }
+            centre[0] = count ? float(sum[0] / count) : 0.f;
+            centre[1] = count ? float(sum[1] / count) : 0.f;
+            forward = 0.f;
+            for (const asr::SceneVertex& vertex : body.vertices)
+            {
+                if (vertex.position[2] >= from && vertex.position[2] <= to)
+                {
+                    forward = std::max(forward, (vertex.position[0] - centre[0]) * f[0] + (vertex.position[1] - centre[1]) * f[1]);
+                }
+            }
+        };
+        float chest[2], chestFront = 0.f, headFront = 0.f;
+        band(mCloseHeight - 0.42f, mCloseHeight - 0.34f, chest, chestFront);
+        band(mCloseHeight - 0.2f, mCloseHeight, mCloseHead, headFront);
+        const asr::GeometryBox box{ { 0.5f * (low[0] + high[0]), 0.5f * (low[1] + high[1]), 0.5f * (low[2] + high[2]) },
+                                    0.5f * std::max({ high[0] - low[0], high[1] - low[1], high[2] - low[2] }) };
+        mCloseBody = mScene.addGeometry(build(body, &box));
+        asr::MaterialDesc skin;
+        skin.texture = filled(textures, 4, [](uint32_t, uint32_t) { return 0xFF5A82B4u; }); // a warm skin tone, ABGR
+        mCloseSkin = mScene.addMaterial(skin);
+        mCloseBodyInstance = mScene.addInstance(instanceDesc(mCloseBody, mCloseSkin, mCloseBase[0], mCloseBase[1], mCloseBase[2], 1.f, 1.f, 1.f, 0));
+        mCloseLocksOn = bald;
+        for (uint32_t lock = 0; lock < CLOSE_LOCKS && bald; ++lock)
+        {
+            for (uint32_t face = 0; face < 6; ++face)
+            {
+                mCloseLocks[lock][face] = mScene.addInstance(instanceDesc(mBoxFaces[face], mCloseHair, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 0));
+            }
+        }
+        updateCloseup(0.f);
+
+        // The upper chest: about 38 cm under the top of the head, at its most forward point.
+        for (int i = 0; i < 2; ++i)
+        {
+            camera[3 + i] = mCloseBase[i] + chest[i] + f[i] * chestFront;
+            camera[i] = camera[3 + i] + f[i] * 0.35f;
+        }
+        camera[5] = mCloseBase[2] + mCloseHeight - 0.38f;
+        camera[2] = camera[5] + 0.04f;
+        return true;
+    }
+
+    // The body sways up to 3 mm sideways and 2 mm back and forth; the locks hang beside the
+    // head, 8 to 11 cm out, over the shoulders, swaying a little more on their own.
+    void updateCloseup(float seconds)
+    {
+        if (mCloseBodyInstance == 0)
+        {
+            return;
+        }
+        const float* f = mCloseFront;
+        const float* s = mCloseSide;
+        const float side = 0.003f * std::sin(0.8f * seconds);
+        const float front = 0.002f * std::sin(1.3f * seconds + 0.5f);
+        mScene.setInstance(mCloseBodyInstance, instanceDesc(mCloseBody, mCloseSkin, mCloseBase[0] + f[0] * front + s[0] * side,
+                                                            mCloseBase[1] + f[1] * front + s[1] * side, mCloseBase[2], 1.f, 1.f, 1.f, 0));
+        const auto at = [&](float alongFront, float alongSide, float up, float out[3])
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                out[i] = mCloseBase[i] + mCloseHead[i] + f[i] * (alongFront + front) + s[i] * (alongSide + side);
+            }
+            out[2] = mCloseBase[2] + mCloseHeight + up;
+        };
+        if (!mCloseLocksOn)
+        {
+            return;
+        }
+        float p[3];
+        // A box is axis-aligned: the locks use the larger of the two flat axes for their width,
+        // whichever way the sun faces.
+        const bool frontIsX = std::abs(f[0]) >= std::abs(f[1]);
+        for (uint32_t lock = 0; lock < CLOSE_LOCKS; ++lock)
+        {
+            const float sideOf = lock < CLOSE_LOCKS / 2 ? -1.f : 1.f;
+            const float k = float(lock % (CLOSE_LOCKS / 2));
+            const float sway = 0.0015f * std::sin(1.7f * seconds + float(lock));
+            at(0.01f + 0.01f * k, sideOf * (0.08f + 0.01f * k) + sway, -0.08f - 0.02f * k, p);
+            const float width = 0.05f, thick = 0.002f, length = 0.22f;
+            for (uint32_t face = 0; face < 6; ++face)
+            {
+                // The lock's broad side faces front, so its strands shadow the chest.
+                mScene.setInstance(mCloseLocks[lock][face], instanceDesc(mBoxFaces[face], mCloseHair, p[0], p[1], p[2] - length * 0.5f,
+                                                                         frontIsX ? thick : width, frontIsX ? width : thick, length,
+                                                                         asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_MASKED));
+            }
+        }
+    }
+
     void addShadowChecks(asr::TextureQueue& textures, const float sun[3], float tubeSpot[3], float cardSpot[3], float canopySpot[3])
     {
         const float top = 200.1f;
@@ -699,6 +993,7 @@ public:
 
     void update(float seconds)
     {
+        updateCloseup(seconds); // every frame, as an avatar's animation
         if (mShadowBox[2] != 0.f && seconds - mShadowBoxAt >= 0.5f)
         {
             mShadowBoxAt = seconds;
@@ -1179,6 +1474,18 @@ private:
     uint32_t mShadowBoxFaces[6]{};
     bool mShadowBoxOn = false;
     float mShadowBoxAt = 0.f;
+    static constexpr uint32_t CLOSE_LOCKS = 8; // addCloseup(): 4 hair locks each side of the face
+    float mCloseBase[3]{};
+    float mCloseFront[2]{};
+    float mCloseSide[2]{};
+    float mCloseHeight = 0.f; // the body's top
+    float mCloseHead[2]{};    // its head's centre across, from its base
+    bool mCloseLocksOn = false; // hair locks for a bald body
+    uint32_t mCloseBody = 0;  // its geometry
+    uint32_t mCloseBodyInstance = 0;
+    uint32_t mCloseSkin = 0;
+    uint32_t mCloseLocks[CLOSE_LOCKS][6]{};
+    uint32_t mCloseHair = 0;
     float mLastSwap = 0.f;
     uint32_t mTube = 0;
     uint32_t mSkin = 0;

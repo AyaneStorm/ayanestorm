@@ -117,6 +117,7 @@ struct ShadowInput
     bool profileOpacityTiles = false; // standalone harness counts active mip workgroups
     float lodTexels = 2.f;        // ASRendererShadowLodTexels: GpuSceneView::shadowLodTexels
     bool movingOpacity = true;    // ASRendererShadowMovingOpacity: false draws moving casters' depth round only
+    float distance = 128.f;       // ASRendererShadowDistance, metres the cascades reach (at most the draw distance)
 };
 
 // The presented frame, read back for tests (asrenderer_test --screenshot): 8-bit RGBA, top row

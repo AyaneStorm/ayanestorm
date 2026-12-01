@@ -355,8 +355,12 @@ float shadowCascadeLight(ShadowView shadow, vec4 place, vec3 normal, float resol
 }
 
 // The share of the shadowing light (GpuShadowViews::light) that reaches a point `relative` to
-// the camera, with this normal. The finest cascade holding it is read; near that cascade's
-// edge the next one is read too and blended in, so the step between them shows no line.
+// the camera, with this normal. The cascade is chosen by the point's depth along the view
+// against the split distances (GpuShadowViews::splits); over the last SHADOW_SPLIT_BLEND of a
+// slice the next cascade is read too and blended in, so the step between them shows no line.
+// A point outside its cascade's usable window (the corners of a slice touch its sphere) reads
+// the next one.
+const float SHADOW_SPLIT_BLEND = 0.1;
 float asr_shadow_sun(vec3 relative, vec3 normal)
 {
     ViewRef view = ViewRef(push.view);
@@ -370,15 +374,19 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
     {
         return 1.0;
     }
+    const float depth = dot(relative, normalize(view.planes[4].xyz));
     const float reach = shadows.splits[count - 1u];
-    const float distanceToCamera = length(relative);
-    if (distanceToCamera >= reach)
+    if (depth >= reach)
     {
         return 1.0;
     }
     const float resolution = view.shadowResolution;
-    const float band = SHADOW_BLEND * resolution;
-    for (uint i = 0u; i < count; ++i)
+    uint i = 0u;
+    while (i + 1u < count && depth >= shadows.splits[i])
+    {
+        ++i;
+    }
+    for (; i < count; ++i)
     {
         const ShadowView shadow = shadows.views[i];
         const vec4 place = shadowPlace(shadow, relative, normal, resolution);
@@ -387,17 +395,19 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
             continue;
         }
         float lit = shadowCascadeLight(shadow, place, normal, resolution);
-        if (place.w < band && i + 1u < count)
+        const float start = i == 0u ? 0.0 : shadows.splits[i - 1u];
+        const float blendFrom = mix(shadows.splits[i], start, SHADOW_SPLIT_BLEND);
+        if (depth > blendFrom && i + 1u < count)
         {
             const ShadowView next = shadows.views[i + 1u];
             const vec4 outer = shadowPlace(next, relative, normal, resolution);
             if (outer.w >= 0.0)
             {
                 const float nextLit = shadowCascadeLight(next, outer, normal, resolution);
-                lit = mix(nextLit, lit, smoothstep(0.0, band, place.w));
+                lit = mix(lit, nextLit, smoothstep(blendFrom, shadows.splits[i], depth));
             }
         }
-        return mix(lit, 1.0, smoothstep(reach * (1.0 - SHADOW_FADE), reach, distanceToCamera));
+        return mix(lit, 1.0, smoothstep(reach * (1.0 - SHADOW_FADE), reach, depth));
     }
     return 1.0;
 }

@@ -13,6 +13,9 @@
  *                   [--look-moon]        a still camera zoomed on the moon
  *                   [--look-sun]         a still camera on the horizon under the sun
  *                   [--screenshot FILE [SECONDS]] the presented frame as a PNG, at 3 s by default
+ *                   [--closeup BODY]     a human body close-up for the sun shadows (BODY: an OBJ, Y up, facing +Z), on its own camera
+ *                   [--closeup-scale S]  metres per unit of that OBJ: 0.1 by default (MakeHuman), 0.001 for a scan in millimetres
+ *                   [--step SECONDS]     scene time per frame, so --frames captures compare run to run
  *                   [--sun-elevation DEG] after --sky: its sun at this elevation
  *                   [--sunrise FROM TO STEP DIR] after --sky: one run, the sun from FROM to TO
  *                                        degrees, DIR/sun+N.N.png every STEP (no resize)
@@ -120,6 +123,10 @@ bool sLookSun = false;  // --look-sun: level, towards the sun's azimuth
 bool sFixedCamera = false; // --camera EX EY EZ TX TY TZ: a still camera, eye then target
 float sFixedCameraValues[6]{};
 bool sContactTest = false; // --contact-test: small things on a platform 200 m up (TestCity)
+bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
+std::string sCloseupBody;  // the body OBJ (MakeHuman base mesh, e.g. anny/src/anny/data/mpfb2/3dobjs/base.obj)
+float sCloseupScale = 0.1f; // --closeup-scale S: metres per unit of that OBJ (MakeHuman: decimetres; a scan in millimetres: 0.001)
+float sSceneStep = 0.f;    // --step SECONDS: scene time advances this much per frame, so captures compare frame for frame
 std::string sMoonMaps;  // --moon-maps DIR
 asr::ToneInput sTone;   // the sky's, as the viewer sets it (--sky starley)
 asr::ShadowInput sShadow; // --shadow-detail, --shadow-scale
@@ -3474,6 +3481,21 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                         cardSpot[0] + 0.01f, cardSpot[1], cardSpot[2] + 3.5f, cardSpot[0], cardSpot[1], cardSpot[2],
                         canopySpot[0] + 0.01f, canopySpot[1], canopySpot[2] + 2.5f, canopySpot[0], canopySpot[1], canopySpot[2]);
         }
+        if (sCloseup)
+        {
+            float camera[6];
+            if (!city->addCloseup(device->textures(), sSky.sunDirection, sCloseupBody, sCloseupScale, camera))
+            {
+                fprintf(stderr, "--closeup: cannot read a body from %s\n", sCloseupBody.c_str());
+                return 1;
+            }
+            std::printf("closeup --camera %.3f %.3f %.3f %.3f %.3f %.3f\n", camera[0], camera[1], camera[2], camera[3], camera[4], camera[5]);
+            if (!sFixedCamera)
+            {
+                sFixedCamera = true;
+                std::copy(camera, camera + 6, sFixedCameraValues);
+            }
+        }
         city->fixedCamera = sFixedCamera;
         std::copy(sFixedCameraValues, sFixedCameraValues + 3, city->fixedEye);
         std::copy(sFixedCameraValues + 3, sFixedCameraValues + 6, city->fixedTarget);
@@ -3624,7 +3646,8 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             buildUI();
             if (city)
             {
-                city->update(float(secondsSince(sceneStart)));
+                static uint64_t sceneFrames = 0;
+                city->update(sSceneStep > 0.f ? float(double(sceneFrames++) * sSceneStep) : float(secondsSince(sceneStart)));
                 if (device->takeTextureFeedback(feedback))
                 {
                     feedbackWindows += feedback.windows;
@@ -3913,6 +3936,20 @@ int main(int argc, char** argv)
         else if (arg == "--contact-test")
         {
             sContactTest = true;
+        }
+        else if (arg == "--closeup" && i + 1 < argc)
+        {
+            sContactTest = true;
+            sCloseup = true;
+            sCloseupBody = argv[++i];
+        }
+        else if (arg == "--closeup-scale" && i + 1 < argc)
+        {
+            sCloseupScale = std::stof(argv[++i]);
+        }
+        else if (arg == "--step" && i + 1 < argc)
+        {
+            sSceneStep = std::stof(argv[++i]);
         }
         else if (arg == "--camera" && i + 6 < argc)
         {
