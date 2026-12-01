@@ -347,7 +347,6 @@ const float SHADOW_TENT_RADIUS = 3.0;     // texels: the widest tent asr_shadow_
 // times the sine of the light's angle to the normal (asrShadow.glsl's shadowPlace()).
 const float SHADOW_NORMAL_OFFSET = SHADOW_MIN_RADIUS_TEXELS + 1.0;
 const float SHADOW_FILTER_MARGIN = SHADOW_FILTER_TEXELS + 2.0; // what a point's filter reads around it, texels
-const float SHADOW_BLEND = 0.08; // the share of a cascade's width, at its edge, blended into the next
 const float SUN_SHADOW_BLUR_MAX = 8.0; // pixels: the screen blur's widest radius (asrSunShadowBlurC.glsl)
 const float SHADOW_SPLIT_BLEND = 0.1; // the share of a view slice, at its far end, blended into the next cascade (asr_shadow_sun())
 const float SHADOW_RECEIVER_REACH = SHADOW_FILTER_MARGIN + SHADOW_NORMAL_OFFSET; // texels a lookup reads around its point, with the normal offset
@@ -359,7 +358,7 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
     uint count;
     uint light;
     uint keep;            // GpuShadowViews::keep: a bit per cascade whose demand bits stay
-    uint deep;            // GpuShadowViews::deep: a bit per cascade some pixel in its window reads past its depth
+    uint padding;         // GpuShadowViews::padding: cachedLight starts on 16 bytes
     vec4 cachedLight;
     ShadowView views[MAX_SHADOW_VIEWS];
     uint dirty[MAX_SHADOW_VIEWS * SHADOW_TILES]; // [view * SHADOW_TILES + tile row], a bit per tile

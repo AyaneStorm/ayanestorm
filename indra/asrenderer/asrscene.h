@@ -218,27 +218,23 @@ inline uint32_t shadowMapSize(uint64_t budget, float resolutionScale)
     return size <= float(SHADOW_MAP_MIN) ? SHADOW_MAP_MIN : size >= float(SHADOW_MAP_MAX) ? SHADOW_MAP_MAX : (uint32_t(size + 32.f) / 64u) * 64u;
 }
 constexpr float SHADOW_DISTANCE_MAX = 512.f; // metres ASRendererShadowDistance may ask for, as OpenGL's reach
-// Each cascade at its own rate, static and moving casters alike (user's rule, 30 November 2026):
-// the nearest every ASRendererShadowInterval (15 a second by default), the next every
-// SHADOW_SECOND_FACTOR of it (10 a second), on a frame the nearest skips when it can; the far two
-// once a second, together with the near ones, as static LOD changes need every view redrawn at
-// once (takeLod() in asrSceneCullC.glsl). An interval of 0: every frame.
+// Each cascade at its own rate, static and moving casters alike. The two nearest (to about 5 m
+// at 128 m of shadows) every frame, so a moving avatar's own shadow never lags it (shadow
+// rebuild, 1 December 2026); the third (to about 23 m, where crowds stand) every
+// SHADOW_SECOND_FACTOR times ASRendererShadowInterval (10 a second by default, the user's crowd
+// rate of 30 November 2026); the farthest once a second, together with the others, as static
+// LOD changes need every view redrawn at once (takeLod() in asrSceneCullC.glsl). An interval
+// of 0: every frame.
 constexpr float SHADOW_SECOND_FACTOR = 1.5f;
 constexpr float SHADOW_FAR_INTERVAL = 1000.f; // milliseconds
 inline uint32_t shadowCascadesDue(float interval, const float since[SHADOW_CASCADES])
 {
     const uint32_t all = (1u << SHADOW_CASCADES) - 1u;
-    if (interval <= 0.f || since[2] >= SHADOW_FAR_INTERVAL || since[3] >= SHADOW_FAR_INTERVAL)
+    if (interval <= 0.f || since[3] >= SHADOW_FAR_INTERVAL)
     {
         return all;
     }
-    uint32_t due = since[0] >= interval ? 1u : 0u;
-    const float second = SHADOW_SECOND_FACTOR * interval;
-    if (since[1] >= second && (due == 0 || since[1] >= second + interval))
-    {
-        due |= 2u;
-    }
-    return due;
+    return since[2] >= SHADOW_SECOND_FACTOR * interval ? 7u : 3u;
 }
 constexpr uint32_t SHADOW_GROUP_ENTRY_BYTES = 12; // instance, group, and a bit per shadow view it passed
 constexpr uint32_t SHADOW_LIGHT_NONE = 0;   // GpuShadowViews::light
@@ -653,7 +649,7 @@ struct GpuShadowViews
     uint32_t count;    // views filled this frame, 0 with no light to cast
     uint32_t light;    // SHADOW_LIGHT_*
     uint32_t keep;     // a bit per cascade whose demand bits stay this frame: one drawn whole, or gone, starts again
-    uint32_t deep;     // a bit per cascade some visible pixel inside its window lies past its depth: it reads the next one there
+    uint32_t padding;  // cachedLight starts on 16 bytes, as std430 places it
     float cachedLight[4]; // the light direction the cache was drawn for, stepped (ASRendererShadowSunStep)
     GpuShadowView views[MAX_SHADOW_VIEWS];
     uint32_t dirty[MAX_SHADOW_VIEWS][SHADOW_TILES]; // a word per tile row, a bit per tile: redraw this frame

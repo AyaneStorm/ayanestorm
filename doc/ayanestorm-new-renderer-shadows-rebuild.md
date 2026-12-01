@@ -135,13 +135,20 @@ close-up, Metal validation); viewer unbuilt:
   `ShadowInput::distance` (asrdevice.h) and `fillShadowView(..., distance, ...)` carry
   `ASRendererShadowDistance` (default 128 m, clamped 4..512 and to the draw distance).
 
-Next, in order:
+- **Step 3** (committed 30b95bbc7b): tent and disc filter with 1 cm edges, standard bias, alpha
+  tested casters, screen blur, opacity maps removed, `ASRendererShadowDistance` in the viewer.
+- **Step 4, 1 December 2026** (tested: Vulkan selftest, scene, close-up with validation; Metal
+  selftest, scene, close-up with Metal API and shader validation; viewer unbuilt):
+  - `shadowCascadesDue()` (asrscene.h): cascades 0-1 (to about 5.4 m) every frame, cascade 2
+    (to about 23.6 m) every 1.5 x `ASRendererShadowInterval`, cascade 3 once a second with all.
+  - `finestReader()` removed: since step 2 no cascade reads another's map, so folding a moving
+    cluster into the finest cascade lost its shadow in the coarser ones. `GpuShadowViews::deep`
+    became padding.
+  - Receiver marking (`asrShadowReceiversC.glsl`, Mac OIT's `markBlendedReceivers()`) now picks
+    cascades by depth as `asr_shadow_sun()` does (split blend, next cascade outside a usable
+    window); `SHADOW_BLEND` removed. Reach (`SHADOW_RECEIVER_REACH`) was already updated in step 3.
+  - Under `--validate` the city scene's two stall checks fail (0 fps, first frame 2.2 s); without
+    validation it passes. Validation itself reports nothing.
 
-1. Viewer setting `ASRendererShadowDistance` (asrviewer.cpp next to the other shadow inputs,
-   settings.xml, Graphics prefs); `ShadowInput::distance` is not yet fed by the viewer (128 m
-   default applies).
-2. Step 3: filter and bias (tent PCF with a 1 cm minimum, slope-scaled hardware bias), alpha
-   casters into depth only, opacity maps removed.
-3. Step 4: moving casters every frame in cascades 0-1; `finestReader`/`shadowRedirect` removed;
-   receiver reach from the new filter.
-4. Steps 5-6 as planned.
+Next: step 5 (settings and doc; the Graphics prefs tooltip of `ASRendererShadowInterval` still
+describes the old bands), then step 6 as planned.

@@ -20,10 +20,31 @@ layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 1, binding = 3) uniform texture2D depthImage;
 
 // Texels around the point a lookup can read: SHADOW_RECEIVER_REACH, the widest search or
-// filter and the normal offset. Near a cascade's edge asr_shadow_sun() reads the next one too (SHADOW_BLEND).
+// filter and the normal offset. The cascade is the one asr_shadow_sun() reads: chosen by depth
+// along the view, the next one outside its usable window, and over the split blend both.
 
 shared uint sMask[SHADOW_CASCADES * SHADOW_TILES];
-shared uint sDeep; // GpuShadowViews::deep
+
+// Marks the tiles of cascade i a lookup at this point reads; false outside its usable window.
+bool markCascade(ShadowViewsRef shadows, uint i, vec3 relative, float size)
+{
+    const vec4 clip = shadows.views[i].viewProjection * vec4(relative, 1.0);
+    const vec2 texel = (clip.xy * 0.5 + 0.5) * size;
+    const vec2 inside = min(texel, vec2(size) - texel) - SHADOW_FILTER_MARGIN; // as shadowPlace()
+    if (min(inside.x, inside.y) < 0.0 || clip.z < 0.0)
+    {
+        return false;
+    }
+    const float tile = size / float(SHADOW_TILES);
+    const uint columns = shadowTileBits(texel.x - SHADOW_RECEIVER_REACH, texel.x + SHADOW_RECEIVER_REACH, tile);
+    const int first = max(int(floor((texel.y - SHADOW_RECEIVER_REACH) / tile)), 0);
+    const int last = min(int(ceil((texel.y + SHADOW_RECEIVER_REACH) / tile)) - 1, int(SHADOW_TILES) - 1);
+    for (int row = first; row <= last; ++row)
+    {
+        atomicOr(sMask[i * SHADOW_TILES + uint(row)], columns);
+    }
+    return true;
+}
 
 void main()
 {
@@ -32,10 +53,6 @@ void main()
     for (uint word = gl_LocalInvocationIndex; word < SHADOW_CASCADES * SHADOW_TILES; word += 256u)
     {
         sMask[word] = 0u;
-    }
-    if (gl_LocalInvocationIndex == 0u)
-    {
-        sDeep = 0u;
     }
     barrier();
 
@@ -51,37 +68,24 @@ void main()
         const vec3 eye = vec3((uv.x * 2.0 - 1.0) * along / view.projection.x, (1.0 - uv.y * 2.0) * along / view.projection.y, -along);
         const vec3 relative = eye.x * view.viewRows[0].xyz + eye.y * view.viewRows[1].xyz + eye.z * view.viewRows[2].xyz;
         const float size = view.shadowResolution;
-        const float tile = size / float(SHADOW_TILES);
-        bool blending = false; // the last cascade marked was read near its edge: the next one is read too
-        for (uint i = 0u; i < count; ++i)
+        const float distance = dot(relative, normalize(view.planes[4].xyz)); // as asr_shadow_sun()
+        uint i = 0u;
+        while (i + 1u < count && distance >= shadows.splits[i])
         {
-            const vec4 clip = shadows.views[i].viewProjection * vec4(relative, 1.0);
-            const vec2 texel = (clip.xy * 0.5 + 0.5) * size;
-            const vec2 inside = min(texel, vec2(size) - texel) - SHADOW_FILTER_MARGIN; // as shadowPlace()
-            if (min(inside.x, inside.y) < 0.0 || clip.z < 0.0)
+            ++i;
+        }
+        for (; i < count && distance < shadows.splits[count - 1u]; ++i)
+        {
+            if (!markCascade(shadows, i, relative, size))
             {
-                if (min(inside.x, inside.y) >= 0.0)
-                {
-                    atomicOr(sDeep, 1u << i); // read from the next cascade inside this one's window: the cull keeps it there
-                }
-                continue;
+                continue; // outside its usable window: the next one is read
             }
-            const uint columns = shadowTileBits(texel.x - SHADOW_RECEIVER_REACH, texel.x + SHADOW_RECEIVER_REACH, tile);
-            const int first = max(int(floor((texel.y - SHADOW_RECEIVER_REACH) / tile)), 0);
-            const int last = min(int(ceil((texel.y + SHADOW_RECEIVER_REACH) / tile)) - 1, int(SHADOW_TILES) - 1);
-            for (int row = first; row <= last; ++row)
+            const float start = i == 0u ? 0.0 : shadows.splits[i - 1u];
+            if (i + 1u < count && distance > mix(shadows.splits[i], start, SHADOW_SPLIT_BLEND))
             {
-                atomicOr(sMask[i * SHADOW_TILES + uint(row)], columns);
+                markCascade(shadows, i + 1u, relative, size); // blended into the next one
             }
-            if (blending)
-            {
-                break; // the outer cascade of a blend
-            }
-            blending = min(inside.x, inside.y) < SHADOW_BLEND * size;
-            if (!blending)
-            {
-                break; // the finest cascade holding it is the one read
-            }
+            break;
         }
     }
     barrier();
@@ -92,9 +96,5 @@ void main()
         {
             atomicOr(shadows.receivers[word], sMask[word]);
         }
-    }
-    if (gl_LocalInvocationIndex == 0u && sDeep != 0u)
-    {
-        atomicOr(shadows.deep, sDeep);
     }
 }

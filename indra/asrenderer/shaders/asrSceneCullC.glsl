@@ -373,8 +373,8 @@ uint chooseGeometry(ViewRef view, Instance instance, float scaleBound)
 // they are not in the depth asrShadowReceiversC.glsl reads, so glass over the sky marked
 // nothing and its moving casters were not drawn (audit S3, S8). Its bound marks what
 // asrShadowReceiversC.glsl marks for each point of it: the cascades its points are read
-// from, as asr_shadow_sun() picks them (the finest whose window holds the point, and the next
-// one in its blend band), with the filter's reach. The shadow fit cleared the marks before
+// from, as asr_shadow_sun() picks them (by depth along the view, the next one in the split
+// blend or outside a usable window), with the filter's reach. The shadow fit cleared the marks before
 // this cull.
 void markTiles(ShadowViewsRef shadows, uint v, vec2 at, float reach, float tile)
 {
@@ -393,21 +393,29 @@ void markBlendedReceivers(ViewRef view, vec3 relative, float radius)
     const uint count = view.shadowCascades == 0u ? 0u : min(shadows.count, SHADOW_CASCADES);
     const float size = view.shadowResolution;
     const float tile = size / float(SHADOW_TILES);
+    const float distance = dot(relative, normalize(view.planes[4].xyz)); // as asr_shadow_sun()
+    bool spill = false; // some point of it lies outside the last window marked: the next cascade is read there
     for (uint i = 0u; i < count; ++i)
     {
+        // Cascade i is read over its slice and, blended, over the far end of the one before.
+        const float before = i < 2u ? 0.0 : shadows.splits[i - 2u];
+        const float start = i == 0u ? 0.0 : mix(shadows.splits[i - 1u], before, SHADOW_SPLIT_BLEND);
+        const bool slice = distance + radius >= start && distance - radius < shadows.splits[i];
+        if (!slice && !spill)
+        {
+            continue;
+        }
         const float texel = shadows.views[i].lightDirection.w;
         const vec2 at = ((shadows.views[i].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
         const float inside = min(min(at.x, size - at.x), min(at.y, size - at.y)) - SHADOW_FILTER_MARGIN; // as shadowPlace()
         const float extent = radius / texel;
         if (inside + extent < 0.0)
         {
-            continue; // no point of it inside this window: read from a coarser cascade
+            spill = true; // no point of it inside this window: read from the next cascade
+            continue;
         }
         markTiles(shadows, i, at, extent + SHADOW_RECEIVER_REACH, tile);
-        if (inside - extent >= SHADOW_BLEND * size)
-        {
-            break; // every point of it is read from this cascade alone
-        }
+        spill = inside - extent < 0.0;
     }
 }
 
@@ -564,7 +572,7 @@ void drawShadow(ViewRef view, Instance instance, uint instanceIndex, uint cluste
     const bool moving = movingCaster(instance);
     const uint side = moving ? 1u : 0u;
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    // finestReader() may fold into a finer view than the reach's, one not due this frame too.
+    // A group's views are its clusters' candidates: only those placed and due this frame.
     views &= shadows.drawn[side] & view.shadowDue;
     if (views == 0u)
     {
@@ -679,39 +687,8 @@ uint receiverViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
 }
 
 // The views a bound passes: inside the box, then for a static caster on a dirty tile, for a
-// moving one on a receiver tile.
-// A moving cluster's cascades, `passed`, reduced to the finest that must hold it: a coarser
-// cascade reads inside a finer one's window from that finer map (shadowGather() in
-// asrShadow.glsl), so a cluster wholly inside cascade v's window, with a coarse texel to
-// spare, is drawn into v alone, for every coarser cascade that needed it too. An 80-avatar
-// crowd drew 27 M of its 69 M shadow triangles into two cascades (D1, 28 November 2026). Not
-// where a pixel inside cascade v lies past its depth (GpuShadowViews::deep): the coarser map
-// is read there as drawn. Clusters only: a group's views are its clusters' candidates.
-uint finestReader(ViewRef view, vec3 relative, float radius, uint passed)
-{
-    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const float size = view.shadowResolution;
-    for (uint v = 0u; v + 1u < shadows.count && v + 1u < SHADOW_CASCADES; ++v)
-    {
-        if ((passed & ~((2u << v) - 1u)) == 0u)
-        {
-            break; // nothing coarser to fold in
-        }
-        if ((shadows.deep & (1u << v)) != 0u)
-        {
-            continue;
-        }
-        const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
-        const float texel = shadows.views[v].lightDirection.w;
-        const vec2 inside = min(at, vec2(size) - at) - (radius + shadows.views[v + 1u].lightDirection.w) / texel;
-        if (min(inside.x, inside.y) >= 0.0)
-        {
-            return (passed & ((1u << v) - 1u)) | (1u << v);
-        }
-    }
-    return passed;
-}
-
+// moving one on a receiver tile. Every cascade a pixel reads by depth holds its casters: no
+// cascade is read from another's map (asr_shadow_sun()).
 uint castingViewsOf(ViewRef view, Instance instance, bool moving, vec3 relative, float radius, uint candidates)
 {
     // Only the cascades redrawn this frame (view.shadowDue): the others keep their maps as drawn.
@@ -739,8 +716,7 @@ void castShadows(ViewRef view, Instance instance, uint instanceIndex, Geometry g
     {
         const Cluster cluster = ClustersRef(push.clusters).items[geometry.firstCluster + i];
         const vec3 relative = transformPoint(instance.rows, cluster.center) - view.camera.xyz;
-        uint passed = castingViewsOf(view, instance, moving, relative, cluster.radius * scaleBound, views);
-        passed = moving ? finestReader(view, relative, cluster.radius * scaleBound, passed) : passed;
+        const uint passed = castingViewsOf(view, instance, moving, relative, cluster.radius * scaleBound, views);
         if (passed != 0u)
         {
             drawShadow(view, instance, instanceIndex, geometry.firstCluster + i, cluster.triangles, passed);
@@ -1038,8 +1014,7 @@ void cullShadowGroupClusters(ViewRef view)
     const uint clusterId = group.firstCluster + lane;
     const Cluster cluster = ClustersRef(push.clusters).items[clusterId];
     const vec3 relative = transformPoint(instance.rows, cluster.center) - view.camera.xyz;
-    uint passed = castingViewsOf(view, instance, movingCaster(instance), relative, cluster.radius * scaleBoundOf(instance), entry.views);
-    passed = moving ? finestReader(view, relative, cluster.radius * scaleBoundOf(instance), passed) : passed;
+    const uint passed = castingViewsOf(view, instance, movingCaster(instance), relative, cluster.radius * scaleBoundOf(instance), entry.views);
     if (passed != 0u)
     {
         drawShadow(view, instance, entry.instance, clusterId, cluster.triangles, passed);
