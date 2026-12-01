@@ -156,4 +156,12 @@ close-up, Metal validation); viewer unbuilt:
   (`ayanestorm-new-renderer-shadows.md`) has the rebuilt design and a review table with true
   status.
 
-Next: step 6, the viewer build by the user (chest close-up as shadows4/5, then crowd work).
+- **Step 6, first viewer check (shadows6, 1 December 2026):** close up fine; zoomed out, stair
+  edges on the avatar and the ground. View 11 showed the avatar on the tent path: past cascade 0
+  the 1 cm minimum was under 2 texels (cascade 1 about 6 mm, cascade 2 about 2.7 cm), so the
+  filter drew the map's texel outline. Fixed: `SHADOW_MIN_RADIUS_FLOOR` 2 texels
+  (`shadowMinRadius()`, contact reach); checked at 7 m in `--closeup` (cascade 2): stairs gone.
+  Debug view 8 now shows the cascade `asr_shadow_sun()` reads (by depth), not the first that
+  holds the point. Viewer build compile fix: `asrworld.cpp` used the removed `SHADOW_DISTANCE`.
+
+Next: viewer check of the floor fix, then crowd work.

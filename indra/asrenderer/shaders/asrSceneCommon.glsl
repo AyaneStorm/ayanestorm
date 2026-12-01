@@ -342,6 +342,10 @@ const uint SHADOW_DEMAND_SLOTS = 65536u; // GpuShadowViews::demand
 const float SHADOW_FILTER_TEXELS = 24.0;  // asr_shadow_sun()'s widest search and filter radius, texels
 const float SHADOW_MIN_RADIUS = 0.01;     // metres: the narrowest edge's filter radius (asrShadow.glsl)
 const float SHADOW_MIN_RADIUS_TEXELS = 12.0; // at most, in texels: a short ASRendererShadowDistance gives finer texels
+// At least, in texels: where a cascade's texels are wider than SHADOW_MIN_RADIUS (cascade 1 at
+// 2 m: about 6 mm), a narrower filter shows the map's texel outline as stairs on every edge
+// (viewer, zoomed out, 1 December 2026).
+const float SHADOW_MIN_RADIUS_FLOOR = 2.0;
 const float SHADOW_TENT_RADIUS = 3.0;     // texels: the widest tent asr_shadow_sun()'s 4 by 4 gathers hold
 // Texels a receiver moves along its normal at most: the minimum filter radius and one more,
 // times the sine of the light's angle to the normal (asrShadow.glsl's shadowPlace()).

@@ -147,7 +147,7 @@ void main()
         texel = shadows.views[next ? i + 1u : i].lightDirection.w;
         break;
     }
-    float reach = min((clamp(SHADOW_MIN_RADIUS / texel, 1.0, SHADOW_MIN_RADIUS_TEXELS) + CONTACT_BIAS_TEXELS) * texel, CONTACT_REACH_MAX);
+    float reach = min((clamp(SHADOW_MIN_RADIUS / texel, SHADOW_MIN_RADIUS_FLOOR, SHADOW_MIN_RADIUS_TEXELS) + CONTACT_BIAS_TEXELS) * texel, CONTACT_REACH_MAX);
     const float endAlong = here - reach * dot(toLight, view.viewRows[2].xyz);
     // A ray towards the camera stops halfway to it.
     if (endAlong < 0.5 * here)

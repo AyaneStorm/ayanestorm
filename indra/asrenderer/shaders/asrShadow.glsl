@@ -42,10 +42,11 @@ vec4 shadowGather(vec2 corner, float layer, float resolution)
     return textureGather(sampler2DArray(sunShadow, samplers[SHADOW_GATHER_SAMPLER]), vec3(corner / resolution, layer));
 }
 
-// The narrowest filter's radius in this cascade's texels: SHADOW_MIN_RADIUS, at least a texel.
+// The narrowest filter's radius in this cascade's texels: SHADOW_MIN_RADIUS, at least
+// SHADOW_MIN_RADIUS_FLOOR texels.
 float shadowMinRadius(float texel)
 {
-    return clamp(SHADOW_MIN_RADIUS / texel, 1.0, SHADOW_MIN_RADIUS_TEXELS);
+    return clamp(SHADOW_MIN_RADIUS / texel, SHADOW_MIN_RADIUS_FLOOR, SHADOW_MIN_RADIUS_TEXELS);
 }
 
 // One cascade's share of light at texel position `at`, receiver depth `depth` (biased). A
@@ -209,13 +210,26 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
 
 // Debug view 8: the first cascade whose map holds the point, SHADOW_NO_CASCADE past them all.
 const uint SHADOW_NO_CASCADE = 0xFFFFFFFFu;
+// The cascade asr_shadow_sun() reads first: by depth along the view, the next one outside a
+// usable window.
 uint shadowCascadeAt(vec3 relative)
 {
-    ShadowViewsRef shadows = ShadowViewsRef(ViewRef(push.view).shadowViews);
-    for (uint i = 0u; i < shadows.count; ++i)
+    ViewRef view = ViewRef(push.view);
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    const uint count = shadows.count;
+    const float depth = dot(relative, normalize(view.planes[4].xyz));
+    if (count == 0u || depth >= shadows.splits[count - 1u])
     {
-        const vec4 clip = shadows.views[i].viewProjection * vec4(relative, 1.0);
-        if (all(lessThanEqual(abs(clip.xy), vec2(1.0))) && clip.z >= 0.0)
+        return SHADOW_NO_CASCADE;
+    }
+    uint i = 0u;
+    while (i + 1u < count && depth >= shadows.splits[i])
+    {
+        ++i;
+    }
+    for (; i < count; ++i)
+    {
+        if (shadowPlace(shadows.views[i], relative, vec3(0.0), view.shadowResolution).w >= 0.0)
         {
             return i;
         }
