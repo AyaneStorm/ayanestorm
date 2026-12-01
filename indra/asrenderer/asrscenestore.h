@@ -217,6 +217,11 @@ public:
     // Removals of a geometry already removed, ignored (Geometry::live): a caller removing an
     // id twice could otherwise remove the next mesh to take it.
     uint64_t ignoredRemovals() const { return mIgnoredRemovals; }
+    // Instances naming a removed geometry, as their mesh or shadow chain: drawn without it.
+    // The last one's id, and whether it was the shadow chain.
+    uint64_t deadReferences() const { return mDeadReferences; }
+    uint32_t lastDeadReference() const { return mLastDeadReference; }
+    bool lastDeadWasShadow() const { return mLastDeadWasShadow; }
 
     // The room the selection list needs: every cluster of every selected instance's finest
     // LOD. 0 when nothing is selected, and the selection passes are skipped.
@@ -523,6 +528,9 @@ private:
     std::deque<uint32_t> mPending;
     size_t mQueuedGeometries = 0; // mPending can also hold entries of removed geometries
     uint64_t mIgnoredRemovals = 0; // ignoredRemovals()
+    uint64_t mDeadReferences = 0;  // deadReferences()
+    uint32_t mLastDeadReference = 0;
+    bool mLastDeadWasShadow = false;
     std::vector<Chunk> mChunks;
     RangeAllocator mClusterRanges;
     std::deque<Retired> mRetired;

@@ -681,7 +681,16 @@ void SceneStore::applyInstance(const InstanceCommand& command, uint64_t frame)
         return;
     }
 
-    // A geometry removed before this command arrived draws nothing: see Geometry::live.
+    // A geometry removed before this command arrived draws nothing: see Geometry::live. Counted,
+    // so a caller naming removed geometry shows in the log (deadReferences()).
+    const bool deadMesh = desc.geometry != 0 && desc.geometry < mGeometries.size() && !mGeometries[desc.geometry].live;
+    const bool deadShadow = desc.shadowGeometry != 0 && desc.shadowGeometry < mGeometries.size() && !mGeometries[desc.shadowGeometry].live;
+    if (deadMesh || deadShadow)
+    {
+        ++mDeadReferences;
+        mLastDeadReference = deadMesh ? desc.geometry : desc.shadowGeometry;
+        mLastDeadWasShadow = !deadMesh;
+    }
     if (desc.geometry != 0 && desc.geometry < mGeometries.size() && mGeometries[desc.geometry].live)
     {
         Geometry& geometry = mGeometries[desc.geometry];

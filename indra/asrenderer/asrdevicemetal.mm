@@ -2626,10 +2626,14 @@ private:
                 std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
             }
             mSceneFrameStats.droppedEntries += counts->dropped;
-            if (mSceneStore.ignoredRemovals() != mReportedIgnoredRemovals)
+            if (mSceneStore.ignoredRemovals() != mReportedIgnoredRemovals || mSceneStore.deadReferences() != mReportedDeadReferences)
             {
                 mReportedIgnoredRemovals = mSceneStore.ignoredRemovals();
-                const std::string text = "geometries removed twice, the second ignored: " + std::to_string(mReportedIgnoredRemovals) + " since the start";
+                mReportedDeadReferences = mSceneStore.deadReferences();
+                const std::string text = "geometries removed twice, the second ignored: " + std::to_string(mReportedIgnoredRemovals) +
+                                         "; instances naming a removed geometry: " + std::to_string(mReportedDeadReferences) + " (last " +
+                                         std::to_string(mSceneStore.lastDeadReference()) + (mSceneStore.lastDeadWasShadow() ? ", shadow chain)" : ", mesh)") +
+                                         " since the start";
                 if (mReport)
                 {
                     mReport(text.c_str());
@@ -3780,6 +3784,7 @@ private:
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     void (*mReport)(const char* message) = nullptr; // DeviceOptions::report
     uint64_t mReportedIgnoredRemovals = 0; // SceneStore::ignoredRemovals() last reported
+    uint64_t mReportedDeadReferences = 0;  // SceneStore::deadReferences() last reported
     bool mShadowUpdate = true;      // GpuSceneView::shadowUpdate, this frame
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update

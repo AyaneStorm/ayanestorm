@@ -2738,6 +2738,8 @@ void testRemovedShadowChainNotBound()
                                              ? writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, mainBinding->twin) : nullptr;
     expect(mainBinding != nullptr, "an instance whose shadow chain was removed is still bound");
     expect(twinBinding == nullptr || twinBinding->source != shadowId, "its shadow twin never draws from the removed chain");
+    expect(store.deadReferences() == 1 && store.lastDeadReference() == shadowId && store.lastDeadWasShadow(),
+           "and the store counts the instance that named it, as a shadow chain");
 
     // A geometry removed twice is freed once: its id released twice would go to two new meshes,
     // and the second would reset the first's record under its users.
