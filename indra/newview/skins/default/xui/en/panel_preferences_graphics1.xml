@@ -349,7 +349,7 @@
          layout="topleft"
          left_delta="-5"
          name="shadow_updates_label"
-         tool_tip="New renderer: how often shadows near you are redrawn, avatars included. Shadows 5 to 23 m away are redrawn 1.5 times less often, farther ones once a second. Fewer updates give more frames per second, in crowds especially.">
+         tool_tip="New renderer: how often shadows 5 to 23 m away are redrawn, avatars included. Shadows within 5 m are redrawn every frame, farther ones once a second. Fewer updates give more frames per second, in crowds especially.">
           Shadow updates (new renderer):
         </text>
         <combo_box
@@ -365,15 +365,15 @@
            name="ShadowUpdatesEveryFrame"
            value="0"/>
           <combo_box.item
-           label="30 per second"
+           label="20 per second"
            name="ShadowUpdates30"
            value="33"/>
           <combo_box.item
-           label="15 per second"
+           label="10 per second"
            name="ShadowUpdates15"
            value="66"/>
           <combo_box.item
-           label="10 per second"
+           label="7 per second"
            name="ShadowUpdates10"
            value="100"/>
         </combo_box>

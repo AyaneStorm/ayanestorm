@@ -150,5 +150,10 @@ close-up, Metal validation); viewer unbuilt:
   - Under `--validate` the city scene's two stall checks fail (0 fps, first frame 2.2 s); without
     validation it passes. Validation itself reports nothing.
 
-Next: step 5 (settings and doc; the Graphics prefs tooltip of `ASRendererShadowInterval` still
-describes the old bands), then step 6 as planned.
+- **Step 5, 1 December 2026:** `ASRendererShadowInterval` tooltip, combo labels (now the
+  5-23 m rate: every frame, 20, 10, 7 a second; saved values unchanged) and settings.xml
+  comment; `ASRendererShadowMovingOpacity` comment says it has no effect; the study
+  (`ayanestorm-new-renderer-shadows.md`) has the rebuilt design and a review table with true
+  status.
+
+Next: step 6, the viewer build by the user (chest close-up as shadows4/5, then crowd work).

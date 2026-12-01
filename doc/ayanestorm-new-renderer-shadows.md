@@ -1,6 +1,11 @@
 # New renderer: shadows study (P4)
 
-Status: study, nothing written. Decisions taken with the user on 15 November 2026:
+Status (1 December 2026): sun and moon shadows built and rebuilt as a stable CSM
+([rebuild plan](ayanestorm-new-renderer-shadows-rebuild.md)); projectors and point lights not
+built. What holds today, item by item: the review table under "Next and open". The study below
+keeps its history; where it differs from the rebuild, the rebuild holds.
+
+Decisions taken with the user on 15 November 2026:
 
 - Shadow sources: sun or moon, projectors (at least LL's 2, more if the budget allows), and point lights.
 - Soft edges: contact-hardening (sharp where things touch, softer with distance).
@@ -78,13 +83,14 @@ Reviewed against Nanite (SIGGRAPH 2021), where virtual shadow maps were born: th
 
 ### Sun or moon
 
-1. **4 cascades** (fewer on small budgets), centred on the camera, each snapped to whole texels. **Fixed reach** (user, 26 November 2026): the draw distance up to 512 m, split between logarithmic and even. Quantized SDSM (fitting the splits to the depth range on screen) was built and dropped: the reach changed as the camera turned or a head moved, cascades jumped size, and self-shadowing flickered (glossy earrings flashed; they stopped with shadows off). The cost is some sharpness in near cascades indoors.
+1. **4 cascades, stable CSM (rebuilt 1 December 2026, `asrShadowFitC.glsl`):** practical splits (97 % logarithmic) from the near plane to `ASRendererShadowDistance` (default 128 m, 4 to 512 m, at most the draw distance): 1.5, 5.4, 23.6 and 128 m. Each cascade is the bounding sphere of its view slice, so its size does not change as the camera turns, its centre snapped to whole texels of a world-anchored grid. A pixel reads the cascade its depth along the view falls in, blended into the next over the last 10 % of the slice, and the next one outside a usable window. *Before (26 November 2026):* a fixed reach of the draw distance up to 512 m, split between logarithmic and even. Quantized SDSM (fitting the splits to the depth range on screen) was built and dropped: the reach changed as the camera turned or a head moved, cascades jumped size, and self-shadowing flickered (glossy earrings flashed; they stopped with shadows off). The cost is some sharpness in near cascades indoors.
 2. **Static cache per cascade**, scrolled when the camera moves, copied into the working map each frame, with moving content drawn on top. How (26 November 2026):
    - **Each frame:** a shift pass copies the cache into the working map, moved by the whole texels the cascade scrolled, writing empty depth in dirty tiles; static casters are drawn into the dirty tiles; the working map is copied back as the new cache; moving casters are drawn on top. Two map copies a frame (about 0.1 ms at 2048), no extra memory, and the lists and readers stay as they are. A wrap-around map was weighed: it saves the copies but puts clusters across its seam in the lists more than once, which cannot be sized exactly.
    - **Window in whole texels** of a world-anchored grid across the light, and **depth from a world origin** along the light, stepped by a quarter of the cascade: a depth step redraws that cascade.
    - **Quantized size:** a cascade's radius moves in steps of a quarter octave and keeps its size until the fit leaves that step; a new size redraws it.
    - **Dirty tiles** (64 texels square): marked by the fit for new strips, a whole cascade on a new size, light step or depth step, and by world spheres the store reports: an instance added, removed, changed, or starting or stopping to move. An instance is moving while bound to a skeleton or for a short while after its transform last changed.
-   - **Static casters** are culled into the shadow lists only where their bound touches a dirty tile, cleared and redrawn there; **moving casters** every frame, on top of the copy, into the working map.
+   - **Static casters** are culled into the shadow lists only where their bound touches a dirty tile, cleared and redrawn there; **moving casters** on top of the copy, into the working map, only on receiver tiles (tiles a visible pixel reads, marked by depth as `asr_shadow_sun()` picks cascades).
+   - **Rates (1 December 2026, `shadowCascadesDue()`):** cascades 0-1 every frame, cascade 2 every 1.5 x `ASRendererShadowInterval` (10 a second by default), cascade 3 once a second with the others. Between updates readers use a cascade's last map.
    - **One LOD per instance for every view, as OpenGL's shadows** (changed 26 November 2026, after a per-cascade LOD closed windows that SL's low LODs fill in): a `lod select` job of the cull shader picks each instance's LOD before any cull reads it, and marks a static instance's tiles dirty when its LOD changes, so the cache follows what the camera shows in the same frame.
 3. **One cull and one draw for all shadow views (agreed 26 November 2026):** shadow views are an array (4 cascades, and later every local light map). One compute dispatch tests each instance against every view and appends its clusters to one shared list, each entry tagged with its view. One draw follows: the vertex shader reads the tag and sends the cluster to that view's layer (`gl_Layer` from the vertex shader, core in Vulkan 1.2; Metal: `render_target_array_index`). A local light map is a rectangle of the atlas, cut by 4 clip planes, so any number of maps share the same draw. This replaces *multiview*, which sends every triangle to every layer, so the sharpest cascade would rasterize all the widest one sees. Planar reflection and probes later add entries to the same view array. Skinned avatars use the shared skinned positions, never skinned again: the shadow cull runs before the skinning pass and asks for deformation with the main cull's first-wins request, and an avatar's LOD is chosen once, before culling. Every caster takes its instance's one LOD (item 2).
 4. **Moving sun:** options 1 and 2 behind a setting, measured.
@@ -111,9 +117,12 @@ Reviewed against Nanite (SIGGRAPH 2021), where virtual shadow maps were born: th
 
 ### Soft edges
 
-- **PCSS (built 26 November 2026, `asr_shadow_sun()`):** the blocker search reads the map itself, 8 gathers: the 4 by 4 texels around the point and 4 on a circle as wide as the widest edge (20 m of blocker height). No blocker: lit, no filter; all blocked: shadow, no filter (interiors). Otherwise the blockers' mean height sets the radius: the 4 by 4 box up to 2 texels, then 16 gathers on a Vogel disc, blended between the two. The disc turns by a hash of the world texel, the same in every frame. **No min mips:** rebuilding them for four 2048² maps every frame (moving casters change them) reads 64 MB a frame, over 1 ms on a GT 1030, and costs VRAM; the early-outs make the direct search cheaper than the old 4 by 4 box on most pixels. *28 November 2026:* the early-outs went (lit squares). Per-block bounds of the cached maps, rebuilt only in redrawn tiles, were tried as an exact replacement and removed: sloped ground defeats a single greatest depth, and real sims skipped almost nothing (audit S6, [audit](ayanestorm-new-renderer-audit-2026-11-28.md)). Cascade edges blend into the next cascade over 8% of the width.
+- **Since the rebuild (1 December 2026), `asr_shadow_sun()`:** a tent PCF for narrow edges and a 16-tap disc, turned per world texel, for wide ones, never narrower than 1 cm in the world (`SHADOW_MIN_RADIUS`). Bias: hardware slope-scaled depth bias in the caster pipelines (`SHADOW_SLOPE_BIAS` 1.5), a normal offset of the minimum radius and one texel times the sine of the light's angle, and half a texel of constant bias. The disc's still grain is hidden by a depth-aware separable screen blur (`asrSunShadowBlurC.glsl`, at most 8 pixels) on an RG8 screen image the resolve reads; Mac OIT calls `asr_shadow_sun()` directly. Cascade 0's texels (about 1.5 mm) stay finer than the edge needs: sized to it, swaying hair locks switched whole texels and edges jumped from frame to frame. The PCSS, min mips and cascade-edge bullets below are history.
+- **PCSS (built 26 November 2026, replaced 1 December 2026):** the blocker search reads the map itself, 8 gathers: the 4 by 4 texels around the point and 4 on a circle as wide as the widest edge (20 m of blocker height). No blocker: lit, no filter; all blocked: shadow, no filter (interiors). Otherwise the blockers' mean height sets the radius: the 4 by 4 box up to 2 texels, then 16 gathers on a Vogel disc, blended between the two. The disc turns by a hash of the world texel, the same in every frame. **No min mips:** rebuilding them for four 2048² maps every frame (moving casters change them) reads 64 MB a frame, over 1 ms on a GT 1030, and costs VRAM; the early-outs make the direct search cheaper than the old 4 by 4 box on most pixels. *28 November 2026:* the early-outs went (lit squares). Per-block bounds of the cached maps, rebuilt only in redrawn tiles, were tried as an exact replacement and removed: sloped ground defeats a single greatest depth, and real sims skipped almost nothing (audit S6, [audit](ayanestorm-new-renderer-audit-2026-11-28.md)). Cascade edges blend into the next cascade over 8% of the width.
 - **Contact shadows (cooperative, 27 November 2026, `contact shadows` pass, `asrContactShadowsC.glsl`):** Bend Studio's screen-space shadows, written from their description. Rays towards a directional light all run through its point on screen; around it the screen is cut into 4 sectors, each into bands of 128 rows, and one 128-thread group follows one ray across one band, reading the depth along it once into shared memory. Each pixel compares up to 128 of those depths, only those within 6 cm of it in the world (its end point projected; the ray's 1 / distance is linear along its screen line). Exactly one ray owns each pixel (the nearest, in exact integer arithmetic), so the mask is the same in every frame whatever order the groups run in. A 1-thread setup makes the work list and the indirect dispatch on the GPU from the exposure pass's light direction (`ContactShadowsRef`). The mask (`sun shadow mask`, R8, set 1 binding 1) is written only within 12 m; the resolve reads it only there, from the same depth texel. Groups with no pixel in range stop after one read. Measured (contact test, city, street): 3080 Ti 0.05 to 0.11 ms; M4 0.09 ms (city) to 0.45 to 0.48 ms (close-up, street), after the 64-bit integer work that Apple GPUs emulate was cut to the far-light case. Replaces the 12-step trace that ran in the resolve. Debug view 12 shows the mask; `asrenderer_test --contact-test` puts small casters (2 cm pole, 3 cm cube, 1 cm slab, 3 mm rod 2 cm up) on a platform 200 m up, with `--camera EX EY EZ TX TY TZ` for a still camera. Faded out where the light grazes the side seen, where the trace finds its own surface. **Since 28 November 2026** (hair opacity maps, below): the reach is cascade 0's bias, 3.5 of its texels (about 1.75 cm at 2048², at most 6 cm), the gap the maps leave above each receiver; the 6 cm avatar alpha push it once covered is gone, and with the fixed 6 cm reach faces in a high sun took hard patches under the brows, nose and lips (user's capture, 27 November 2026). Blended surfaces are not in the depth and cast no contact shadow.
 - **Light size:** the real sun's disc (0.00465 rad) for the sun and moon, not EEP's drawn size, which can be many times larger and would blur every shadow; a projector's focus and ambiance settings, a point light's radius.
+- **Contact shadow reach since the rebuild:** the filter's minimum radius in cascade 0 texels (1 to 12) plus 3 texels (`CONTACT_BIAS_TEXELS`), times the texel, at most 6 cm.
+- **Casting alpha since the rebuild:** masked and blended casters are alpha tested into the depth map at their material cutoff (blended: 0.5); hair opacity maps (proposal A below) were removed with `ASRendererShadowMovingOpacity`'s effect (the setting stays, ignored).
 - **Casting alpha (built 26 November 2026):** a masked texel at or above its cutoff is solid, a blended one counts by its alpha, and either casts from 0.5 up, read one mip sharper than the shadow texel. OpenGL's half-dense columns below 0.88 became grey blotches crawling over faces. What the masked draw reads is kept per texture slot and cascade (`GpuShadowViews::demand`) and added to the texture feedback every frame (`asrShadowDemandC`), so a texture only a shadow shows keeps its size. A texture or material change redraws the cached tiles of its casters.
 - **Wide edges:** screen-space blur (SSSS) measured against wider PCSS; the faster one wins at equal look.
 - **Volumetrics:** they use plain hardware PCF (one tap, filtered), since fog hides edge detail.
@@ -126,6 +135,33 @@ Reviewed against Nanite (SIGGRAPH 2021), where virtual shadow maps were born: th
 - Everything comes from the shadow category of the VRAM budget, and shrinks last in the degrade order.
 
 ## Next and open (27 November 2026)
+
+### Review, 1 December 2026 (true status)
+
+Tested means `asrenderer_test` on Vulkan (3080 Ti) and Metal (M4) with validation; the viewer
+check of the rebuild is its step 6.
+
+| Item | Status |
+|---|---|
+| Stable CSM fit, splits to `ASRendererShadowDistance`, cascade by depth | Done, tested |
+| Static cache (shift, dirty tiles, store), one LOD per instance | Done, kept through the rebuild |
+| One cull and one layered draw for all views | Done |
+| Per-cascade rates (0-1 every frame, 2 at 1.5 x interval, 3 once a second) | Done, tested; crowd timings pending (step 6) |
+| Receiver tiles for moving casters, by depth | Done, tested |
+| Tent and disc filter, 1 cm edges, standard bias, screen blur | Done, tested |
+| Alpha casters tested at their cutoff | Done, tested |
+| Contact shadows (cooperative) | Done, reach follows the new bias |
+| Shadow LOD twins | Done; texel widths not yet re-checked against the new cascades |
+| Moving sun, option 2 (`ASRendererShadowSunStep`) | Built; option 1 is a step of 0; not measured against each other |
+| Fixed 512 m reach, quantized SDSM | Wrong: replaced by the stable fit |
+| PCSS with an 8-gather blocker search, min mips | Wrong: replaced by the tent and disc filter |
+| Hair opacity maps (proposal A) | Wrong: a layer patching coarse texels and razor edges (about 150 MB at 2048); removed, alpha test at the cutoff with the 1 cm filter instead |
+| Depth reuse across cascades (`finestReader`, `shadowGather()` redirect) | Wrong since cascades are chosen by depth: a moving caster's shadow went missing in coarser cascades; removed |
+| Projectors and point lights, shared atlas | Open, not built |
+| Distance-weighted blocker search | Open |
+| Casters smaller than a texel skipped; stand-in shadows for distant avatars | Open |
+| Striped rectangle on flat paving | Open, not reproduced since the rebuild |
+| Viewer check of the rebuild (chest close-up, crowd, M4 and 3080 Ti timings) | Open (rebuild step 6) |
 
 Next, in order (each measured in a reproducible asrenderer_test scene before a viewer build):
 

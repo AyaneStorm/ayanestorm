@@ -12064,7 +12064,7 @@ Change of this parameter will affect the layout of buttons in notification toast
   <key>ASRendererShadowInterval</key>
   <map>
     <key>Comment</key>
-    <string>New renderer: milliseconds between shadow updates near the camera (about 5 m), avatars and moving things included. The next ring (to about 23 m) updates every 1.5 times this, and the far shadows once a second. 66 gives 15, 10 and 1 updates a second; 0 updates every shadow every frame.</string>
+    <string>New renderer: sets how often shadows 5 to 23 m from the camera are redrawn, avatars and moving things included: every 1.5 times this many milliseconds. Shadows within 5 m are redrawn every frame, farther ones once a second. 66 gives 10 updates a second; 0 updates every shadow every frame.</string>
     <key>Persist</key>
     <integer>1</integer>
     <key>Type</key>
@@ -12097,7 +12097,7 @@ Change of this parameter will affect the layout of buttons in notification toast
   <key>ASRendererShadowMovingOpacity</key>
   <map>
     <key>Comment</key>
-    <string>New renderer: every avatar casts soft partial shadows through its semi-transparent parts (hair, sheer cloth). Off: only your own, avatars set to render fully and avatars within a few metres do; the others cast their solid shadow, which is faster in crowds.</string>
+    <string>New renderer: no effect since the shadow rebuild (December 2026). Semi-transparent parts (hair, sheer cloth) now cast shadows where their alpha passes the material's cutoff, for every avatar alike.</string>
     <key>Persist</key>
     <integer>1</integer>
     <key>Type</key>
