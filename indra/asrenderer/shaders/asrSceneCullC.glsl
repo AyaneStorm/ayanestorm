@@ -736,7 +736,15 @@ void selectLod(ViewRef view, uint instanceIndex)
         return;
     }
     const float scaleBound = scaleBoundOf(instance);
-    const uint id = chooseGeometry(view, instance, scaleBound);
+    uint id = chooseGeometry(view, instance, scaleBound);
+    // Past the draw distance, as insideView() tests it, nothing (geometry 0): the shadows have
+    // no other limit, and at a low sun houses nobody sees shaded the street (user's report,
+    // 10 December 2026). As an LOD, so a static caster's cached shadow goes and comes with it.
+    const vec3 origin = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w);
+    if (view.farClip > 0.0 && distance(origin, view.camera.xyz) - GeometriesRef(push.geometries).items[id].radius * scaleBound > view.farClip)
+    {
+        id = 0u;
+    }
     LodsRef lods = LodsRef(view.instanceLods);
     const uint old = lods.items[instanceIndex];
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);

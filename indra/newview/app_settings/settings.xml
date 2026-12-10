@@ -12105,16 +12105,16 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Value</key>
     <integer>0</integer>
   </map>
-  <key>ASRendererAmbientStrength</key>
+  <key>ASRendererAmbientLevel</key>
   <map>
     <key>Comment</key>
-    <string>New renderer: how far the EEP sky's ambient colour lightens shadows by day. 1 gives them OpenGL's balance against the sunlight; 0 leaves the physical sky's light alone, which is darker.</string>
+    <string>New renderer: the light shadows get by day, as a share of the sunlight, the same under every EEP sky. Higher is softer, 0 to 1; 0 leaves the physical sky's light alone, which is harsher. 0.5 by default.</string>
     <key>Persist</key>
     <integer>1</integer>
     <key>Type</key>
     <string>F32</string>
     <key>Value</key>
-    <real>1.0</real>
+    <real>0.5</real>
   </map>
   <key>ASRendererExposureAdaptation</key>
   <map>

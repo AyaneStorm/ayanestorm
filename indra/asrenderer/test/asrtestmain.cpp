@@ -22,6 +22,7 @@
  *                                        degrees, DIR/sun+N.N.png every STEP (no resize)
  *                   [--moon-elevation DEG] after --sky: its moon at this elevation
  *                   [--adaptation K]     ASRendererExposureAdaptation
+ *                   [--far N]            the draw distance in metres: nothing past it is drawn or casts
  *                   [--ambient-share K]  after --sky: the ambient's least share of the sunlight (0 to 1)
  *                   [--exposure K]       RenderExposure, to lift a faint sky into view
  *                   [--edge-aa]          enable native spatial antialiasing
@@ -111,6 +112,7 @@ namespace
 using Clock = std::chrono::steady_clock;
 bool sOverlays = false; // --overlay
 asr::SkyInput sSky = asr::earthSky(); // --sky
+float sFarClip = 0.f; // --far: the draw distance, metres; 0 is no limit
 bool sSkyView = false; // --sky-view
 bool sCalm = false;    // --calm: see TestCity::calm
 bool sExpectCullOverflow = false; // only with a test cull shader that limits admission
@@ -3495,6 +3497,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             state.hasCamera = true;
             state.camera = city->camera(float(secondsSince(sceneStart)) * sCameraSpeed, state.width, state.height);
             state.camera.debugView = sDebugView;
+            state.camera.farClip = sFarClip;
             state.shadow = sShadow;
             if (sShadowScaleSwitch && (uint32_t(secondsSince(sceneStart) / 2.0) & 1u) != 0u)
             {
@@ -4086,6 +4089,10 @@ int main(int argc, char** argv)
         else if (arg == "--debug-view" && i + 1 < argc)
         {
             sDebugView = uint32_t(std::stoul(argv[++i])); // a DEBUG_VIEW_* of asrscene.h
+        }
+        else if (arg == "--far" && i + 1 < argc)
+        {
+            sFarClip = std::stof(argv[++i]); // the draw distance, metres
         }
         else if (arg == "--shadow-detail" && i + 1 < argc)
         {

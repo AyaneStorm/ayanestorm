@@ -27,13 +27,11 @@ Search terms: ambient, indirect light, irradiance, harsh shadows, EEP ambient, r
 
 ## Ambient level: built
 
-- The physical sky keeps its colour and direction. `eepAmbientShare()` (`asrviewer.cpp`) works out OpenGL's ratio of ambient to sunlight for the EEP sky; the exposure pass scales the ambient up to it (`ambient[0].w`).
+- The physical sky keeps its colour and direction. The exposure pass scales the ambient up to a set share of the sunlight, `ASRendererAmbientLevel` (0.5, user, with shadows on), the same for every sky (`ambient[0].w`).
 - It only raises, and follows the sunlight down: moonless nights stay dark (user's decision, 26 November 2026).
-- The ratio is taken with the sun overhead: OpenGL's ambient does not follow the sun down, which would flatten sunsets.
-- A sky with a probe ambiance gets less, none at 1: OpenGL lights it by probes, so it waits for ours.
+- **Tried first and dropped: the EEP sky's own ratio of ambient to sunlight, as OpenGL computes it.** Over the 22 skies in the user's cache it runs from 0.02 to 1.74, too harsh in some and flat in others. The user's preferred look came out at about 0.41 ('2024 Kaithleen's PBR realistic') and about 0.44 (Mimikri_Daylight, taking the cached 'Mimi_Daylight_3' for it), hence one level.
 - The exposure is unchanged, so sunlit surfaces brighten a little too.
-- `ASRendererAmbientStrength`: 1 default, 0 the physical sky alone. Test flag `--ambient-share`.
-- LL's midday sky, calculated from OpenGL's formulas, not read from a running viewer: about 0.34.
+- 0 leaves the physical sky alone. Test flag `--ambient-share`.
 - This is for our own sky. The planned Firestorm sky option (`ASRenderSkyModel`, sky study) takes EEP's ambient as is.
 
 **Fixed with it:** the rough environment in `shadeLegacy()` used `surfaceIrradiance()`, which includes the sun and moon unshadowed, so glossy surfaces reflected sunlight through anything at low sun. It now uses `ambientIrradiance()`. The open sky is still reflected everywhere until probes.

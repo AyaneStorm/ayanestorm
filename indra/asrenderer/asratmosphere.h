@@ -92,7 +92,7 @@ struct SkyInput
     float sunIlluminance[3]{};       // the sun's colour times its brightness
     float seaLevel = 0.f;            // metres, world Z of altitude 0
     // The least a surface's ambient may be, as a share of the sunlight on a face turned to the
-    // sun: the EEP sky author's own balance. 0 leaves the physical sky's ambient alone.
+    // sun (ASRendererAmbientLevel). 0 leaves the physical sky's ambient alone.
     float ambientShare = 0.f;
 
     // The sun and moon as images, each a square facing the camera, `up` its top edge in the

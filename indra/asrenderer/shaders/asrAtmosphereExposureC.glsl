@@ -157,7 +157,7 @@ void main()
         result.ambient[k] = vec4(coefficients[k] * bands[k], 0.0);
     }
     // ambient[0].w: what surfaces' ambient is multiplied by, so its mean over every facing is
-    // at least the EEP sky's share of the sunlight (SkyInput::ambientShare). It only raises,
+    // at least a set share of the sunlight (SkyInput::ambientShare). It only raises,
     // and goes as the sunlight goes, so a moonless night keeps its own ambient.
     const float mean = dot(coefficients[0], LUMINANCE) * ATMOSPHERE_PI * 0.282095;
     const float share = AtmosphereRef(view.atmosphere).moonTint.w;

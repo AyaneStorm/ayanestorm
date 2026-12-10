@@ -612,7 +612,7 @@ vec3 ambientIrradiance(vec3 normal)
 }
 
 // The light on a surface of this normal, in the sun's units: the sun and moon after the air,
-// and the ambient, raised to the EEP sky's own balance (ambient[0].w, see the exposure pass).
+// and the ambient, raised to its set share of the sunlight (ambient[0].w, see the exposure pass).
 // Opaque surfaces and every Mac OIT layer take this one function, so a blended layer is lit
 // as what it covers. `shadow` is the sun's and the moon's share reaching the surface
 // (sunMoonShadow() in asrShadow.glsl).

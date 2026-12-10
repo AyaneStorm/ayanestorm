@@ -202,6 +202,8 @@ From the first viewer check of item 1 (27 November 2026): on a face close-up in 
 
 Fixed 28 November 2026: Vulkan validation reported, once at start, the sun shadow array and its cache used in a layout they were never moved to (a new image's first barrier now starts from no layout).
 
+**Draw distance, done 10 December 2026, Vulkan and Metal (viewer unbuilt).** Objects past the draw distance were not drawn but still cast: at a sun 6 degrees high, unseen houses shaded the street. `selectLod()` in `asrSceneCullC.glsl` now gives them geometry 0, as an LOD change, so cached static shadows follow. Test: `asrenderer_test --far N`.
+
 Not taken: a dithered cascade transition (needs frames blended), ray-traced shadows with temporal denoising (hardware and the real render rule).
 
 Open: **striped rectangle on flat paving** at one plaza, at some camera positions only. One-pixel screen columns shadowed inside a prim's outline, in every cascade, even with the sun overhead and with `ASRendererShadowInterval` 0. Ruled out: contact shadows (view 9), the cache (interval 0), LOD (RenderVolumeLODFactor 4), an alpha layer (view 3), the normal rules (view 10 blue). Suspect: two near-coplanar surfaces alternating in the camera's depth test, the lower one shadowed by the upper. To settle with a two-surface test scene and view 4 (fixed: views 1, 2, 4 clipped white before 27 November).
