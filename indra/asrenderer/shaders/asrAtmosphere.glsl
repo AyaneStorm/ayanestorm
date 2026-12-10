@@ -78,7 +78,8 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     float moonHeightScale;     // the height map's range in moon radii
     vec4 moonEarthshineColor;  // w: GpuAtmosphere::probeAmbient
     vec4 moonTint;            // over the disc and its halo; w: GpuAtmosphere::ambientShare
-    vec4 sunGlow;              // EEP glow: size, focus
+    vec4 sunGlow;              // EEP glow: size, focus; z: how far below eye level the horizon lies
+                               // from the camera's height, radians; w: sine of the sun's elevation above it
     uint cloudTexture;
     uint cloudTextureNext;
     float cloudBlend;
@@ -150,6 +151,8 @@ struct Atmosphere
     vec3 moonEarthshineColor;
     vec3 moonTint;
     vec2 sunGlow;
+    float horizonDip;
+    float sunAboveHorizon;
     uint cloudTexture;
     uint cloudTextureNext;
     float cloudBlend;
@@ -216,6 +219,8 @@ Atmosphere loadAtmosphere(uint64_t address)
     a.moonEarthshineColor = ref.moonEarthshineColor.xyz;
     a.moonTint = ref.moonTint.xyz;
     a.sunGlow = ref.sunGlow.xy;
+    a.horizonDip = ref.sunGlow.z;
+    a.sunAboveHorizon = ref.sunGlow.w;
     a.cloudTexture = ref.cloudTexture;
     a.cloudTextureNext = ref.cloudTextureNext;
     a.cloudBlend = ref.cloudBlend;
@@ -465,13 +470,20 @@ float eepGlow(vec2 glow, float cosTheta)
 // about 3 times the zenith's there once its extinction is folded in; the planet hides it below.
 const float AIRGLOW_RADIANCE = 2.5e-9;
 
-vec3 airglow(vec3 direction)
+// A direction's elevation above the horizon seen from the camera's height, radians: eye level
+// is above it in a skybox, and what ended there left a band over the horizon.
+float aboveHorizon(Atmosphere a, vec3 direction)
 {
-    if (direction.z < 0.0)
+    return asin(clamp(direction.z, -1.0, 1.0)) + a.horizonDip;
+}
+
+vec3 airglow(Atmosphere a, vec3 direction)
+{
+    const float z = sin(min(aboveHorizon(a, direction), 0.5 * ATMOSPHERE_PI));
+    if (z < 0.0)
     {
         return vec3(0.0);
     }
-    const float z = direction.z;
     return vec3(AIRGLOW_RADIANCE * inversesqrt(1.0 - 0.9 * (1.0 - z * z)));
 }
 
@@ -491,7 +503,7 @@ vec3 sunSkyRadiance(Atmosphere a, vec3 direction)
 vec3 skyRadiance(Atmosphere a, vec3 direction)
 {
     return sunSkyRadiance(a, direction) + sampleSkyView(a, direction, a.moonDirection, SKY_LIGHT_MOON) * a.moonSkyLight
-         + airglow(direction);
+         + airglow(a, direction);
 }
 
 // The twilight arch (user, 26 November 2026: in real life there is no thin bright band on the
@@ -522,18 +534,19 @@ vec2 underSun(Atmosphere a)
 // The arch's source, once per frame (the exposure pass, then GpuExposure::twilightBand): the
 // sky one degree above the horizon under the sun, its Mie peak capped at 6 degrees from the
 // sun so a sun near the horizon does not flare it, weighted in from sun 0 to -6 degrees: the
-// sun on the horizon and above keeps its sky as it was (user: yesterday's sunsets).
+// sun on the horizon and above keeps its sky as it was (user: yesterday's sunsets). All of
+// twilight's angles are from the horizon seen from the camera's height (a.sunAboveHorizon).
 vec3 twilightBand(Atmosphere a)
 {
-    const float weight = 1.0 - smoothstep(sin(radians(-6.0)), 0.0, a.sunDirection.z);
+    const float weight = 1.0 - smoothstep(sin(radians(-6.0)), 0.0, a.sunAboveHorizon);
     if (weight <= 0.0)
     {
         return vec3(0.0);
     }
-    const float up = radians(1.0);
+    const float up = radians(1.0) - a.horizonDip;
     const vec3 direction = vec3(underSun(a) * cos(up), sin(up));
     // The haze's forward glow round a risen sun is the sun's own, not light the arch carries.
-    const float set = 1.0 - smoothstep(sin(radians(-4.0)), 0.0, a.sunDirection.z);
+    const float set = 1.0 - smoothstep(sin(radians(-4.0)), 0.0, a.sunAboveHorizon);
     const float sunCos = min(dot(direction, a.sunDirection), cos(radians(6.0)));
     const vec3 sun = sampleSkyView(a, direction, a.sunDirection, SKY_LIGHT_SUN)
                      + sampleSkyView(a, direction, a.sunDirection, SKY_LIGHT_SUN_MIE) * (miePhase(a.mieG, -sunCos) * set);
@@ -548,24 +561,24 @@ vec3 twilightArch(Atmosphere a, vec3 band, vec3 direction);
 // The sun's part of twilightSky(), for what fades in the sunlit sky only (the stars).
 vec3 twilightSunSky(Atmosphere a, vec3 band, vec3 direction)
 {
-    const float model = smoothstep(sin(radians(-10.0)), sin(radians(-4.0)), a.sunDirection.z);
+    const float model = smoothstep(sin(radians(-10.0)), sin(radians(-4.0)), a.sunAboveHorizon);
     return sunSkyRadiance(a, direction) * model + twilightArch(a, band, direction);
 }
 
 vec3 twilightSky(Atmosphere a, vec3 band, vec3 direction)
 {
     return twilightSunSky(a, band, direction) + sampleSkyView(a, direction, a.moonDirection, SKY_LIGHT_MOON) * a.moonSkyLight
-         + airglow(direction);
+         + airglow(a, direction);
 }
 
 // The arch's light in a world direction, from the frame's band.
 vec3 twilightArch(Atmosphere a, vec3 band, vec3 direction)
 {
-    if (direction.z < 0.0 || band.r + band.g + band.b <= 0.0)
+    const float height = aboveHorizon(a, direction);
+    if (height < 0.0 || band.r + band.g + band.b <= 0.0)
     {
         return vec3(0.0);
     }
-    const float height = asin(clamp(direction.z, 0.0, 1.0));
     const vec2 flat_ = direction.xy;
     const float towards = dot(flat_, flat_) > 1e-8 ? dot(normalize(flat_), underSun(a)) : 0.0;
     const float side = 0.5 + 0.5 * towards;

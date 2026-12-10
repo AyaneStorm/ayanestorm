@@ -221,8 +221,12 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     out.ambientShare = std::clamp(sky.ambientShare, 0.f, 1.f);
     out.sunGlow[0] = std::max(sky.sunGlowSize, 0.f);
     out.sunGlow[1] = sky.sunGlowFocus; // EEP: -10 to 10, negative for a glow at the sun
-    out.sunGlow[2] = 0.f;
-    out.sunGlow[3] = 0.f;
+    // How far below eye level the horizon lies from the camera's height, radians, and the sine
+    // of the sun's elevation above it: what twilight goes by (a skybox's horizon is 1 to 2
+    // degrees down).
+    const float horizonDip = std::acos(std::clamp(out.bottomRadius / (out.bottomRadius + out.cameraHeight), -1.f, 1.f));
+    out.sunGlow[2] = horizonDip;
+    out.sunGlow[3] = std::sin(std::asin(std::clamp(sky.sunDirection[2], -1.f, 1.f)) + horizonDip);
 
     // The clouds. OpenGL multiplies its light by cloud_color, which the default EEP sets to
     // 0.41 grey for its own light levels; here light is physical, so the colour is taken

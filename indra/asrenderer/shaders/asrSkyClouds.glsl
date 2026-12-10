@@ -29,7 +29,9 @@ CloudHit cloudHit(Atmosphere a, vec3 direction)
     const vec2 tc = vec2(-(1.0 - n.x) * 0.5, (1.0 - n.y) * 0.5);
     hit.uv = (tc - 0.5) / a.cloudScale + 0.5 + a.cloudWorldOffset;
     const float above = a.cloudPos2.w * (n.z - a.cloudShape.w) + 50.0; // rel_pos.y, in EEP's dome units
-    hit.fade = above < 0.0 ? 0.0 : clamp((above + 512.0) / a.cloudShape.z, 0.0, 1.0);
+    // Down to the horizon the camera's height gives, where the sky ends: OpenGL's dome ends just
+    // under eye level (above < 0), which in a skybox left a band of bare sky over the horizon.
+    hit.fade = clamp((above + 512.0) / a.cloudShape.z, 0.0, 1.0);
     hit.distance = t;
     return hit;
 }
