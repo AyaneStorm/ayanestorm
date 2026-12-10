@@ -99,7 +99,7 @@ void harmonics(ProbeWorkRef work, uint slot)
             const float angle = spread * spread * spread; // a texel's solid angle, up to a factor
             const vec4 texel = imageLoad(probeAtlasOut, ivec2(origin + uvec2(x, y)));
             // Readers scale the ambient by ambient[0].w; surfaces here already hold it.
-            const vec3 light = texel.rgb / max(e.exposure, 1e-20) * mix(1.0, 1.0 / max(e.ambient[0].w, 1e-3), texel.a);
+            const vec3 light = texel.rgb * mix(1.0, 1.0 / max(e.ambient[0].w, 1e-3), texel.a);
             float basis[9];
             shBasis(d, basis);
             for (int b = 0; b < 9; ++b)
@@ -117,6 +117,25 @@ void harmonics(ProbeWorkRef work, uint slot)
     }
 }
 
+// A new capture's distances over a wide cone, 8 rings of 8 evenly over its disc.
+void blurDepths(ProbeWorkRef work, uint slot, uvec2 texel)
+{
+    const vec3 direction = probeTexelDirection(texel, PROBE_DEPTH);
+    const vec3 side = normalize(cross(direction, abs(direction.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+    const vec3 up = cross(side, direction);
+    vec2 sum = vec2(0.0);
+    for (int i = 0; i < 64; ++i)
+    {
+        const float turn = float(i) * 2.399963; // the golden angle
+        const float radius = 0.35 * sqrt((float(i) + 0.5) / 64.0);
+        const vec3 d = direction + (side * cos(turn) + up * sin(turn)) * radius;
+        const float stored = uintBitsToFloat(work.surfaces[probeSurfaceAt(slot, d) + 2u * PROBE_PLANE_WORDS]);
+        const float distance = stored <= 0.0 ? PROBE_DEPTH_FAR : min(stored, PROBE_DEPTH_FAR);
+        sum += vec2(distance, distance * distance);
+    }
+    work.depths[slot * PROBE_DEPTH * PROBE_DEPTH + texel.y * PROBE_DEPTH + texel.x] = sum / 64.0;
+}
+
 void main()
 {
     ViewRef view = ViewRef(push.view);
@@ -129,6 +148,11 @@ void main()
         {
             harmonics(work, slot);
         }
+        return;
+    }
+    if (level == PROBE_LEVELS + 1u)
+    {
+        blurDepths(work, slot, gl_GlobalInvocationID.xy);
         return;
     }
     const uint size = PROBE_LEVEL0 >> level;

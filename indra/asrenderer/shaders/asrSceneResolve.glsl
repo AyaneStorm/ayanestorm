@@ -817,7 +817,7 @@ void main()
             shadow *= light == SHADOW_LIGHT_SUN ? vec2(contact, 1.0) : vec2(1.0, contact);
         }
     }
-    findProbes(surfacePoint, worldNormal);
+    findProbes(surfacePoint, surfaceNormal);
 #if RESOLVE_KIND == 2 // RESOLVE_KIND_TERRAIN
     vec4 shown = shadeSurface(color.rgb, worldNormal, shadow);
 #else

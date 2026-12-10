@@ -1918,6 +1918,14 @@ private:
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
         }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mProbeLightPipeline);
+        if (mProbeFrame.capture != PROBE_NONE)
+        {
+            // The capture's blurred distances, which nothing else in this pass reads.
+            mScenePush.list = mProbeFrame.capture;
+            mScenePush.phase = PROBE_LEVELS + 1;
+            pushScene(commands);
+            vkCmdDispatch(commands, PROBE_DEPTH / 8, PROBE_DEPTH / 8, 1);
+        }
         for (uint32_t level = 0; level <= PROBE_LEVELS; ++level)
         {
             if (level > 0)

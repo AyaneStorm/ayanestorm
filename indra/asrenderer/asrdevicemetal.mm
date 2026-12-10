@@ -877,6 +877,14 @@ private:
         [light setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         bindSkyTables(light);
         [light setTexture:mProbeAtlas atIndex:23];
+        if (mProbeFrame.capture != PROBE_NONE)
+        {
+            // The capture's blurred distances, which nothing else in this pass reads.
+            mScenePush.list = mProbeFrame.capture;
+            mScenePush.phase = PROBE_LEVELS + 1;
+            [light setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [light dispatchThreadgroups:MTLSizeMake(PROBE_DEPTH / 8, PROBE_DEPTH / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
         for (uint32_t level = 0; level <= PROBE_LEVELS; ++level)
         {
             if (level > 0)

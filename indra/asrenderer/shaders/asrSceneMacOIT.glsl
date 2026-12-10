@@ -226,6 +226,7 @@ void main()
         const bool fullbright = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u;
         // Offset along the surface's own normal, before maps; fullbright shows no lit colour.
         const vec2 shadow = fullbright ? vec2(1.0) : sunMoonShadow(-vary_toCamera, normal, seen);
+        findProbes(ViewRef(push.view).camera.xyz - vary_toCamera, normal);
         vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0);
         vec4 specularSample = vec4(1.0);
         if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
@@ -251,7 +252,6 @@ void main()
         surface.envIntensity = material.envIntensity * specularSample.a;
         surface.emissive = fullbright ? 1.0 : 0.0; // blended: alpha is cover, never a mask
         surface.shadow = shadow;
-        findProbes(ViewRef(push.view).camera.xyz - vary_toCamera, normal);
         color.rgb = shadeLegacy(loadAtmosphere(ViewRef(push.view).atmosphere), surface, normalize(vary_toCamera));
         if (ViewRef(push.view).debugView == DEBUG_VIEW_ALPHA_MODE)
         {

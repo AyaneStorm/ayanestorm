@@ -7,36 +7,38 @@
 #include "asrProbes.glsl"
 layout(set = 1, binding = 24) uniform texture2D probeAtlas;
 
-const float PROBE_BEHIND_START = 0.5; // metres past what a probe sees that its light starts to fade
-const float PROBE_BEHIND_FADE = 2.0;  // and over how many it goes
+const float PROBE_BEHIND_START = 0.3; // metres past what a probe sees that its light starts to fade
 
-uint gProbeSlots[4];
-float gProbeShares[4];
+const float PROBE_FULL = 0.1; // the cells' blend weight from which probes replace the sky wholly
+
+uint gProbeSlots[8];
+float gProbeShares[8];
 uint gProbeCount = 0u;
 float gProbeSky = 1.0; // the sky's share
 
-// How much of a point, `distance` metres from a probe, it can see: filtered over the four
-// capture texels around, as one alone would show its square.
+// How much of a point, `distance` metres from a probe, it can see, from the blurred distances
+// around that direction and their spread (Chebyshev's bound, as in dynamic diffuse global
+// illumination, Majercik 2019): a wall hides what is behind it, a post or a chair barely does.
+// With sharp distances everything near a probe cast streaks on the ground.
 float probeSees(ProbeWorkRef work, uint slot, vec3 d, float distance)
 {
-    const uint face = probeFaceOf(d);
-    const vec3 p = probeFacePlace(face, d);
-    const vec2 at = (p.xy / p.z * 0.5 + 0.5) * float(PROBE_FACE) - 0.5;
-    const ivec2 low = ivec2(floor(at));
+    const vec2 at = 1.0 + (probeOctahedral(d) * 0.5 + 0.5) * float(PROBE_DEPTH - 2u) - 0.5;
+    const uvec2 low = uvec2(floor(at));
     const vec2 part = at - vec2(low);
-    float seen = 0.0;
-    for (int i = 0; i < 4; ++i)
+    const uint first = slot * PROBE_DEPTH * PROBE_DEPTH + low.y * PROBE_DEPTH + low.x;
+    const vec2 moments = mix(mix(work.depths[first], work.depths[first + 1u], part.x),
+                             mix(work.depths[first + PROBE_DEPTH], work.depths[first + PROBE_DEPTH + 1u], part.x), part.y);
+    const float past = min(distance, PROBE_DEPTH_FAR) - moments.x - PROBE_BEHIND_START;
+    if (past <= 0.0)
     {
-        const ivec2 corner = ivec2(i & 1, i >> 1);
-        const uvec2 texel = uvec2(clamp(low + corner, ivec2(0), ivec2(int(PROBE_FACE) - 1)));
-        const float stored = uintBitsToFloat(work.surfaces[probeSurfaceWord(slot, 2u, face, texel)]);
-        const vec2 share = mix(1.0 - part, part, vec2(corner));
-        const float open = stored <= 0.0 ? 1.0 : 1.0 - clamp((distance - stored - PROBE_BEHIND_START) / PROBE_BEHIND_FADE, 0.0, 1.0);
-        seen += share.x * share.y * open;
+        return 1.0;
     }
-    return seen;
+    const float spread = max(moments.y - moments.x * moments.x, 0.0);
+    const float open = spread / (spread + past * past);
+    return open * open * open;
 }
 
+// `normal`: the surface's own, before maps.
 void findProbes(vec3 point, vec3 normal)
 {
     gProbeCount = 0u;
@@ -47,39 +49,51 @@ void findProbes(vec3 point, vec3 normal)
         return;
     }
     ProbesRef probes = ProbesRef(view.probes);
-    const ivec3 cell = ivec3(floor((point - probes.gridOrigin.xyz) / PROBE_CELL));
-    if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, PROBE_GRID)))
-    {
-        return;
-    }
-    const uint entry = probes.grid[(cell.z * PROBE_GRID.y + cell.y) * PROBE_GRID.x + cell.x];
+    // Blended between the eight cells around, by the distance to their middles, so nothing
+    // jumps where a cell ends.
+    const vec3 place = (point - probes.gridOrigin.xyz) / PROBE_CELL - 0.5;
+    const ivec3 low = ivec3(floor(place));
+    const vec3 part = place - vec3(low);
     ProbeWorkRef work = ProbeWorkRef(probes.work);
     float total = 0.0;
-    for (uint i = 0u; i < 4u; ++i)
+    for (int i = 0; i < 8; ++i)
     {
-        const uint slot = (entry >> (i * 8u)) & 0xFFu;
-        if (slot == PROBE_NONE)
+        const ivec3 corner = ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        const ivec3 cell = low + corner;
+        if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, PROBE_GRID)))
         {
-            break;
+            continue;
         }
-        const vec3 from = point + normal * 0.25 - probes.positions[slot].xyz;
-        const float distance = length(from);
-        float share = 1.0 - smoothstep(PROBE_RADIUS * 0.6, PROBE_RADIUS, distance);
-        if (share > 0.0)
+        const uint slot = probes.grid[(cell.z * PROBE_GRID.y + cell.y) * PROBE_GRID.x + cell.x];
+        const vec3 shares = mix(1.0 - part, part, vec3(corner));
+        float share = shares.x * shares.y * shares.z;
+        if (slot != PROBE_NONE && share > 0.0)
         {
-            share *= probeSees(work, slot, from / max(distance, 1e-3), distance);
+            const vec3 from = point + normal * 0.25 - probes.positions[slot].xyz;
+            const float distance = length(from);
+            // A probe behind the surface (under a floor, inside a wall) sees its other side.
+            // Gradual over every angle: a narrow change drew edges between the probes' colors
+            // across faces (viewer, 10 December 2026).
+            const vec3 d = from / max(distance, 1e-3);
+            const float facing = max(0.5 - 0.5 * dot(normal, d), 0.0);
+            share *= facing * facing;
+            if (share <= 0.0)
+            {
+                continue;
+            }
+            share *= probeSees(work, slot, d, distance);
             gProbeSlots[gProbeCount] = slot;
             gProbeShares[gProbeCount] = share;
             ++gProbeCount;
             total += share;
         }
     }
-    const float scale = 1.0 / max(total, 1.0);
+    const float scale = 1.0 / max(total, PROBE_FULL);
     for (uint i = 0u; i < gProbeCount; ++i)
     {
         gProbeShares[i] *= scale;
     }
-    gProbeSky = 1.0 - min(total, 1.0);
+    gProbeSky = 1.0 - min(total / PROBE_FULL, 1.0);
 }
 
 // ambientIrradiance() as the surface receives it.
@@ -98,7 +112,9 @@ vec3 probeAmbient(vec3 normal)
             {
                 light += work.harmonics[gProbeSlots[i] * 9u + b].rgb * y[b];
             }
-            ambient += max(light, vec3(0.0)) * gProbeShares[i];
+            // Stored exposed: a probe not lit again yet when the exposure jumps (the sun moved
+            // by hand) keeps its brightness on screen, where its old light would flash.
+            ambient += max(light, vec3(0.0)) * (gProbeShares[i] / max(ExposureRef(ViewRef(push.view).exposure).exposure, 1e-20));
         }
     }
     return ambient;

@@ -3145,16 +3145,19 @@ void testProbes()
                        cz = uint32_t((z - origin[2]) / asr::PROBE_CELL);
         return placer.grid()[(cz * asr::PROBE_GRID_ACROSS + cy) * asr::PROBE_GRID_ACROSS + cx];
     };
-    expect((entry(8.f, 8.f, 24.f) & 0xFF) == first && (entry(40.f, 8.f, 24.f) & 0xFF) == second && entry(100.f, 8.f, 24.f) == 0xFFFFFFFFu,
-           "the grid lists the nearest probe first, and none far from them");
-    expect(entry(24.f, 8.f, 24.f) == (0xFFFF0000u | first | second << 8) || entry(24.f, 8.f, 24.f) == (0xFFFF0000u | second | first << 8),
-           "a cell between two probes lists both");
+    expect(entry(8.f, 8.f, 24.f) == first && entry(40.f, 8.f, 24.f) == second && entry(24.f, 8.f, 24.f) == asr::PROBE_NONE,
+           "the grid holds each cell's own probe, and none elsewhere");
     const uint32_t version = placer.gridVersion();
     placer.update(camera, 2);
     expect(placer.gridVersion() == version, "an unchanged grid is not built again");
 
     const float change[4] = { 45.f, 8.f, 24.f, 1.f };
     placer.touch(change);
+    expect(placer.nextCapture(camera) == asr::PROBE_NONE, "a changed probe waits for its surroundings to stand still");
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        placer.tick();
+    }
     expect(placer.nextCapture(camera) == second && placer.probes()[second].shown, "a change near a probe alone has it captured again, its old capture still shown");
     placer.captured(second);
 
@@ -3164,7 +3167,7 @@ void testProbes()
            "a probe still near keeps its slot when the camera moves, a far one gives its own away");
     placer.remove(2);
     placer.update(moved, 2);
-    expect(placer.probes()[second].used && !placer.probes()[second].shown && entry(200.f, 8.f, 24.f) == 0xFFFFFFFFu,
+    expect(placer.probes()[second].used && !placer.probes()[second].shown && entry(200.f, 8.f, 24.f) == asr::PROBE_NONE,
            "a cell emptied of content loses its probe");
 }
 

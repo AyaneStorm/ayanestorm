@@ -18,8 +18,12 @@ namespace
 constexpr float RANK_STEP = 4.f;       // metres the camera moves before slots are given again
 constexpr float KEEP_BIAS = 0.8f;      // a cell with a probe counts as this much nearer: no swapping at the edge
 constexpr float THIN = 1.f;            // metres: a box thinner than this is solid, larger ones may be hollow
-constexpr float RISE_STEP = 0.5f;      // metres a probe moves up at a time, out of a solid box
+constexpr float CLEARANCE = 1.f;       // metres a probe keeps from solid boxes
+constexpr float RISE_STEP = 0.5f;     // metres a probe moves up at a time, out of a solid box
 constexpr int RISE_STEPS = 16;
+constexpr float MOVE_STEP = 4.f;            // metres a probe's place must change before it moves
+constexpr uint32_t WAIT_FRAMES = 90;        // without change before a capture is made again
+constexpr uint32_t MAX_WAIT_FRAMES = 1800;  // stale this long, it is made again anyway
 constexpr uint32_t REFRESH_FRAMES = 15; // frames without a capture before one is made again
 constexpr int32_t CELL_BIAS = 1 << 20; // makes cell coordinates positive in their 21 bits
 
@@ -76,6 +80,14 @@ void ProbePlacer::set(uint32_t id, const float rows[3][4])
         cell.sum[row] += rows[row][3];
     }
     mBoxes[id] = box;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float x = rows[0][axis], y = rows[1][axis], z = rows[2][axis];
+        if (x * x + y * y + z * z > PROBE_CELL * PROBE_CELL)
+        {
+            mLarge.insert(id);
+        }
+    }
 }
 
 void ProbePlacer::remove(uint32_t id)
@@ -101,7 +113,43 @@ void ProbePlacer::remove(uint32_t id)
         mCells.erase(at);
         mCellsChanged = true;
     }
+    mLarge.erase(id);
     mBoxes.erase(found);
+}
+
+// A probe already shown waits for its surroundings to stand still: captured at once, an object
+// taken out and put back in within a few frames flashed on everything around (viewer, 10
+// December 2026). Not for ever, as some never do.
+void ProbePlacer::stale(Probe& probe)
+{
+    probe.captured = false;
+    if (probe.shown && probe.waited < MAX_WAIT_FRAMES)
+    {
+        probe.wait = WAIT_FRAMES;
+    }
+}
+
+void ProbePlacer::tick()
+{
+    for (Probe& probe : mProbes)
+    {
+        probe.wait -= probe.wait != 0 ? 1 : 0;
+        probe.waited += probe.captured ? 0 : 1;
+    }
+}
+
+// A probe stays where it stands unless a solid box now holds it, or the middle of its
+// content went far: every move shows on all it lights.
+void ProbePlacer::placeAgain(Probe& probe) const
+{
+    Probe placed = probe;
+    place(placed);
+    int32_t cell[3];
+    cellFrom(probe.cell, cell);
+    if (distance2(placed.position, probe.position) > MOVE_STEP * MOVE_STEP || insideThinBox(cell, probe.position))
+    {
+        probe = placed;
+    }
 }
 
 void ProbePlacer::touch(const float sphere[4])
@@ -111,7 +159,7 @@ void ProbePlacer::touch(const float sphere[4])
     {
         if (probe.used && distance2(probe.position, sphere) < reach * reach)
         {
-            probe.captured = false;
+            stale(probe);
         }
     }
 }
@@ -120,14 +168,42 @@ void ProbePlacer::touchAll()
 {
     for (Probe& probe : mProbes)
     {
-        probe.captured = false;
+        stale(probe);
     }
 }
 
-// Inside a static box thin enough to be solid: a probe there would see nothing but it.
-// Boxes centred up to one cell away are looked at: a thin box reaching further is missed.
+// Inside a box thin enough to be solid, or closer than CLEARANCE to it.
+bool ProbePlacer::nearThinBox(const Box& box, const float point[3])
+{
+    bool inside = true;
+    bool thin = false;
+    for (int axis = 0; axis < 3 && inside; ++axis)
+    {
+        float length2 = 0.f;
+        float along = 0.f;
+        for (int row = 0; row < 3; ++row)
+        {
+            length2 += box.rows[row][axis] * box.rows[row][axis];
+            along += box.rows[row][axis] * (point[row] - box.rows[row][3]);
+        }
+        // The axes are at right angles: along / length is the distance along this one.
+        inside = std::fabs(along) <= length2 + CLEARANCE * std::sqrt(length2);
+        thin = thin || length2 * 4.f < THIN * THIN;
+    }
+    return inside && thin;
+}
+
+// A probe there would see little but that box. Boxes centred up to one cell away are looked
+// at, and every large one.
 bool ProbePlacer::insideThinBox(const int32_t cell[3], const float point[3]) const
 {
+    for (uint32_t id : mLarge)
+    {
+        if (nearThinBox(mBoxes.at(id), point))
+        {
+            return true;
+        }
+    }
     for (int32_t n = 0; n < 27; ++n)
     {
         const auto found = mCells.find(cellKey(cell[0] + n % 3 - 1, cell[1] + n / 3 % 3 - 1, cell[2] + n / 9 - 1));
@@ -137,22 +213,7 @@ bool ProbePlacer::insideThinBox(const int32_t cell[3], const float point[3]) con
         }
         for (uint32_t id : found->second.ids)
         {
-            const Box& box = mBoxes.at(id);
-            bool inside = true;
-            bool thin = false;
-            for (int axis = 0; axis < 3 && inside; ++axis)
-            {
-                float length2 = 0.f;
-                float along = 0.f;
-                for (int row = 0; row < 3; ++row)
-                {
-                    length2 += box.rows[row][axis] * box.rows[row][axis];
-                    along += box.rows[row][axis] * (point[row] - box.rows[row][3]);
-                }
-                inside = std::fabs(along) <= length2; // the axes are at right angles: along / length2 is within [-1, 1]
-                thin = thin || length2 * 4.f < THIN * THIN;
-            }
-            if (inside && thin)
+            if (nearThinBox(mBoxes.at(id), point))
             {
                 return true;
             }
@@ -269,7 +330,7 @@ uint32_t ProbePlacer::nextCapture(const float camera[3])
     {
         const Probe& probe = mProbes[slot];
         const float distance = distance2(probe.position, camera);
-        if (probe.used && !probe.captured && (best == PROBE_NONE || distance < nearest))
+        if (probe.used && !probe.captured && probe.wait == 0 && (best == PROBE_NONE || distance < nearest))
         {
             best = slot;
             nearest = distance;
@@ -277,7 +338,8 @@ uint32_t ProbePlacer::nextCapture(const float camera[3])
     }
     if (best != PROBE_NONE)
     {
-        place(mProbes[best]);
+        Probe& probe = mProbes[best];
+        probe.shown ? placeAgain(probe) : place(probe);
     }
     return best;
 }
@@ -285,6 +347,7 @@ uint32_t ProbePlacer::nextCapture(const float camera[3])
 void ProbePlacer::captured(uint32_t slot)
 {
     mProbes[slot].captured = true;
+    mProbes[slot].wait = mProbes[slot].waited = 0;
     mProbes[slot].shown = true;
     mGridStale = true; // newly listed, or moved
 }
@@ -292,6 +355,7 @@ void ProbePlacer::captured(uint32_t slot)
 ProbeFrame ProbePlacer::prepare(const float camera[3], uint64_t work, GpuProbes& out)
 {
     ProbeFrame frame;
+    tick();
     update(camera, PROBE_SLOTS);
     frame.capture = nextCapture(camera);
     // With nothing stale, captures are made again in turn: textures and LODs arrive without
@@ -300,10 +364,10 @@ ProbeFrame ProbePlacer::prepare(const float camera[3], uint64_t work, GpuProbes&
     {
         const uint32_t slot = mNextRefresh;
         mNextRefresh = (mNextRefresh + 1) % PROBE_SLOTS;
-        if (mProbes[slot].used)
+        if (mProbes[slot].used && mProbes[slot].captured)
         {
             frame.capture = slot;
-            place(mProbes[slot]);
+            placeAgain(mProbes[slot]);
         }
     }
     ++mQuietFrames;
@@ -351,8 +415,7 @@ void ProbePlacer::buildGrid(const float camera[3])
     mGridStale = false;
     ++mGridVersion;
     std::copy(origin, origin + 3, mGridOrigin);
-    mGrid.assign(PROBE_GRID_CELLS, 0xFFFFFFFFu);
-    std::vector<float> distances(PROBE_GRID_CELLS * 4, 0.f);
+    mGrid.assign(PROBE_GRID_CELLS, PROBE_NONE);
     for (uint32_t slot = 0; slot < mProbes.size(); ++slot)
     {
         const Probe& probe = mProbes[slot];
@@ -360,37 +423,19 @@ void ProbePlacer::buildGrid(const float camera[3])
         {
             continue;
         }
-        int32_t low[3], high[3];
-        for (int i = 0; i < 3; ++i)
+        int32_t cell[3];
+        cellFrom(probe.cell, cell);
+        uint32_t at = 0;
+        bool inside = true;
+        for (int i = 2; i >= 0; --i)
         {
-            low[i] = std::max(cellOf(probe.position[i] - PROBE_RADIUS - origin[i]), 0);
-            high[i] = std::min(cellOf(probe.position[i] + PROBE_RADIUS - origin[i]), int32_t(size[i]) - 1);
+            const int32_t local = cell[i] - cellOf(origin[i]);
+            inside = inside && local >= 0 && local < int32_t(size[i]);
+            at = at * size[i] + uint32_t(local);
         }
-        for (int32_t z = low[2]; z <= high[2]; ++z)
-        for (int32_t y = low[1]; y <= high[1]; ++y)
-        for (int32_t x = low[0]; x <= high[0]; ++x)
+        if (inside)
         {
-            const float middle[3] = { origin[0] + (float(x) + 0.5f) * PROBE_CELL, origin[1] + (float(y) + 0.5f) * PROBE_CELL,
-                                      origin[2] + (float(z) + 0.5f) * PROBE_CELL };
-            float distance = distance2(probe.position, middle);
-            uint32_t entry = slot;
-            const uint32_t at = (uint32_t(z) * size[1] + uint32_t(y)) * size[0] + uint32_t(x);
-            // Insertion into the cell's four, nearest first.
-            for (uint32_t i = 0; i < 4; ++i)
-            {
-                const uint32_t shift = i * 8;
-                const uint32_t there = (mGrid[at] >> shift) & 0xFF;
-                if (there == PROBE_NONE || distance < distances[at * 4 + i])
-                {
-                    mGrid[at] = (mGrid[at] & ~(0xFFu << shift)) | entry << shift;
-                    std::swap(distance, distances[at * 4 + i]);
-                    entry = there;
-                    if (there == PROBE_NONE)
-                    {
-                        break;
-                    }
-                }
-            }
+            mGrid[at] = slot;
         }
     }
 }

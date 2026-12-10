@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace asr
@@ -33,9 +34,10 @@ constexpr uint32_t PROBE_LEVELS = 5;
 constexpr uint32_t PROBE_LEVEL0 = 128;    // texels across the sharpest reflections
 constexpr uint32_t PROBE_ATLAS_WIDTH = 8 * 192;
 constexpr uint32_t PROBE_ATLAS_HEIGHT = PROBE_SLOTS / 8 * 128;
-constexpr uint32_t PROBE_LIGHTS = 2;      // probes lit again each frame, at most, besides the one captured
+constexpr uint32_t PROBE_LIGHTS = 4;      // probes lit again each frame, at most, besides the one captured
 constexpr uint64_t PROBE_HARMONICS = 16;  // byte offsets in the work buffer: the draw's arguments come first
-constexpr uint64_t PROBE_LIST_OFFSET = PROBE_HARMONICS + uint64_t(PROBE_SLOTS) * 9 * 16;
+constexpr uint32_t PROBE_DEPTH = 16;      // texels across a probe's blurred distances, 8 bytes each
+constexpr uint64_t PROBE_LIST_OFFSET = PROBE_HARMONICS + uint64_t(PROBE_SLOTS) * (9 * 16 + PROBE_DEPTH * PROBE_DEPTH * 8);
 constexpr uint64_t PROBE_SURFACES = PROBE_LIST_OFFSET + uint64_t(PROBE_LIST) * 8;
 constexpr uint64_t PROBE_PLANE_BYTES = 6 * uint64_t(PROBE_FACE) * PROBE_FACE * 4;
 constexpr uint64_t PROBE_WORK_BYTES = PROBE_SURFACES + PROBE_SLOTS * PROBE_PLANES * PROBE_PLANE_BYTES;
@@ -70,6 +72,8 @@ struct Probe
     bool captured = false; // its capture exists and shows the content as it is
     bool shown = false;    // a capture exists, maybe an old one: the grid lists it
     float position[3] = {};
+    uint32_t wait = 0;   // frames until a stale capture is made again: its surroundings may still be changing
+    uint32_t waited = 0; // frames it has been stale
     int64_t cell = 0;
 };
 
@@ -85,16 +89,18 @@ public:
 
     // Gives the cells nearest the camera their slots. Cheap when nothing changed.
     void update(const float camera[3], uint32_t probeCount);
-    // The stale probe nearest the camera, PROBE_NONE when every one is captured. A stale one
-    // is placed again, as its surroundings changed: read its position after this call.
+    // A frame passes, for the probes waiting to be captured again.
+    void tick();
+    // The probe to capture nearest the camera, PROBE_NONE without one. It may be placed again:
+    // read its position after this call.
     uint32_t nextCapture(const float camera[3]);
     void captured(uint32_t slot);
     // A frame's work: updates, picks what to capture and light, and fills what shaders read.
     ProbeFrame prepare(const float camera[3], uint64_t work, GpuProbes& out);
 
     const std::vector<Probe>& probes() const { return mProbes; }
-    // PROBE_GRID_CELLS words of four slots, nearest the cell's middle first, PROBE_NONE past
-    // the last; x varies fastest. The first cell starts at gridOrigin(), in metres.
+    // Each cell's slot, PROBE_NONE without one; x varies fastest. Shaders blend the eight
+    // cells around a point. The first cell starts at gridOrigin(), in metres.
     const std::vector<uint32_t>& grid() const { return mGrid; }
     const float* gridOrigin() const { return mGridOrigin; }
     uint32_t gridVersion() const { return mGridVersion; } // changes when grid() does
@@ -113,11 +119,15 @@ private:
     };
 
     void place(Probe& probe) const;
+    void placeAgain(Probe& probe) const;
+    static void stale(Probe& probe);
+    static bool nearThinBox(const Box& box, const float point[3]);
     bool insideThinBox(const int32_t cell[3], const float point[3]) const;
     void buildGrid(const float camera[3]);
 
     std::unordered_map<uint32_t, Box> mBoxes;
     std::unordered_map<int64_t, Cell> mCells;
+    std::unordered_set<uint32_t> mLarge; // boxes reaching past the cells next to theirs: streets, floors
     std::vector<Probe> mProbes;
     std::vector<uint32_t> mGrid;
     float mGridOrigin[3] = {};

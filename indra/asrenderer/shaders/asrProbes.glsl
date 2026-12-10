@@ -12,6 +12,8 @@
 const uint PROBE_SLOTS = 64u;
 const uint PROBE_FACE = 64u;
 const uint PROBE_LIST = 32768u;
+const uint PROBE_DEPTH = 16u;        // texels across the blurred distances
+const float PROBE_DEPTH_FAR = 32.0;  // metres they hold at most: past any point a probe lights
 const uint PROBE_LEVELS = 5u;
 const uint PROBE_LEVEL0 = 128u;
 const uvec2 PROBE_TILE = uvec2(192u, 128u);
@@ -41,6 +43,7 @@ layout(buffer_reference, std430) buffer ProbeWorkRef
     uint firstVertex;
     uint firstInstance;
     vec4 harmonics[PROBE_SLOTS * 9u];
+    vec2 depths[PROBE_SLOTS * PROBE_DEPTH * PROBE_DEPTH]; // octahedral, with a border: the blurred distance and its square's
     uvec2 list[PROBE_LIST]; // instance, its face at SHADOW_VIEW_SHIFT; cluster
     uint surfaces[];        // [slot][plane][face][y][x]: color (a: 1), normal (a: emissive), distance (0: nothing there)
 };
