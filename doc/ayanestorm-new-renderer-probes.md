@@ -119,9 +119,11 @@ From `reflection-probe-comparison-and-darkness.md`, its claims checked against t
 5. New live setting `ASRendererProbeAmbient` (0.5): the share of the open sky's ambient kept where probes block it. Diffuse only; reflections unchanged.
 
 **Also written, same build (10 December 2026):**
-- **Sun and moon shadow maps per captured probe**, replacing the trace through the capture. One set (four 256 x 256 maps: each light's near, 24 m, and far, 64 m; 2 MB) serves every probe: what it tells is kept in the capture's color words, 4 bits per light. Drawn at each capture, and for the nearest outdated probe, one a frame, once the sun or moon has moved 1 degree. Checked against the screen's shadow: they agree save at edges.
+- **Sun and moon shadow maps per captured probe**, replacing the trace through the capture. One pair (384 x 384, 32 m around; 2.3 MB) serves every probe: what it tells is kept in the capture's color words, 4 bits per light. Drawn the frame after each capture, and for the nearest outdated probe, every fourth frame, once the sun or moon has moved 1 degree. Checked against the screen's shadow: they agree save at edges.
 - A far change recaptures the probes it shows in: up to 128 m, from a radius of 8 % of the distance.
 - Captures no longer follow the viewer's LOD factor.
+
+**First viewer run: the frame rate fell from 115 to 45 in a loop** (probes at 11 ms in the log). Texture changes made many probes due together, captured on consecutive frames, and the shadow list overflowed. Now: at least 16 frames between captures of shown probes, 4 for new ones; one shadow map per light instead of two, none for a light lost in the other's, small casters left out.
 
 Left: manual probes and parallax (batch B); materials and specular filtering, with local lights and PBR.
 

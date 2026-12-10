@@ -17,29 +17,25 @@ layout(set = 1, binding = 23, rgba16f) uniform image2D probeAtlasOut;
 #include "asrSceneLighting.glsl"
 
 // How much of a light (0 the sun, 1 the moon) reaches a surface `point` metres from the probe:
-// from the light's near map, its far one past that, all of it past both.
-float probeShadow(ProbeWorkRef work, uint light, vec3 point, vec3 normal)
+// all of it past the light's map.
+float probeShadow(ProbeWorkRef work, uint map, vec3 point, vec3 normal)
 {
-    const vec3 toLight = probeShadowLight(light * 2u);
-    for (uint map = light * 2u; map < light * 2u + 2u; ++map)
+    const vec3 toLight = probeShadowLight(map);
+    const float size = 2.0 * PROBE_SHADOW_REACH / float(PROBE_SHADOW_SIZE); // a texel, metres
+    const vec3 q = probeShadowPlace(toLight, point + (normal + toLight * 0.5) * size);
+    if (!(max(abs(q.x), abs(q.y)) < 0.97))
     {
-        const float size = 2.0 * probeShadowReach(map) / float(PROBE_SHADOW_SIZE); // a texel, metres
-        const vec3 q = probeShadowPlace(map, toLight, point + (normal + toLight * 0.5) * size);
-        if (max(abs(q.x), abs(q.y)) > 0.97)
-        {
-            continue;
-        }
-        const vec2 at = (q.xy * 0.5 + 0.5) * float(PROBE_SHADOW_SIZE) - 0.5;
-        const uvec2 low = uvec2(floor(at));
-        const vec2 part = at - vec2(low);
-        vec4 open;
-        for (uint i = 0u; i < 4u; ++i)
-        {
-            open[i] = uintBitsToFloat(work.surfaces[probeShadowWord(map, low + uvec2(i & 1u, i >> 1))]) <= q.z ? 1.0 : 0.0;
-        }
-        return mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y);
+        return 1.0;
     }
-    return 1.0;
+    const vec2 at = (q.xy * 0.5 + 0.5) * float(PROBE_SHADOW_SIZE) - 0.5;
+    const uvec2 low = uvec2(floor(at));
+    const vec2 part = at - vec2(low);
+    vec4 open;
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        open[i] = uintBitsToFloat(work.surfaces[probeShadowWord(map, low + uvec2(i & 1u, i >> 1))]) <= q.z ? 1.0 : 0.0;
+    }
+    return mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y);
 }
 
 // The shadow maps just drawn, told to the slot's surfaces: `texel` runs over the six faces,

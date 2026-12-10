@@ -40,8 +40,8 @@ constexpr uint32_t PROBE_DEPTH = 16;      // texels across a probe's blurred dis
 constexpr uint64_t PROBE_LIST_OFFSET = PROBE_HARMONICS + uint64_t(PROBE_SLOTS) * (9 * 16 + PROBE_DEPTH * PROBE_DEPTH * 8);
 constexpr uint64_t PROBE_SURFACES = PROBE_LIST_OFFSET + uint64_t(PROBE_LIST) * 8;
 constexpr uint64_t PROBE_PLANE_BYTES = 6 * uint64_t(PROBE_FACE) * PROBE_FACE * 4;
-constexpr uint32_t PROBE_SHADOW_MAPS = 4;   // the sun's near and far, the moon's: one set, for the probe being captured
-constexpr uint32_t PROBE_SHADOW_SIZE = 256; // texels across, 4 bytes each
+constexpr uint32_t PROBE_SHADOW_MAPS = 2;   // the sun's and the moon's, one pair for all probes
+constexpr uint32_t PROBE_SHADOW_SIZE = 384; // texels across, 4 bytes each
 constexpr uint32_t PROBE_CULL_SHADOWS = 1;  // the cull's and draw's push.phase for them; 0 is the capture
 constexpr uint64_t PROBE_SHADOW_BYTES = uint64_t(PROBE_SHADOW_SIZE) * PROBE_SHADOW_SIZE * 4;
 constexpr uint64_t PROBE_SHADOWS = PROBE_SURFACES + PROBE_SLOTS * PROBE_PLANES * PROBE_PLANE_BYTES;
@@ -67,7 +67,7 @@ static_assert(sizeof(GpuProbes) == 48 + PROBE_SLOTS * 16 + PROBE_GRID_CELLS * 4,
 struct ProbeFrame
 {
     uint32_t capture = PROBE_NONE;
-    uint32_t shadow = PROBE_NONE; // the one whose sunlight is found again: the captured one if any
+    uint32_t shadow = PROBE_NONE; // the one whose sunlight is found: last frame's capture, or one the sun moved for
     uint32_t lights[PROBE_LIGHTS + 1] = {}; // that one first
     uint32_t lightCount = 0;
 };
@@ -103,8 +103,8 @@ public:
     // A frame passes, for the probes waiting to be captured again.
     void tick();
     // The probe to capture nearest the camera, PROBE_NONE without one. It may be placed again:
-    // read its position after this call.
-    uint32_t nextCapture(const float camera[3]);
+    // read its position after this call. Without `again`, only one never captured yet.
+    uint32_t nextCapture(const float camera[3], bool again = true);
     void captured(uint32_t slot);
     // A frame's work: updates, picks what to capture and light, and fills what shaders read.
     ProbeFrame prepare(const float camera[3], const float sun[3], const float moon[3], uint64_t work, GpuProbes& out);
@@ -149,6 +149,9 @@ private:
     uint32_t mNextLight = 0;   // the slot the next frame's lighting starts looking from
     uint32_t mNextRefresh = 0; // the same for captures made again
     uint32_t mQuietFrames = 0; // since the last capture
+    uint32_t mSunFrames = 0;   // since a probe's shadow maps were drawn
+    uint32_t mUnlit = PROBE_NONE; // the slot captured last frame, whose sunlight is next, and its cell
+    int64_t mUnlitCell = 0;
     uint32_t mSinceRefresh = 0; // since a capture was made again in turn
 };
 

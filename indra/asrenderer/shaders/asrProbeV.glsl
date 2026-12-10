@@ -58,7 +58,7 @@ void main()
     }
     if (shadows)
     {
-        gl_Position = vec4(probeShadowPlace(face, probeShadowLight(face), vary_fromProbe), 1.0);
+        gl_Position = vec4(probeShadowPlace(probeShadowLight(face), vary_fromProbe), 1.0);
     }
     else
     {

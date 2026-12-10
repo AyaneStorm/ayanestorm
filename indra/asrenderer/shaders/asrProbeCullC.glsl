@@ -12,6 +12,9 @@ layout(local_size_x = 64) in;
 
 const float SMALLEST = 0.5 / float(PROBE_FACE); // radius over distance: under half a texel
 
+const float CASTER = 0.25;    // metres, a shadow caster's least radius
+const float LOD_SCALE = 0.35; // a viewer LOD factor of 3 (lodScale() in asrworld.cpp)
+
 // A cluster drawn on a layer: a cube face or a shadow map.
 void append(ProbeWorkRef work, uint id, uint layer, uint clusterId)
 {
@@ -53,17 +56,16 @@ void main()
     const float radius = geometry.radius * scale;
     const float distance = max(length(vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - probes.capture.xyz) - radius, 0.0);
     const bool shadows = push.phase == PROBE_CULL_SHADOWS;
-    // Half a texel of the near shadow map; of the far one for casters past the near one's surroundings.
-    const float smallestCaster = probeShadowReach(distance > 2.0 * probeShadowReach(0u) ? 1u : 0u) / float(PROBE_SHADOW_SIZE);
-    if (shadows ? distance > PROBE_SHADOW_DEPTH || radius < smallestCaster
-                : distance > PROBE_FAR || radius < distance * SMALLEST)
+    // Under two texels across, or under three of the shadow map.
+    if (shadows ? distance > PROBE_SHADOW_DEPTH || radius < CASTER : distance > PROBE_FAR || radius < distance * SMALLEST * 2.0)
     {
         return;
     }
     // The LOD the screen would show four times as far, about a capture texel's size
-    // (geometryAtDistance() in asrSceneCullC.glsl), whatever the viewer's LOD factor: only the
-    // ground's own size holds that, so there it cancels out.
-    const float ratio = 4.0 * distance * (instance.lod.w <= 0.0 ? 1.0 / radius : view.projection.w / instance.lod.w);
+    // (geometryAtDistance() in asrSceneCullC.glsl), at one LOD factor whatever the viewer's:
+    // the ground's own size holds the viewer's, so there it cancels out.
+    const bool ground = MaterialsRef(push.materials).items[instance.material].mapping == MATERIAL_TERRAIN;
+    const float ratio = 4.0 * distance * (ground ? view.projection.w : LOD_SCALE) / (instance.lod.w <= 0.0 ? radius : instance.lod.w);
     while (geometry.coarser != 0u && (geometry.clusterCount == 0u || ratio > geometry.coarserAt))
     {
         const Geometry coarser = geometries.items[geometry.coarser];
@@ -75,6 +77,11 @@ void main()
     }
     const bool oneSided = (instance.flags & INSTANCE_DOUBLE_SIDED) == 0u;
     const vec3 from = cameraInPacked(instance, probes.capture.xyz);
+    // A light set, or lost in the other one, casts nothing: the moon by day.
+    ExposureRef e = ExposureRef(view.exposure);
+    const float sun = dot(e.sunLight, vec3(1.0));
+    const float moon = dot(e.moonLight, vec3(1.0));
+    const bool lights[2] = bool[2](sun > moon * 0.02 && probeShadowLight(0u).z > -0.1, moon > sun * 0.02 && probeShadowLight(1u).z > -0.1);
     for (uint i = 0u; i < geometry.clusterCount; ++i)
     {
         const uint clusterId = geometry.firstCluster + i;
@@ -86,12 +93,11 @@ void main()
         {
             for (uint map = 0u; map < PROBE_SHADOW_MAPS; ++map)
             {
-                const float reach = probeShadowReach(map);
                 const vec3 light = probeShadowLight(map);
-                const vec3 q = probeShadowPlace(map, light, center);
+                const vec3 q = probeShadowPlace(light, center);
                 // Beside the map, under half a texel, or behind everything it shades.
-                if (max(abs(q.x), abs(q.y)) * reach - r > reach || r * float(PROBE_SHADOW_SIZE) < reach ||
-                    dot(center, light) + r < -2.0 * reach || light.z < -0.1)
+                if (!lights[map] || max(abs(q.x), abs(q.y)) * PROBE_SHADOW_REACH - r > PROBE_SHADOW_REACH ||
+                    r * float(PROBE_SHADOW_SIZE) < PROBE_SHADOW_REACH || dot(center, light) + r < -2.0 * PROBE_SHADOW_REACH)
                 {
                     continue;
                 }

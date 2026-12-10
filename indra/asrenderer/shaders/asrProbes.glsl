@@ -85,31 +85,27 @@ uint probeSurfaceAt(uint slot, vec3 d)
 const uint PROBE_PLANE_WORDS = 6u * PROBE_FACE * PROBE_FACE;
 
 // The sun's and the moon's shadow maps around the probe being captured, kept after every
-// probe's surfaces: 0 and 1 the sun's near and far, 2 and 3 the moon's. What they tell goes
-// into the surfaces' color words, so one set serves every probe.
-const uint PROBE_SHADOW_MAPS = 4u;
-const uint PROBE_SHADOW_SIZE = 256u;     // as asrprobes.h
+// probe's surfaces: the sun's, then the moon's. What they tell goes into the surfaces' color
+// words, so one pair serves every probe.
+const uint PROBE_SHADOW_MAPS = 2u;
+const uint PROBE_SHADOW_SIZE = 384u;     // as asrprobes.h
+const float PROBE_SHADOW_REACH = 32.0;   // metres either side of the probe
 const float PROBE_SHADOW_DEPTH = 192.0;  // metres towards the light and away from it
 const uint PROBE_CULL_SHADOWS = 1u;      // push.phase of the cull and the draw: the maps, not the capture
-
-float probeShadowReach(uint map)
-{
-    return (map & 1u) == 0u ? 24.0 : 64.0; // metres either side of the probe
-}
 
 vec3 probeShadowLight(uint map)
 {
     ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
-    const vec3 light = map < 2u ? e.sunDirection : e.moonDirection;
+    const vec3 light = map == 0u ? e.sunDirection : e.moonDirection;
     return dot(light, light) > 0.5 ? light : vec3(0.0, 0.0, -1.0); // a sky without it: below, so nothing is drawn
 }
 
 // A point (from the probe) on a map: xy from -1 to 1, z its depth, larger nearer the light.
-vec3 probeShadowPlace(uint map, vec3 light, vec3 p)
+vec3 probeShadowPlace(vec3 light, vec3 p)
 {
     const vec3 side = normalize(cross(abs(light.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), light));
     const vec3 up = cross(light, side);
-    return vec3(vec2(dot(p, side), dot(p, up)) / probeShadowReach(map), 0.5 + dot(p, light) / (2.0 * PROBE_SHADOW_DEPTH));
+    return vec3(vec2(dot(p, side), dot(p, up)) / PROBE_SHADOW_REACH, 0.5 + dot(p, light) / (2.0 * PROBE_SHADOW_DEPTH));
 }
 
 uint probeShadowWord(uint map, uvec2 texel)

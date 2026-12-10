@@ -25,8 +25,10 @@ constexpr float MOVE_STEP = 4.f;            // metres a probe's place must chang
 constexpr uint32_t WAIT_FRAMES = 90;        // without change before a capture is made again
 constexpr uint32_t MAX_WAIT_FRAMES = 1800;  // stale this long, it is made again anyway
 constexpr uint32_t RECOLOR_FRAMES = 300;    // between captures of surroundings changing color
-constexpr uint32_t REFRESH_FRAMES = 15; // frames without a capture before one is made again
-constexpr uint32_t REFRESH_AT_LEAST = 64; // frames between these at most, however much is stale
+constexpr uint32_t FIRST_FRAMES = 4;     // at least, from a capture to a new probe's, or between two redraws of sunlight
+constexpr uint32_t AGAIN_FRAMES = 16;    // at least, from a capture to one of a probe already shown
+constexpr uint32_t REFRESH_FRAMES = 32;  // without a capture, before one is made again
+constexpr uint32_t REFRESH_AT_LEAST = 128; // between these at most, however much is stale
 constexpr float LIGHT_TURN = 0.0175f;     // the sun or moon's move, 1 degree, that has probes' sunlight found again
 constexpr float FAR_SEEN = 128.f;         // metres a capture reaches: PROBE_FAR in asrProbes.glsl
 constexpr float SEEN_SIZE = 0.08f;        // radius over distance: 5 capture texels, from which a far change shows
@@ -354,7 +356,7 @@ void ProbePlacer::update(const float camera[3], uint32_t probeCount)
     buildGrid(camera);
 }
 
-uint32_t ProbePlacer::nextCapture(const float camera[3])
+uint32_t ProbePlacer::nextCapture(const float camera[3], bool again)
 {
     uint32_t best = PROBE_NONE;
     float nearest = 0.f;
@@ -362,7 +364,7 @@ uint32_t ProbePlacer::nextCapture(const float camera[3])
     {
         const Probe& probe = mProbes[slot];
         const float distance = distance2(probe.position, camera);
-        if (probe.used && !probe.captured && probe.wait == 0 && (best == PROBE_NONE || distance < nearest))
+        if (probe.used && !probe.captured && probe.wait == 0 && (again || !probe.shown) && (best == PROBE_NONE || distance < nearest))
         {
             best = slot;
             nearest = distance;
@@ -392,10 +394,21 @@ ProbeFrame ProbePlacer::prepare(const float camera[3], const float sun[3], const
     // Captures are made again in turn: textures and LODs arrive without touching any sphere.
     // Mostly with nothing stale, and now and then whatever is, or constant changes nearby
     // would keep far probes old for ever.
+    // Captures are spaced out, as each costs several milliseconds in a full region, and its
+    // shadow maps are drawn the frame after it: a texture change that made every probe stale
+    // at once halved the frame rate until all were captured (viewer, 10 December 2026).
     ++mSinceRefresh;
-    const bool turn = mSinceRefresh >= REFRESH_AT_LEAST;
-    frame.capture = turn ? PROBE_NONE : nextCapture(camera);
-    for (uint32_t i = 0; i < PROBE_SLOTS && frame.capture == PROBE_NONE && (turn || mQuietFrames >= REFRESH_FRAMES); ++i)
+    ++mQuietFrames;
+    ++mSunFrames;
+    const uint32_t drawn = mUnlit; // captured last frame
+    const bool unlit = drawn != PROBE_NONE && mProbes[drawn].used && mProbes[drawn].cell == mUnlitCell;
+    mUnlit = PROBE_NONE;
+    const bool turn = mSinceRefresh >= REFRESH_AT_LEAST && mQuietFrames >= AGAIN_FRAMES;
+    if (!unlit && !turn && mQuietFrames >= FIRST_FRAMES)
+    {
+        frame.capture = nextCapture(camera, mQuietFrames >= AGAIN_FRAMES);
+    }
+    for (uint32_t i = 0; i < PROBE_SLOTS && !unlit && frame.capture == PROBE_NONE && (turn || mQuietFrames >= REFRESH_FRAMES); ++i)
     {
         const uint32_t slot = mNextRefresh;
         mNextRefresh = (mNextRefresh + 1) % PROBE_SLOTS;
@@ -406,23 +419,33 @@ ProbeFrame ProbePlacer::prepare(const float camera[3], const float sun[3], const
             mSinceRefresh = 0;
         }
     }
-    if (turn && frame.capture == PROBE_NONE)
+    if (turn && !unlit && frame.capture == PROBE_NONE)
     {
         mSinceRefresh = 0; // none to make again
         frame.capture = nextCapture(camera);
     }
-    ++mQuietFrames;
     if (frame.capture != PROBE_NONE)
     {
         mQuietFrames = 0;
+        Probe& probe = mProbes[frame.capture];
+        const bool shown = probe.shown;
         captured(frame.capture);
+        probe.shown = shown; // a new one shows once lit, next frame
+        mUnlit = frame.capture;
+        mUnlitCell = probe.cell;
+        std::copy(probe.position, probe.position + 3, out.capture);
+    }
+    if (unlit)
+    {
+        frame.shadow = drawn;
+        mProbes[drawn].shown = true;
+        mGridStale = true;
         buildGrid(camera);
     }
-    // A capture's sunlight is found with it. Another probe's is found again once the sun or
-    // moon has moved, the nearest first.
-    frame.shadow = frame.capture;
+    // Another probe's sunlight is found again once the sun or moon has moved, the nearest first.
     float nearest = 0.f;
-    for (uint32_t slot = 0; slot < PROBE_SLOTS && frame.capture == PROBE_NONE; ++slot)
+    const bool resun = !unlit && frame.capture == PROBE_NONE && mSunFrames >= FIRST_FRAMES;
+    for (uint32_t slot = 0; slot < PROBE_SLOTS && resun; ++slot)
     {
         const Probe& probe = mProbes[slot];
         const float distance = distance2(probe.position, camera);
@@ -435,6 +458,7 @@ ProbeFrame ProbePlacer::prepare(const float camera[3], const float sun[3], const
     }
     if (frame.shadow != PROBE_NONE)
     {
+        mSunFrames = 0;
         Probe& probe = mProbes[frame.shadow];
         std::copy(sun, sun + 3, probe.sun);
         std::copy(moon, moon + 3, probe.moon);
@@ -445,7 +469,7 @@ ProbeFrame ProbePlacer::prepare(const float camera[3], const float sun[3], const
     {
         const uint32_t slot = mNextLight;
         mNextLight = (mNextLight + 1) % PROBE_SLOTS;
-        if (mProbes[slot].shown && slot != frame.shadow)
+        if (mProbes[slot].shown && slot != frame.shadow && slot != frame.capture) // a capture has no sunlight yet
         {
             frame.lights[frame.lightCount++] = slot;
             ++lit;
