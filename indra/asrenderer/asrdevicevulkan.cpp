@@ -78,16 +78,17 @@ constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 23; // set 1, see createScene()
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 25; // set 1, see createScene()
+constexpr uint32_t SCENE_BINDING_PROBES = 24; // asrProbeLighting.glsl's probeAtlas; 23 writes it
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 8; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
 constexpr uint32_t SKY_FIRST_SAMPLED_BINDING = 15; // the sky's tables read through samplers: 15 to 18
-constexpr uint32_t SCENE_SAMPLED_BINDINGS = 7; // the depth, the sky's four tables, the sun's shadow and its cache
+constexpr uint32_t SCENE_SAMPLED_BINDINGS = 8; // the depth, the sky's four tables, the sun's shadow and its cache, the probes
 
 // Set 1's sampled images: the depth, the sky's tables, the sun's shadow and its cache. The rest are storage images.
 bool sceneBindingSampled(uint32_t binding)
 {
-    return binding == 3 || binding == SCENE_BINDING_SHADOW_CACHE || binding == SCENE_BINDING_SUN_SHADOW ||
+    return binding == 3 || binding == SCENE_BINDING_SHADOW_CACHE || binding == SCENE_BINDING_SUN_SHADOW || binding == SCENE_BINDING_PROBES ||
            (binding >= SKY_FIRST_SAMPLED_BINDING && binding < SKY_FIRST_SAMPLED_BINDING + 4);
 }
 
@@ -1579,7 +1580,7 @@ private:
         mEncodeBC1Pipeline = mTextureMipPipeline ? createComputePipeline("asrEncodeBC1C", error) : VK_NULL_HANDLE;
         mEncodeBC45Pipeline = mEncodeBC1Pipeline ? createComputePipeline("asrEncodeBC45C", error) : VK_NULL_HANDLE;
         mEncodeBC7Pipeline = mEncodeBC45Pipeline ? createComputePipeline("asrEncodeBC7C", error) : VK_NULL_HANDLE;
-        if (!mEncodeBC7Pipeline || !createMacOITPipelines(error) || !createOverlayPipelines(error) || !createSky(error) || !createShadows(error))
+        if (!mEncodeBC7Pipeline || !createMacOITPipelines(error) || !createOverlayPipelines(error) || !createSky(error) || !createShadows(error) || !createProbes(error))
         {
             return false;
         }
@@ -1736,6 +1737,202 @@ private:
         }
         mSunShadowSize = size;
         mShadowReset = true;
+        return true;
+    }
+
+    // Reflection probes: fixed sizes, made once. Counted as Probes.
+    bool createProbes(std::string& error)
+    {
+        static constexpr VkFormat formats[PROBE_PLANES + 1] = { VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_SFLOAT, DEPTH_FORMAT };
+        RasterSetup setup;
+        setup.colors = { formats[0], formats[1], formats[2] };
+        setup.depthTest = setup.depthWrite = true;
+        mProbeCullPipeline = createComputePipeline("asrProbeCullC", error);
+        mProbePipeline = mProbeCullPipeline ? createSceneRasterPipeline("asrProbeV", "asrProbeF", setup, error) : VK_NULL_HANDLE;
+        mProbeLightPipeline = mProbePipeline ? createComputePipeline("asrProbeLightC", error) : VK_NULL_HANDLE;
+        if (!mProbeLightPipeline)
+        {
+            return false;
+        }
+        bool made = createBufferObject(mProbeWork, PROBE_WORK_BYTES,
+                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                       "probes", MemoryCategory::Probes, true);
+        for (MappedBuffer& view : mProbeViews)
+        {
+            made = made && growBuffer(view, sizeof(GpuProbes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                      MemoryCategory::Staging, "probe view");
+        }
+        made = made && createProbeImage(mProbeAtlas, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                        { PROBE_ATLAS_WIDTH, PROBE_ATLAS_HEIGHT }, 1, 8);
+        for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
+        {
+            const VkImageUsageFlags usage = i == PROBE_PLANES ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                                              : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            made = made && createProbeImage(mProbeTargets[i], formats[i], usage, { PROBE_FACE, PROBE_FACE }, 6, 4);
+        }
+        if (!made)
+        {
+            error = mError;
+        }
+        return made;
+    }
+
+    bool createProbeImage(TargetImage& target, VkFormat format, VkImageUsageFlags usage, VkExtent2D size, uint32_t layers, uint32_t texelBytes)
+    {
+        const uint64_t bytes = uint64_t(size.width) * size.height * layers * texelBytes;
+        mMemoryBudget.reserveAnyway(MemoryCategory::Probes, bytes);
+        VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = format;
+        image.extent = { size.width, size.height, 1 };
+        image.mipLevels = 1;
+        image.arrayLayers = layers;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = usage;
+        VmaAllocationCreateInfo allocation{};
+        allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        if (!check(vmaCreateImage(mAllocator, &image, &allocation, &target.image, &target.allocation, nullptr), "probe image"))
+        {
+            mMemoryBudget.release(MemoryCategory::Probes, bytes);
+            return false;
+        }
+        target.bytes = bytes;
+        VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        view.image = target.image;
+        view.viewType = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+        view.format = format;
+        view.subresourceRange = { VkImageAspectFlags(format == DEPTH_FORMAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, layers };
+        return check(vkCreateImageView(mDevice, &view, nullptr, &target.view), "probe image");
+    }
+
+    void destroyProbes()
+    {
+        const auto destroy = [this](TargetImage& target)
+        {
+            if (target.view != VK_NULL_HANDLE)
+            {
+                vkDestroyImageView(mDevice, target.view, nullptr);
+            }
+            if (target.image != VK_NULL_HANDLE)
+            {
+                vmaDestroyImage(mAllocator, target.image, target.allocation);
+                mMemoryBudget.release(MemoryCategory::Probes, target.bytes);
+            }
+            target = TargetImage();
+        };
+        destroy(mProbeAtlas);
+        for (TargetImage& target : mProbeTargets)
+        {
+            destroy(target);
+        }
+        for (MappedBuffer& view : mProbeViews)
+        {
+            destroyBuffer(view, MemoryCategory::Staging);
+        }
+        destroyBufferObject(mProbeWork, MemoryCategory::Probes);
+        for (VkPipeline* pipeline : { &mProbeCullPipeline, &mProbePipeline, &mProbeLightPipeline })
+        {
+            vkDestroyPipeline(mDevice, *pipeline, nullptr);
+            *pipeline = VK_NULL_HANDLE;
+        }
+    }
+
+    // One probe captured when one is due, then it and a few others lit (asrprobes.h).
+    bool passProbes()
+    {
+        VkCommandBuffer commands = mRecordCommands;
+        const auto toLayout = [commands](const TargetImage& target, VkImageAspectFlags aspect, VkImageLayout layout)
+        {
+            VkImageMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            barrier.srcStageMask = barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; // what was there is not kept
+            barrier.newLayout = layout;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = target.image;
+            barrier.subresourceRange = { aspect, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS };
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(commands, &dependency);
+        };
+        if (mProbeAtlas.fresh)
+        {
+            mProbeAtlas.fresh = false;
+            toLayout(mProbeAtlas, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+        }
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        constexpr VkAccessFlags2 storage = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        if (mProbeFrame.capture != PROBE_NONE)
+        {
+            vkCmdFillBuffer(commands, mProbeWork.buffer, 0, PROBE_HARMONICS, 0);
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mProbeCullPipeline);
+            pushScene(commands);
+            vkCmdDispatch(commands, (mSceneInstanceEnd + 63) / 64, 1, 1);
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage,
+                          VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                          VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+
+            VkRenderingAttachmentInfo attachments[PROBE_PLANES + 1];
+            for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
+            {
+                const bool depth = i == PROBE_PLANES;
+                toLayout(mProbeTargets[i], depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+                attachments[i] = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+                attachments[i].imageView = mProbeTargets[i].view;
+                attachments[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; // to 0: nothing there, the far depth
+                attachments[i].storeOp = depth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+            }
+            VkRenderingInfo rendering{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+            rendering.renderArea = { { 0, 0 }, { PROBE_FACE, PROBE_FACE } };
+            rendering.layerCount = 6;
+            rendering.colorAttachmentCount = PROBE_PLANES;
+            rendering.pColorAttachments = attachments;
+            rendering.pDepthAttachment = &attachments[PROBE_PLANES];
+            vkCmdBeginRendering(commands, &rendering);
+            const VkViewport viewport{ 0.f, 0.f, float(PROBE_FACE), float(PROBE_FACE), 0.f, 1.f };
+            const VkRect2D scissor{ { 0, 0 }, { PROBE_FACE, PROBE_FACE } };
+            vkCmdSetViewport(commands, 0, 1, &viewport);
+            vkCmdSetScissor(commands, 0, 1, &scissor);
+            vkCmdSetCullMode(commands, VK_CULL_MODE_NONE);
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mProbePipeline);
+            vkCmdDrawIndirect(commands, mProbeWork.buffer, 0, 1, sizeof(GpuDrawArguments));
+            vkCmdEndRendering(commands);
+
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+            {
+                VkBufferImageCopy region{};
+                region.bufferOffset = probePlaneOffset(mProbeFrame.capture, i);
+                region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6 };
+                region.imageExtent = { PROBE_FACE, PROBE_FACE, 1 };
+                vkCmdCopyImageToBuffer(commands, mProbeTargets[i].image, VK_IMAGE_LAYOUT_GENERAL, mProbeWork.buffer, 1, &region);
+            }
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+        }
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mProbeLightPipeline);
+        for (uint32_t level = 0; level <= PROBE_LEVELS; ++level)
+        {
+            if (level > 0)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+            }
+            const uint32_t groups = level == PROBE_LEVELS ? 1 : std::max(PROBE_LEVEL0 >> level, 8u) / 8;
+            for (uint32_t i = 0; i < mProbeFrame.lightCount; ++i)
+            {
+                mScenePush.list = mProbeFrame.lights[i];
+                mScenePush.phase = level;
+                pushScene(commands);
+                vkCmdDispatch(commands, groups, groups, 1);
+            }
+        }
         return true;
     }
 
@@ -1919,7 +2116,7 @@ private:
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mBloomImage.view,       mSunShadow.view,
-                                                          mSunShadowScreen.view,  mSunShadowBlur.view };
+                                                          mSunShadowScreen.view,  mSunShadowBlur.view,  mProbeAtlas.view,      mProbeAtlas.view };
         VkDescriptorImageInfo images[SCENE_IMAGE_BINDINGS]{};
         VkWriteDescriptorSet writes[SCENE_IMAGE_BINDINGS]{};
         uint32_t count = 0;
@@ -2864,6 +3061,7 @@ private:
         destroyMacOITTargets();
         destroyMacOITPipelines();
         destroyShadows();
+        destroyProbes();
         destroySky();
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mResolvePipelines[0],
@@ -4348,6 +4546,10 @@ private:
         view.lodProposals = mInstanceLods.address + uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.shadowReach = mInstanceLods.address + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = mContactShadows.address;
+        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mProbeWork.address, *static_cast<GpuProbes*>(mProbeViews[slot].mapped));
+        vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
+        address.buffer = mProbeViews[slot].buffer;
+        view.probes = vkGetBufferDeviceAddress(mDevice, &address);
         fillShadowView(view, mShadowCascades, mSunShadowSize, mShadowDistance, mShadowViews.address, mShadowLists.address);
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
@@ -4773,6 +4975,7 @@ private:
                 return phase == SKIN_AUDIT && !mGraph.isRunning(PassAuditCull) ? true : passSkin(phase);
             });
         }
+        mGraph.setBody(PassProbes, [this]() { return passProbes(); });
         mGraph.setBody(PassShadowFit, [this]() { return passShadowFit(); });
         mGraph.setBody(PassShadowDemand, [this]()
         {
@@ -5532,6 +5735,15 @@ private:
     GpuBuffer mInstanceLods;  // GpuSceneView::instanceLods, then lodProposals and shadowReach
     uint32_t mInstanceWords = 0; // each of the three tables' room
     bool mLodReset = true;
+    // Reflection probes (asrprobes.h, asrProbes.glsl).
+    GpuBuffer mProbeWork;
+    MappedBuffer mProbeViews[FRAMES_IN_FLIGHT]; // GpuProbes, per slot
+    TargetImage mProbeAtlas;                    // every probe's reflections, kept in the general layout
+    TargetImage mProbeTargets[PROBE_PLANES + 1]; // the one capture being drawn, six layers: its planes, then depth
+    VkPipeline mProbeCullPipeline = VK_NULL_HANDLE;
+    VkPipeline mProbePipeline = VK_NULL_HANDLE;
+    VkPipeline mProbeLightPipeline = VK_NULL_HANDLE;
+    ProbeFrame mProbeFrame;
     MappedBuffer mShadowDirty[FRAMES_IN_FLIGHT]; // GpuSceneView::shadowDirty, per slot
     VkPipeline mShadowShiftPipeline = VK_NULL_HANDLE;
     VkPipeline mShadowReceiversPipeline = VK_NULL_HANDLE;

@@ -93,7 +93,14 @@ Written after reading the scene graph and the shadow path. Vulkan and Metal in o
 7. **Placement:** 16 m cells near the camera that hold static instances, nearest first, moved up out of the boxes they start in.
 8. **Recapture:** the static-change spheres the shadows already collect (`shadowDirty`) mark the probes they touch.
 
-**Progress (10 December 2026):** the CPU side of 6, 7 and 8 is written: `ProbePlacer` in `asrprobes.h`, fed by `SceneStore`, checked by `testProbes()`. No GPU code; no device calls it yet. A finer LOD arriving does not recapture (it redraws every shadow, but barely changes a probe).
+**Progress (10 December 2026):** the CPU side of 6, 7 and 8 is written: `ProbePlacer` in `asrprobes.h`, fed by `SceneStore`, checked by `testProbes()`. A finer LOD arriving does not recapture (it redraws every shadow, but barely changes a probe).
+
+**Batch A written, Vulkan and Metal (10 December 2026), run in `asrenderer_test` only.** 64 probes, 30.6 MB; the pass takes 0.13 ms on Vulkan, 0.22 ms on Metal (lighting only). Where it differs from the plan above:
+- Captures are kept in a buffer, and reflections in one octahedral atlas (bindings 23 and 24), stored exposed so half floats hold nights.
+- The sun's shadow in a probe is traced through its own capture, not the cascades: they follow the camera, so a room behind it would be lit through its walls.
+- With nothing stale, one probe is captured again every 16 frames: textures and LODs load without marking any.
+- Debug view 13 turns probes off, but like every debug view it also changes the tone mapping: do not compare brightness with it.
+- Not yet checked: a closed room, normal maps in captures (left out), triplanar ground (from above only).
 
 **Batch B: manual probes** from the viewer's objects (sphere or box, ambiance, parallax box), and the `RenderReflectionProbe*` preferences.
 

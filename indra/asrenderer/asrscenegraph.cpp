@@ -104,6 +104,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("sun shadow screen", ResultScope::Frame);
     graph.addResult("sun shadow blur", ResultScope::Persistent); // scratch, written and read inside its pass
     graph.addResult("shadow reach", ResultScope::Frame);
+    graph.addResult("probes", ResultScope::Persistent);
 
     // The group passes read their dispatch size from the counts, so they take the draw
     // arguments as Indirect too.
@@ -256,6 +257,13 @@ void declareSceneGraph(FrameGraph& graph)
                                   { ResultMultiscatterLut, ComputeRead },
                                   { ResultAerialLut, ComputeWrite } });
     graph.addPass("exposure", { { ResultTransmittanceLut, ComputeRead }, { ResultSkyViewLut, ComputeRead }, { ResultExposure, ComputeWrite } });
+    // A cull, a draw, a copy and dispatches, with the barriers between them inside the pass.
+    graph.addPass("probes", { { ResultSceneData, ComputeRead | VertexRead | FragmentRead },
+                              { ResultTransmittanceLut, ComputeRead },
+                              { ResultMultiscatterLut, ComputeRead },
+                              { ResultSkyViewLut, ComputeRead },
+                              { ResultExposure, ComputeRead },
+                              { ResultProbes, ComputeRead | ComputeWrite | Keep } });
     // Two dispatches: the work list (light's point, bands, rays), then the rays over it.
     graph.addPass("contact shadows", { { ResultDepth, ComputeRead | Keep },
                                        { ResultExposure, ComputeRead },
@@ -281,6 +289,7 @@ void declareSceneGraph(FrameGraph& graph)
                                        { ResultSunShadowScreen, ComputeRead | ComputeWrite | Keep },
                                        { ResultSunShadowBlur, ComputeRead | ComputeWrite | Keep } }); // read back inside the pass, after its own barrier
     graph.addPass("resolve", { { ResultSceneData, ComputeRead },
+                               { ResultProbes, ComputeRead },
                                { ResultSunShadowMask, ComputeRead },
                                { ResultSunShadowScreen, ComputeRead },
                                { ResultDepth, ComputeRead | Keep }, // where the mask was written
@@ -374,6 +383,7 @@ void declareMacOIT(FrameGraph& graph)
                                    { ResultMacOITMoments, ColorTarget | Keep }, // zeroed by initialization or sparse cleanup
                                    { ResultMacOITTailDepth, ColorTarget | Keep } });
     graph.addPass("macoit color", { { ResultSceneData, VertexRead | FragmentRead },
+                                    { ResultProbes, FragmentRead },
                                     { ResultDrawArguments, Indirect },
                                     { ResultVisibleClusters, VertexRead },
                                     { ResultDepth, DepthTarget | Keep },

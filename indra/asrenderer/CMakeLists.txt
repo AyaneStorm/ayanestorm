@@ -102,7 +102,8 @@ foreach(shader asrTestTriangleV asrTestTriangleF asrUIV asrUIF asrSceneCullC asr
         asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC
         asrSkyStarsV asrSkyStarsF asrSceneBloomC
         asrShadowFitC asrShadowV asrShadowMaskedV asrShadowMaskedF asrShadowShiftV asrShadowShiftF asrShadowReceiversC asrShadowDemandC
-        asrContactSetupC asrContactShadowsC asrSunShadowBlurC)
+        asrContactSetupC asrContactShadowsC asrSunShadowBlurC
+        asrProbeCullC asrProbeV asrProbeF asrProbeLightC)
     asr_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl ASR_SHADER_OUTPUTS)
 endforeach()
 # The contact shadow pass's two programs share its work list; the resolve, its range.
@@ -110,6 +111,13 @@ foreach(shader asrContactSetupC asrContactShadowsC asrSceneResolveSkyC asrSceneR
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrContactShadows.glsl)
 endforeach()
+# Reflection probes: made by their own passes, read by all surface shading.
+foreach(shader asrProbeCullC asrProbeV asrProbeLightC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSceneMacOITColorF)
+    add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrProbes.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrProbeLighting.glsl)
+endforeach()
+add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrProbeLightC.spv APPEND
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneLighting.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrAtmosphere.glsl)
 # The texture encoders share their block loading and line fitting.
 foreach(shader asrTextureMipC asrEncodeBC1C asrEncodeBC45C asrEncodeBC7C)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND

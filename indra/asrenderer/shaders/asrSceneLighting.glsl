@@ -7,10 +7,12 @@
  * normalized Blinn-Phong for the sun and moon with OpenGL's Fresnel and shadowing terms, its
  * glossy and legacy environment terms, and the emissive mix. OpenGL's light values are
  * radiance-like (a white card facing the sun shows the sun's colour), ours are irradiance in
- * the sun's units, so its sunlight is ours over pi. Until reflection probes (P4 step 7) the
- * environment is the sky alone: its radiance in the reflected direction, going over to the
- * ambient's for low glossiness, as a probe's rough mips would.
+ * the sun's units, so its sunlight is ours over pi. The
+ * environment is the probes around (asrProbeLighting.glsl) and the sky where none reach: the
+ * sky's radiance in the reflected direction, going over to the ambient's for low glossiness,
+ * as a probe's rough levels do.
  */
+#include "asrProbeLighting.glsl"
 
 // OpenGL's RenderSpecularExponent: the Blinn-Phong exponent is glossiness squared times this.
 const float LEGACY_SPECULAR_EXPONENT = 368.0;
@@ -60,6 +62,12 @@ vec3 environmentSky(Atmosphere a, vec3 direction)
     return twilightSky(a, ExposureRef(ViewRef(push.view).exposure).twilightBand, direction);
 }
 
+// A diffuse surface lit: its sRGB colour as albedo, so it reflects albedo / pi of its light.
+vec3 lightSurface(vec3 srgbColor, vec3 normal, vec2 shadow)
+{
+    return srgbToLinear(srgbColor) * surfaceIrradiance(probeAmbient(normal), normal, shadow) * (1.0 / ATMOSPHERE_PI);
+}
+
 // A legacy surface lit, in the sun's units before exposure.
 vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
 {
@@ -77,10 +85,10 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
     // (the ambient's own lower half), and over to the ambient as glossiness drops. Never the
     // sun or moon: legacyHighlight() has them, shadowed; here they shone through everything.
     const vec3 ambient = ambientIrradiance(reflected) * (1.0 / ATMOSPHERE_PI);
-    vec3 sharp = reflected.z > 0.0 ? environmentSky(a, reflected) : ambient;
+    const vec3 sky = reflected.z > 0.0 ? environmentSky(a, reflected) : ambient;
     if (s.emissive < 1.0) // fully emissive shows none of the lit colour: its shadow may be left unfiltered
     {
-        vec3 lit = base * surfaceIrradiance(s.normal, s.shadow) * (1.0 / ATMOSPHERE_PI);
+        vec3 lit = base * surfaceIrradiance(probeAmbient(s.normal), s.normal, s.shadow) * (1.0 / ATMOSPHERE_PI);
         if (s.glossiness > 0.0 && highlights)
         {
             lit += legacyHighlight(s, toCamera, e.sunDirection, e.sunLight * s.shadow.x);
@@ -90,7 +98,7 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
         {
             // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
             // the exposed colour, as OpenGL's colours are near display values.
-            const vec3 glossy = mix(ambient, sharp, s.glossiness);
+            const vec3 glossy = probeReflection(reflected, s.glossiness, mix(ambient, sky, s.glossiness));
             float fresnel = clamp(1.0 - dot(toCamera, s.normal), 0.3, 1.0);
             fresnel *= fresnel * s.glossiness;
             const vec3 exposed = clamp(lit * e.exposure, 0.0, 1.0);
@@ -104,7 +112,7 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
         // applyLegacyEnv().
         float fresnel = 1.0 - dot(toCamera, s.normal);
         fresnel = min(fresnel * fresnel + s.envIntensity, 1.0);
-        color = mix(color, sharp * (s.envIntensity * fresnel) * 0.5, s.envIntensity);
+        color = mix(color, probeReflection(reflected, 1.0, sky) * (s.envIntensity * fresnel) * 0.5, s.envIntensity);
     }
     return color;
 }

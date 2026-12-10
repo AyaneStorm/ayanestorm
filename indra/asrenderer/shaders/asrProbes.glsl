@@ -1,0 +1,118 @@
+/**
+ * asrProbes.glsl
+ * Reflection probes' data, shared by the passes making them and the shading reading them.
+ * Included after asrSceneCommon.glsl. Design: doc/ayanestorm-new-renderer-probes.md.
+ *
+ * A probe's surroundings (color, normal, distance) are kept in a buffer, six faces of
+ * PROBE_FACE texels. Its light, made from them, is octahedral in its tile of one atlas:
+ * level 0 on the left, the rougher levels down its right side, each with a border texel so
+ * that filtering never crosses into a neighbor. Its diffuse light is harmonics.
+ */
+// As asrprobes.h.
+const uint PROBE_SLOTS = 64u;
+const uint PROBE_FACE = 64u;
+const uint PROBE_LIST = 32768u;
+const uint PROBE_LEVELS = 5u;
+const uint PROBE_LEVEL0 = 128u;
+const uvec2 PROBE_TILE = uvec2(192u, 128u);
+const uint PROBE_TILES_ACROSS = 8u;
+const ivec3 PROBE_GRID = ivec3(16, 16, 8);
+const float PROBE_CELL = 16.0;
+const float PROBE_RADIUS = 16.0;
+const uint PROBE_NONE = 0xFFu;
+const float PROBE_FAR = 128.0;  // metres captured
+const float PROBE_NEAR = 0.1;
+
+// GpuProbes
+layout(buffer_reference, std430) readonly buffer ProbesRef
+{
+    vec4 gridOrigin;
+    vec4 capture;       // xyz: where the probe being captured stands
+    uint64_t work;      // ProbeWorkRef
+    uint64_t unused;
+    vec4 positions[PROBE_SLOTS];
+    uint grid[16 * 16 * 8];
+};
+
+layout(buffer_reference, std430) buffer ProbeWorkRef
+{
+    uint vertexCount; // the capture's indirect draw
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+    vec4 harmonics[PROBE_SLOTS * 9u];
+    uvec2 list[PROBE_LIST]; // instance, its face at SHADOW_VIEW_SHIFT; cluster
+    uint surfaces[];        // [slot][plane][face][y][x]: color (a: 1), normal (a: emissive), distance (0: nothing there)
+};
+
+vec3 probeAxis(uint i)
+{
+    return vec3(i % 3u == 0u, i % 3u == 1u, i % 3u == 2u);
+}
+
+// A direction's place on a face: xy from -1 to 1, z how far along the face's direction.
+vec3 probeFacePlace(uint face, vec3 p)
+{
+    const uint axis = face >> 1;
+    return vec3(p[(axis + 1u) % 3u], p[(axis + 2u) % 3u], (face & 1u) != 0u ? -p[axis] : p[axis]);
+}
+
+uint probeFaceOf(vec3 d)
+{
+    const vec3 a = abs(d);
+    const uint axis = a.x >= a.y && a.x >= a.z ? 0u : a.y >= a.z ? 1u : 2u;
+    return axis * 2u + (d[axis] < 0.0 ? 1u : 0u);
+}
+
+uint probeSurfaceWord(uint slot, uint plane, uint face, uvec2 texel)
+{
+    return ((slot * 3u + plane) * 6u + face) * PROBE_FACE * PROBE_FACE + texel.y * PROBE_FACE + texel.x;
+}
+
+// The capture's texel towards a direction: its word in the first plane; planes are
+// 6 * PROBE_FACE^2 words apart.
+uint probeSurfaceAt(uint slot, vec3 d)
+{
+    const uint face = probeFaceOf(d);
+    const vec3 p = probeFacePlace(face, d);
+    const uvec2 texel = uvec2(clamp((p.xy / p.z * 0.5 + 0.5) * float(PROBE_FACE), vec2(0.0), vec2(float(PROBE_FACE) - 1.0)));
+    return probeSurfaceWord(slot, 0u, face, texel);
+}
+
+const uint PROBE_PLANE_WORDS = 6u * PROBE_FACE * PROBE_FACE;
+
+// Octahedral: the whole sphere on a square from -1 to 1.
+vec2 probeOctahedral(vec3 d)
+{
+    const vec3 n = d / (abs(d.x) + abs(d.y) + abs(d.z));
+    return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+}
+
+// A texel's direction; border texels continue over the edge, to the other half's.
+vec3 probeTexelDirection(uvec2 texel, uint size)
+{
+    vec2 p = (vec2(texel) - 0.5) / float(size - 2u) * 2.0 - 1.0;
+    if (abs(p.x) > 1.0)
+    {
+        p = vec2(sign(p.x) * (2.0 - abs(p.x)), -p.y);
+    }
+    if (abs(p.y) > 1.0)
+    {
+        p = vec2(-p.x, sign(p.y) * (2.0 - abs(p.y)));
+    }
+    return octahedralDecode(p.x, p.y);
+}
+
+uvec2 probeLevelOrigin(uint slot, uint level)
+{
+    const uvec2 tile = uvec2(slot % PROBE_TILES_ACROSS, slot / PROBE_TILES_ACROSS) * PROBE_TILE;
+    // Levels 1, 2, 3, 4 are 64, 32, 16 and 8 across, stacked.
+    return level == 0u ? tile : tile + uvec2(PROBE_LEVEL0, PROBE_LEVEL0 - (PROBE_LEVEL0 >> (level - 1u)));
+}
+
+// Where a level shows a direction, in atlas texels.
+vec2 probeLevelPlace(uint slot, uint level, vec3 d)
+{
+    const float size = float(PROBE_LEVEL0 >> level);
+    return vec2(probeLevelOrigin(slot, level)) + 1.0 + (probeOctahedral(d) * 0.5 + 0.5) * (size - 2.0);
+}

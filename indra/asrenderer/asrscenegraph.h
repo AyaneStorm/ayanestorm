@@ -88,6 +88,7 @@ enum SceneResult : ResultId
     ResultSunShadowScreen, // the maps' shadow per opaque pixel and its blur radius, blurred, read by the resolve
     ResultSunShadowBlur,   // the blur's pass along x
     ResultShadowReach,   // a word per instance: the shadow views each caster reaches (GpuSceneView::shadowReach)
+    ResultProbes,        // the reflection probes' captures, light and atlas (asrProbes.glsl)
     ResultCount
 };
 
@@ -132,6 +133,7 @@ enum ScenePass : PassId
     PassSkyViewLut,
     PassAerialLut,
     PassExposure,
+    PassProbes,        // one probe captured when one is stale, and some lit again in turn
     PassContactShadows, // towards the light through the final depth, into the sun shadow mask
     PassClassify,     // the resolve's tiles by material kind
     PassSunShadow,     // the maps' shadow per opaque pixel, over the resolve's surface and terrain tiles

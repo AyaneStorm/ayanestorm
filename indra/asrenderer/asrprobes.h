@@ -24,6 +24,46 @@ constexpr uint32_t PROBE_GRID_UP = 8;      // along z
 constexpr uint32_t PROBE_GRID_CELLS = PROBE_GRID_ACROSS * PROBE_GRID_ACROSS * PROBE_GRID_UP;
 constexpr uint32_t PROBE_NONE = 0xFF;
 
+// The GPU side, as asrProbes.glsl.
+constexpr uint32_t PROBE_SLOTS = 64;
+constexpr uint32_t PROBE_FACE = 64;       // texels across a captured cube face
+constexpr uint32_t PROBE_PLANES = 3;      // color, normal, distance: 4 bytes a texel each
+constexpr uint32_t PROBE_LIST = 32768;    // clusters a capture can draw
+constexpr uint32_t PROBE_LEVELS = 5;
+constexpr uint32_t PROBE_LEVEL0 = 128;    // texels across the sharpest reflections
+constexpr uint32_t PROBE_ATLAS_WIDTH = 8 * 192;
+constexpr uint32_t PROBE_ATLAS_HEIGHT = PROBE_SLOTS / 8 * 128;
+constexpr uint32_t PROBE_LIGHTS = 2;      // probes lit again each frame, at most, besides the one captured
+constexpr uint64_t PROBE_HARMONICS = 16;  // byte offsets in the work buffer: the draw's arguments come first
+constexpr uint64_t PROBE_LIST_OFFSET = PROBE_HARMONICS + uint64_t(PROBE_SLOTS) * 9 * 16;
+constexpr uint64_t PROBE_SURFACES = PROBE_LIST_OFFSET + uint64_t(PROBE_LIST) * 8;
+constexpr uint64_t PROBE_PLANE_BYTES = 6 * uint64_t(PROBE_FACE) * PROBE_FACE * 4;
+constexpr uint64_t PROBE_WORK_BYTES = PROBE_SURFACES + PROBE_SLOTS * PROBE_PLANES * PROBE_PLANE_BYTES;
+inline uint64_t probePlaneOffset(uint32_t slot, uint32_t plane)
+{
+    return PROBE_SURFACES + (uint64_t(slot) * PROBE_PLANES + plane) * PROBE_PLANE_BYTES;
+}
+
+// What the shaders find the probes through, written each frame: ProbesRef.
+struct GpuProbes
+{
+    float gridOrigin[4];
+    float capture[4]; // where the probe being captured stands
+    uint64_t work;    // the work buffer: draw arguments, harmonics, cluster list, captured surfaces
+    uint64_t unused;
+    float positions[PROBE_SLOTS][4];
+    uint32_t grid[PROBE_GRID_CELLS];
+};
+static_assert(sizeof(GpuProbes) == 48 + PROBE_SLOTS * 16 + PROBE_GRID_CELLS * 4, "shaders read this layout");
+
+// What a frame does to the probes.
+struct ProbeFrame
+{
+    uint32_t capture = PROBE_NONE;
+    uint32_t lights[PROBE_LIGHTS + 1] = {}; // the captured one first
+    uint32_t lightCount = 0;
+};
+
 struct Probe
 {
     bool used = false;
@@ -49,6 +89,8 @@ public:
     // is placed again, as its surroundings changed: read its position after this call.
     uint32_t nextCapture(const float camera[3]);
     void captured(uint32_t slot);
+    // A frame's work: updates, picks what to capture and light, and fills what shaders read.
+    ProbeFrame prepare(const float camera[3], uint64_t work, GpuProbes& out);
 
     const std::vector<Probe>& probes() const { return mProbes; }
     // PROBE_GRID_CELLS words of four slots, nearest the cell's middle first, PROBE_NONE past
@@ -83,6 +125,9 @@ private:
     float mRankedFrom[3] = {}; // the camera when slots were last given
     bool mCellsChanged = true;
     bool mGridStale = true;
+    uint32_t mNextLight = 0;   // the slot the next frame's lighting starts looking from
+    uint32_t mNextRefresh = 0; // the same for captures made again
+    uint32_t mQuietFrames = 0; // since the last capture
 };
 
 } // namespace asr

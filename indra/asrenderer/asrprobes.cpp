@@ -20,6 +20,7 @@ constexpr float KEEP_BIAS = 0.8f;      // a cell with a probe counts as this muc
 constexpr float THIN = 1.f;            // metres: a box thinner than this is solid, larger ones may be hollow
 constexpr float RISE_STEP = 0.5f;      // metres a probe moves up at a time, out of a solid box
 constexpr int RISE_STEPS = 16;
+constexpr uint32_t REFRESH_FRAMES = 15; // frames without a capture before one is made again
 constexpr int32_t CELL_BIAS = 1 << 20; // makes cell coordinates positive in their 21 bits
 
 int32_t cellOf(float metres)
@@ -286,6 +287,52 @@ void ProbePlacer::captured(uint32_t slot)
     mProbes[slot].captured = true;
     mProbes[slot].shown = true;
     mGridStale = true; // newly listed, or moved
+}
+
+ProbeFrame ProbePlacer::prepare(const float camera[3], uint64_t work, GpuProbes& out)
+{
+    ProbeFrame frame;
+    update(camera, PROBE_SLOTS);
+    frame.capture = nextCapture(camera);
+    // With nothing stale, captures are made again in turn: textures and LODs arrive without
+    // touching any sphere.
+    for (uint32_t i = 0; i < PROBE_SLOTS && frame.capture == PROBE_NONE && mQuietFrames >= REFRESH_FRAMES; ++i)
+    {
+        const uint32_t slot = mNextRefresh;
+        mNextRefresh = (mNextRefresh + 1) % PROBE_SLOTS;
+        if (mProbes[slot].used)
+        {
+            frame.capture = slot;
+            place(mProbes[slot]);
+        }
+    }
+    ++mQuietFrames;
+    if (frame.capture != PROBE_NONE)
+    {
+        mQuietFrames = 0;
+        captured(frame.capture);
+        buildGrid(camera);
+        frame.lights[frame.lightCount++] = frame.capture;
+        std::copy(mProbes[frame.capture].position, mProbes[frame.capture].position + 3, out.capture);
+    }
+    for (uint32_t i = 0, lit = 0; i < PROBE_SLOTS && lit < PROBE_LIGHTS; ++i)
+    {
+        const uint32_t slot = mNextLight;
+        mNextLight = (mNextLight + 1) % PROBE_SLOTS;
+        if (mProbes[slot].shown && slot != frame.capture)
+        {
+            frame.lights[frame.lightCount++] = slot;
+            ++lit;
+        }
+    }
+    std::copy(mGridOrigin, mGridOrigin + 3, out.gridOrigin);
+    out.work = work;
+    for (uint32_t slot = 0; slot < PROBE_SLOTS; ++slot)
+    {
+        std::copy(mProbes[slot].position, mProbes[slot].position + 3, out.positions[slot]);
+    }
+    std::copy(mGrid.begin(), mGrid.end(), out.grid);
+    return frame;
 }
 
 void ProbePlacer::buildGrid(const float camera[3])

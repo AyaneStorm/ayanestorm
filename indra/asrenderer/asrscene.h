@@ -930,7 +930,9 @@ struct GpuSceneView
     uint32_t retestEnd;       // entries the retest list holds
     float shadowLodTexels;    // ASRendererShadowLodTexels: a shadow twin's widest mean triangle, in texels of its finest cascade
     uint32_t shadowDue;       // a bit per cascade redrawn this frame (static and moving casters); 0 with shadowUpdate 0
-    uint32_t viewPad[1];      // the atmosphere after the view stays 16-byte aligned
+    uint32_t viewPad;
+    uint64_t probes;          // GpuProbes (asrprobes.h)
+    uint32_t viewPad2[2];     // the atmosphere after the view stays 16-byte aligned
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).
@@ -956,7 +958,8 @@ inline uint64_t resolveTilesBytes(uint32_t width, uint32_t height)
 {
     return RESOLVE_TILES_HEADER + uint64_t(RESOLVE_KINDS) * resolveTileCapacity(width, height) * 4;
 }
-static_assert(sizeof(GpuSceneView) == 1008, "shaders read this layout");
+static_assert(sizeof(GpuSceneView) == 1024, "shaders read this layout");
+static_assert(offsetof(GpuSceneView, probes) == 1008, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, shadowDirty) % 8 == 0, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, instanceLods) % 8 == 0, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, shadowViews) % 8 == 0, "std430 aligns a uint64_t to 8");

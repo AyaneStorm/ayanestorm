@@ -312,6 +312,8 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint retestEnd;      // GpuSceneView::retestEnd
     float shadowLodTexels; // GpuSceneView::shadowLodTexels
     uint shadowDue;        // GpuSceneView::shadowDue
+    uint viewPad;
+    uint64_t probes;       // ProbesRef in asrProbes.glsl
 };
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw
@@ -470,6 +472,7 @@ const uint DEBUG_VIEW_NO_CONTACT = 9u;
 const uint DEBUG_VIEW_SHADOW_CAUSE = 10u;
 const uint DEBUG_VIEW_SHADOW_PATH = 11u;
 const uint DEBUG_VIEW_CONTACT_MASK = 12u; // the contact shadow mask, white lit
+const uint DEBUG_VIEW_NO_PROBES = 13u;    // ambient and reflections from the sky alone
 
 // The sphere touches the view frustum and is nearer than the far clip.
 bool insideView(ViewRef view, vec3 center, float radius)
@@ -615,19 +618,13 @@ vec3 ambientIrradiance(vec3 normal)
 // and the ambient, raised to its set share of the sunlight (ambient[0].w, see the exposure pass).
 // Opaque surfaces and every Mac OIT layer take this one function, so a blended layer is lit
 // as what it covers. `shadow` is the sun's and the moon's share reaching the surface
-// (sunMoonShadow() in asrShadow.glsl).
-vec3 surfaceIrradiance(vec3 normal, vec2 shadow)
+// (sunMoonShadow() in asrShadow.glsl), `ambient` probeAmbient() or the sky's ambientIrradiance().
+vec3 surfaceIrradiance(vec3 ambient, vec3 normal, vec2 shadow)
 {
     ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
-    return ambientIrradiance(normal) * e.ambient[0].w
+    return ambient * e.ambient[0].w
          + e.sunLight * (max(dot(normal, e.sunDirection), 0.0) * shadow.x)
          + e.moonLight * (max(dot(normal, e.moonDirection), 0.0) * shadow.y);
-}
-
-// A diffuse surface lit: its sRGB colour as albedo, so it reflects albedo / pi of its light.
-vec3 lightSurface(vec3 srgbColor, vec3 normal, vec2 shadow)
-{
-    return srgbToLinear(srgbColor) * surfaceIrradiance(normal, shadow) * (1.0 / 3.14159265);
 }
 
 // A palette entry holds the bind shape, which can scale unevenly, so a normal follows its

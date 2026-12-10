@@ -251,6 +251,7 @@ void main()
         surface.envIntensity = material.envIntensity * specularSample.a;
         surface.emissive = fullbright ? 1.0 : 0.0; // blended: alpha is cover, never a mask
         surface.shadow = shadow;
+        findProbes(ViewRef(push.view).camera.xyz - vary_toCamera, normal);
         color.rgb = shadeLegacy(loadAtmosphere(ViewRef(push.view).atmosphere), surface, normalize(vary_toCamera));
         if (ViewRef(push.view).debugView == DEBUG_VIEW_ALPHA_MODE)
         {

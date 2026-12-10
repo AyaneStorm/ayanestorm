@@ -750,6 +750,153 @@ private:
         return true;
     }
 
+    // Reflection probes: fixed sizes, made once. Counted as Probes.
+    bool createProbes(const std::string& shaderDir, std::string& error)
+    {
+        static const MTLPixelFormat formats[PROBE_PLANES + 1] = { MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatR32Float,
+                                                                  MTLPixelFormatDepth32Float };
+        mProbeCullPipeline = createComputePipeline(shaderDir, "asrProbeCullC", error);
+        mProbeLightPipeline = mProbeCullPipeline ? createComputePipeline(shaderDir, "asrProbeLightC", error) : nil;
+        id<MTLFunction> vertex = mProbeLightPipeline ? loadFunction(shaderDir, "asrProbeV", error) : nil;
+        id<MTLFunction> fragment = vertex ? loadFunction(shaderDir, "asrProbeF", error) : nil;
+        if (!fragment)
+        {
+            return false;
+        }
+        MTLRenderPipelineDescriptor* pipeline = [MTLRenderPipelineDescriptor new];
+        pipeline.vertexFunction = vertex;
+        pipeline.fragmentFunction = fragment;
+        for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+        {
+            pipeline.colorAttachments[i].pixelFormat = formats[i];
+        }
+        pipeline.depthAttachmentPixelFormat = formats[PROBE_PLANES];
+        pipeline.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle; // the vertex picks the layer
+        NSError* failure = nil;
+        mProbePipeline = [mDevice newRenderPipelineStateWithDescriptor:pipeline error:&failure];
+        if (!mProbePipeline)
+        {
+            error = std::string("probe pipeline: ") + failure.localizedDescription.UTF8String;
+            return false;
+        }
+        mProbeWork = createSceneBuffer(PROBE_WORK_BYTES, MemoryCategory::Probes, "probes", true);
+        bool made = mProbeWork != nil;
+        for (id<MTLBuffer> __strong& view : mProbeViews)
+        {
+            view = createSceneBuffer(sizeof(GpuProbes), MemoryCategory::Staging, "probe view", true);
+            made = made && view;
+        }
+        MTLTextureDescriptor* atlas = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                         width:PROBE_ATLAS_WIDTH height:PROBE_ATLAS_HEIGHT mipmapped:NO];
+        atlas.storageMode = MTLStorageModePrivate;
+        atlas.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        mProbeAtlas = [mDevice newTextureWithDescriptor:atlas];
+        mMemoryBudget.reserveAnyway(MemoryCategory::Probes, uint64_t(PROBE_ATLAS_WIDTH) * PROBE_ATLAS_HEIGHT * 8 +
+                                                            uint64_t(PROBE_FACE) * PROBE_FACE * 6 * 4 * (PROBE_PLANES + 1));
+        for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
+        {
+            MTLTextureDescriptor* target = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[i] width:PROBE_FACE height:PROBE_FACE mipmapped:NO];
+            target.textureType = MTLTextureType2DArray;
+            target.arrayLength = 6;
+            target.storageMode = MTLStorageModePrivate;
+            target.usage = MTLTextureUsageRenderTarget;
+            mProbeTargets[i] = [mDevice newTextureWithDescriptor:target];
+            made = made && mProbeTargets[i];
+        }
+        if (!made || !mProbeAtlas)
+        {
+            error = "cannot create the reflection probes";
+            return false;
+        }
+        return true;
+    }
+
+    // One probe captured when one is due, then it and a few others lit (asrprobes.h).
+    // Only the lighting is timed: the capture's encoders would take its samples.
+    bool passProbes()
+    {
+        if (mProbeFrame.capture != PROBE_NONE)
+        {
+            id<MTLBlitCommandEncoder> clear = [mRecordCommands blitCommandEncoder];
+            [clear waitForFence:mSceneFence];
+            [clear fillBuffer:mProbeWork range:NSMakeRange(0, PROBE_HARMONICS) value:0];
+            [clear updateFence:mSceneFence];
+            [clear endEncoding];
+
+            id<MTLComputeCommandEncoder> cull = [mRecordCommands computeCommandEncoder];
+            [cull waitForFence:mSceneFence];
+            [cull setComputePipelineState:mProbeCullPipeline];
+            [cull setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [cull dispatchThreadgroups:MTLSizeMake((mSceneInstanceEnd + 63) / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [cull updateFence:mSceneFence];
+            [cull endEncoding];
+
+            MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+            {
+                pass.colorAttachments[i].texture = mProbeTargets[i];
+                pass.colorAttachments[i].loadAction = MTLLoadActionClear; // to 0: nothing there
+                pass.colorAttachments[i].clearColor = MTLClearColorMake(0, 0, 0, 0);
+                pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+            }
+            pass.depthAttachment.texture = mProbeTargets[PROBE_PLANES];
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.clearDepth = 0.0;
+            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            pass.renderTargetArrayLength = 6;
+            id<MTLRenderCommandEncoder> draw = [mRecordCommands renderCommandEncoderWithDescriptor:pass];
+            draw.label = @"probe capture";
+            [draw waitForFence:mSceneFence beforeStages:MTLRenderStageVertex];
+            [draw setRenderPipelineState:mProbePipeline];
+            [draw setDepthStencilState:mShadowDepthState]; // greater passes and writes: reversed depth's test too
+            [draw setCullMode:MTLCullModeNone];
+            [draw setFragmentBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+            [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [draw setFragmentBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mProbeWork indirectBufferOffset:0];
+            [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
+            [draw endEncoding];
+
+            id<MTLBlitCommandEncoder> copy = [mRecordCommands blitCommandEncoder];
+            [copy waitForFence:mSceneFence];
+            for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+            {
+                for (uint32_t face = 0; face < 6; ++face)
+                {
+                    [copy copyFromTexture:mProbeTargets[i] sourceSlice:face sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                               sourceSize:MTLSizeMake(PROBE_FACE, PROBE_FACE, 1) toBuffer:mProbeWork
+                        destinationOffset:probePlaneOffset(mProbeFrame.capture, i) + face * (PROBE_PLANE_BYTES / 6)
+                   destinationBytesPerRow:PROBE_FACE * 4 destinationBytesPerImage:PROBE_PLANE_BYTES / 6];
+                }
+            }
+            [copy updateFence:mSceneFence];
+            [copy endEncoding];
+        }
+        id<MTLComputeCommandEncoder> light = beginCompute();
+        [light setComputePipelineState:mProbeLightPipeline];
+        [light setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        bindSkyTables(light);
+        [light setTexture:mProbeAtlas atIndex:23];
+        for (uint32_t level = 0; level <= PROBE_LEVELS; ++level)
+        {
+            if (level > 0)
+            {
+                [light memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            const uint32_t groups = level == PROBE_LEVELS ? 1 : std::max(PROBE_LEVEL0 >> level, 8u) / 8;
+            for (uint32_t i = 0; i < mProbeFrame.lightCount; ++i)
+            {
+                mScenePush.list = mProbeFrame.lights[i];
+                mScenePush.phase = level;
+                [light setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+                [light dispatchThreadgroups:MTLSizeMake(groups, groups, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            }
+        }
+        [light updateFence:mSceneFence];
+        [light endEncoding];
+        return true;
+    }
+
     // The working map and the static cache, mWantedShadowSize across; remade when that
     // changes, and then nothing is cached: the fit redraws every cascade (mShadowReset).
     bool ensureSunShadow()
@@ -826,7 +973,7 @@ private:
         mVisibilityPipeline = createVisibilityPipeline(visibilityVertex, visibilityFragment, error);
         mMaskedPipeline = createVisibilityPipeline(maskedVertex, maskedFragment, error);
         if (!mVisibilityPipeline || !mMaskedPipeline || !createMacOITPipelines(shaderDir, error) || !createSky(shaderDir, error) ||
-            !createShadows(shaderDir, error))
+            !createShadows(shaderDir, error) || !createProbes(shaderDir, error))
         {
             return false;
         }
@@ -1392,6 +1539,7 @@ private:
             [draw setFragmentTexture:mSky.skyView atIndex:17]; // shiny layers reflect the sky
             [draw setFragmentTexture:mSky.aerial atIndex:18];
             [draw setFragmentTexture:mSunShadow atIndex:20]; // asrShadow.glsl
+            [draw setFragmentTexture:mProbeAtlas atIndex:24]; // asrProbeLighting.glsl
         }
         for (uint32_t kind = SCENE_BLENDED_KIND; kind < SCENE_KINDS; ++kind)
         {
@@ -1987,6 +2135,8 @@ private:
         view.lodProposals = view.instanceLods + uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.shadowReach = view.instanceLods + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = addressOf(mContactShadows);
+        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, addressOf(mProbeWork), *static_cast<GpuProbes*>(mProbeViews[slot].contents));
+        view.probes = addressOf(mProbeViews[slot]);
         fillShadowView(view, mShadowCascades, mShadowSize, mShadowDistance, addressOf(mShadowViews), addressOf(mShadowLists));
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
@@ -2356,6 +2506,7 @@ private:
         [resolve setTexture:mSceneColorTarget atIndex:9];
         [resolve setTexture:mSunShadow atIndex:20]; // asrShadow.glsl, for debug views 8 and 11
         [resolve setTexture:mSunShadowScreen atIndex:21]; // the blurred shadow (asrSunShadowBlurC.glsl)
+        [resolve setTexture:mProbeAtlas atIndex:24]; // asrProbeLighting.glsl
         bindSkyTables(resolve); // the background
         // Each kind writes only its own pixels, so the dispatches need nothing between them.
         for (uint32_t kind = 0; kind < RESOLVE_KINDS; ++kind)
@@ -2443,6 +2594,7 @@ private:
                 return phase == SKIN_AUDIT && !mGraph.isRunning(PassAuditCull) ? true : passSkin(phase);
             });
         }
+        mGraph.setBody(PassProbes, [this]() { return passProbes(); });
         mGraph.setBody(PassShadowFit, [this]() { return passShadowFit(); });
         mGraph.setBody(PassShadowDemand, [this]()
         {
@@ -3763,6 +3915,15 @@ private:
     id<MTLTexture> mSunShadowBlur = nil;   // the blur's pass along x
     id<MTLComputePipelineState> mSunShadowPipelines[2] = {}; // surface and terrain tiles (asrSunShadowSurfaceC, asrSunShadowTerrainC)
     id<MTLComputePipelineState> mSunShadowBlurPipeline = nil;
+    // Reflection probes (asrprobes.h, asrProbes.glsl).
+    id<MTLBuffer> mProbeWork = nil;
+    id<MTLBuffer> mProbeViews[FRAMES_IN_FLIGHT] = {}; // GpuProbes, per slot
+    id<MTLTexture> mProbeAtlas = nil;                 // every probe's reflections
+    id<MTLTexture> mProbeTargets[PROBE_PLANES + 1] = {}; // the one capture being drawn, six layers: its planes, then depth
+    id<MTLComputePipelineState> mProbeCullPipeline = nil;
+    id<MTLRenderPipelineState> mProbePipeline = nil;
+    id<MTLComputePipelineState> mProbeLightPipeline = nil;
+    ProbeFrame mProbeFrame;
     id<MTLBuffer> mShadowDirty[FRAMES_IN_FLIGHT] = {};
     id<MTLTexture> mSunShadow = nil;   // the working map, a layer per cascade
     id<MTLTexture> mShadowCache = nil; // static casters alone, kept between frames

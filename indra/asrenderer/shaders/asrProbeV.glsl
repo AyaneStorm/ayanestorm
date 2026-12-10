@@ -1,0 +1,56 @@
+/**
+ * asrProbeV.glsl
+ * A probe's capture: asrProbeCullC.glsl's clusters, each entry on its cube face's layer.
+ */
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_ARB_shader_viewport_layer_array : require
+#include "asrSceneCommon.glsl"
+#include "asrProbes.glsl"
+
+layout(location = 0) out vec2 vary_uv;
+layout(location = 1) out vec3 vary_normal;
+layout(location = 2) out vec3 vary_fromProbe;
+layout(location = 3) flat out uint vary_material;
+layout(location = 4) out vec2 vary_region; // terrain: region metres
+
+void main()
+{
+    ProbesRef probes = ProbesRef(ViewRef(push.view).probes);
+    ProbeWorkRef work = ProbeWorkRef(probes.work);
+    const uvec2 entry = work.list[uint(gl_InstanceIndex)];
+    const uint face = entry.x >> SHADOW_VIEW_SHIFT;
+    const Instance instance = InstancesRef(push.instances).items[entry.x & SHADOW_INSTANCE_MASK];
+    const Cluster cluster = ClustersRef(push.clusters).items[entry.y];
+    const uint triangle = uint(gl_VertexIndex) / 3u;
+    gl_Layer = int(face);
+    vary_uv = vec2(0.0);
+    vary_normal = vec3(0.0, 0.0, 1.0);
+    vary_fromProbe = vec3(1.0);
+    vary_material = instance.material;
+    vary_region = vec2(0.0);
+    if (triangle >= cluster.triangles)
+    {
+        gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    const uint vertex = clusterIndex(cluster.indices, uint(gl_VertexIndex));
+    const vec3 packed = packedPosition(cluster.positions, vertex);
+    vary_fromProbe = transformPoint(instance.rows, packed) - probes.capture.xyz;
+    const vec3 p = probeFacePlace(face, vary_fromProbe);
+    gl_Position = vec4(p.xy, PROBE_NEAR, p.z); // reversed depth, as every scene pass
+
+    const Material material = MaterialsRef(push.materials).items[instance.material];
+    WordsRef attributes = WordsRef(cluster.attributes);
+    vary_normal = worldNormalOf(instance, attributeNormal(attributes.words[vertex * 4u]));
+    const vec2 faceUV = vertexFaceUV(material, attributes, vertex, packed);
+    if (material.mapping == MATERIAL_TERRAIN)
+    {
+        vary_uv = faceUV;
+        vary_region = (packed * material.planarScale + material.planarOffset).xy;
+    }
+    else
+    {
+        vary_uv = vec2(dot(material.uvRow0, vec3(faceUV, 1.0)), dot(material.uvRow1, vec3(faceUV, 1.0)));
+    }
+}
