@@ -113,9 +113,17 @@ void main()
     if (t == 0u)
     {
         const Atmosphere a = loadAtmosphere(view.atmosphere);
+        // A light casts as long as any of its disc is up, for that part still lights surfaces
+        // (lightAboveHorizon()): cut at its centre, the setting sun shone through buildings
+        // down to -3 degrees, and lower from a skybox, whose horizon dips (user, 10 December
+        // 2026). Once the centre has set, the shadows stay those of a light on the horizon.
+        const vec3 from = atmosphereCamera(a);
+        const bool sunUp = lightAboveHorizon(a, from, a.sunDirection, acos(clamp(a.sunCosRadius, -1.0, 1.0))) > 1e-4; // past rounding
+        const bool moonUp = lightAboveHorizon(a, from, a.moonDirection, a.moonAngularRadius) > 1e-4;
         const uint light = cascades == 0u ? SHADOW_LIGHT_NONE
-                         : a.sunDirection.z > 0.0 ? SHADOW_LIGHT_SUN : a.moonDirection.z > 0.0 ? SHADOW_LIGHT_MOON : SHADOW_LIGHT_NONE;
-        const vec3 real = normalize(light == SHADOW_LIGHT_MOON ? a.moonDirection : a.sunDirection);
+                         : sunUp ? SHADOW_LIGHT_SUN : moonUp ? SHADOW_LIGHT_MOON : SHADOW_LIGHT_NONE;
+        const vec3 source = light == SHADOW_LIGHT_MOON ? a.moonDirection : a.sunDirection;
+        const vec3 real = normalize(vec3(source.xy, max(source.z, 0.005)));
         const vec4 cached = shadows.cachedLight;
         const bool moved = uint(cached.w) != light || dot(real, cached.xyz) < view.shadowLightStep;
         if (moved)

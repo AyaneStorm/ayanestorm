@@ -77,3 +77,24 @@ EEP's 2D clouds must do both too, not only the volumetric tier.
 Count and size follow `RenderReflectionProbeCount` and `RenderReflectionProbeResolution`, within the budget's Probes category.
 
 **Not in this step:** screen-space reflections (off at every quality notch) and mirrors.
+
+## Build plan (10 December 2026, no code yet)
+
+Written after reading the scene graph and the shadow path. Vulkan and Metal in one change, checked in `asrenderer_test`.
+
+**Batch A: capture, relight, read; automatic probes only**
+
+1. **Images** (cube arrays, one slot per probe): base colour `rgba8` (alpha: emissive, 1 hit marker in the distance instead), normal, distance `r16f`, radiance `rgba16f` or `r11g11b10f` with mips. One 6-layer depth image, shared: capture is one probe at a time.
+2. **Capture cull, `asrProbeCullC.glsl`:** its own small compute, not a phase of `asrSceneCullC.glsl`. Over all instances: skip blended, HUD, skinned, bound, moving and twins; take the LOD for the probe's texel size; test each cluster's sphere against the six faces; append (instance with the face in its top bits as `SHADOW_VIEW_SHIFT` does, cluster). One list, one indirect draw at 64 triangles, no back-face culling. Entries past the room are counted and logged.
+3. **Capture draw, `asrProbeV/F.glsl`:** layered like the shadow draws (`gl_Layer`), attributes and material read like `asrSceneMacOITVertex.glsl`; the fragment writes the surface straight to the images, discarding masked holes. No visibility buffer, no resolve.
+4. **Relight, `asrProbeLightC.glsl`:** per texel: hit point from the distance, sun shadow from the cascades (lit past them), `surfaceIrradiance()`, emissive added; no hit shows `environmentSky()`. Then mips and the order-2 harmonics into a per-probe buffer, in the layout of `GpuExposure::ambient`.
+5. **Budget per frame:** one capture, and a fixed number of relights in turn (constant cost, the day cycle is slow). Newly captured probes are relit at once.
+6. **Reading, in `asrSceneLighting.glsl`:** a camera-centred grid of 16 m cells holding up to four probe slots each, built on the CPU; blended by distance to the probe's edge, the sky where none covers. `ambientIrradiance()` and `environmentSky()` users in `shadeLegacy()` and `lightSurface()` go through the one function, so opaque, terrain and Mac OIT agree.
+7. **Placement:** 16 m cells near the camera that hold static instances, nearest first, moved up out of the boxes they start in.
+8. **Recapture:** the static-change spheres the shadows already collect (`shadowDirty`) mark the probes they touch.
+
+**Batch B: manual probes** from the viewer's objects (sphere or box, ambiance, parallax box), and the `RenderReflectionProbe*` preferences.
+
+**Ambient level:** `ASRendererAmbientLevel` scales the sky's ambient before probes; the probe's harmonics must be scaled by the same factor, or entering a probe changes the brightness the user tuned (0.5).
+
+**Tests:** city run with probes against without; a closed room (must lose the sky's reflection); self-test of the grid and slot assignment.

@@ -267,7 +267,7 @@ Every graphics slider is checked against what GL does with it and replicated whe
 - **Reordered 26 November 2026 (user):** after step 2's legacy materials, LL's built-in bump maps, then shadows (step 4), then the probes study and probes (step 7), and only then PBR (step 2's batch 3). Legacy shading follows OpenGL line for line, but OpenGL multiplies its sun highlight by the shadow and takes both environment terms from reflection probes and screen-space reflections. With the sky alone (OpenGL's own path with probes off), tiles, bricks and hair shone like metal at sunset. PBR depends on the environment even more, so it is built once against real shadows and probes. Cost: PBR faces keep their base colour only until then. Debug views 6 (no environment terms) and 7 (no highlights) compare the two terms meanwhile.
 - **Local lights placed 26 November 2026 (user):** sun and moon cascades, then local lights (step 3) with the shadow atlas, then probes, then PBR. Shadows are finished in one go, while the shadow view array is fresh.
 
-- **Reordered 10 December 2026 (user):** ambient level, then probes (step 7), ambient occlusion, local lights (step 3), PBR. Study: [ayanestorm-new-renderer-probes.md](ayanestorm-new-renderer-probes.md).
+- **Reordered 10 December 2026 (user):** ambient level, then probes (step 7), ambient occlusion, local lights (step 3), PBR, then water (step 6), which reads all of them. Study: [ayanestorm-new-renderer-probes.md](ayanestorm-new-renderer-probes.md).
 
 - 1 before 2: lighting reads the sky's results.
 - 2 before 3: local lights use the same material and light functions.
