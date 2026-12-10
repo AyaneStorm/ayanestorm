@@ -45,7 +45,7 @@ layout(buffer_reference, std430) buffer ProbeWorkRef
     uint instanceCount;
     uint firstVertex;
     uint firstInstance;
-    vec4 harmonics[PROBE_SLOTS * 9u];
+    uvec2 harmonics[PROBE_SLOTS * 9u]; // rgb as half floats: every pixel reads them, so half the bytes
     vec2 depths[PROBE_SLOTS * PROBE_DEPTH * PROBE_DEPTH]; // octahedral, with a border: the blurred distance and its square's
     uvec2 list[PROBE_LIST]; // instance, its face at SHADOW_VIEW_SHIFT; cluster
     uint surfaces[];        // [slot][plane][face][y][x]: color (a: the sun's and moon's light reaching it, 4 bits each), normal (a: emissive), distance (0: nothing there)

@@ -162,7 +162,8 @@ void harmonics(ProbeWorkRef work, uint slot)
     {
         // Radiance to irradiance, per band (Ramamoorthi and Hanrahan 2001).
         const float band = b == 0 ? ATMOSPHERE_PI : b < 4 ? 2.0 * ATMOSPHERE_PI / 3.0 : ATMOSPHERE_PI / 4.0;
-        work.harmonics[slot * 9u + uint(b)] = vec4(sums[b] * (band * 4.0 * ATMOSPHERE_PI / total), 0.0);
+        const vec3 light = clamp(sums[b] * (band * 4.0 * ATMOSPHERE_PI / total), vec3(-65000.0), vec3(65000.0));
+        work.harmonics[slot * 9u + uint(b)] = uvec2(packHalf2x16(light.rg), packHalf2x16(vec2(light.b, 0.0)));
     }
 }
 

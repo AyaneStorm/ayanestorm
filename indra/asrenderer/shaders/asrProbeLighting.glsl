@@ -12,16 +12,16 @@ const float PROBE_BEHIND_START = 0.3; // metres past what a probe sees that its 
 // Reflections: the cells' blend weight from which probes replace the sky wholly. Low, so that
 // metal indoors does not show the sky through the walls.
 const float PROBE_FULL = 0.1;
-// Ambient: the probes' part of the weight of all eight cells, those without a probe counting
+// Ambient: the probes' part of the weight of all the cells blended, those without a probe counting
 // as open sky, from which they replace the sky wholly; and the least that weight counts for.
 const float PROBE_COVER = 0.5;
 const float PROBE_COVER_LEAST = 0.2;
 
 const uint PROBE_MANUAL_MOST = 4u; // manual probes at a point
 
-uint gProbeSlots[8u + PROBE_MANUAL_MOST]; // manual ones first
-float gProbeShares[8u + PROBE_MANUAL_MOST]; // of the reflections
-float gProbeAmbientShares[8u + PROBE_MANUAL_MOST];
+uint gProbeSlots[4u + PROBE_MANUAL_MOST]; // manual ones first
+float gProbeShares[4u + PROBE_MANUAL_MOST]; // of the reflections
+float gProbeAmbientShares[4u + PROBE_MANUAL_MOST];
 uint gProbeCount = 0u;
 uint gProbeManual = 0u; // how many are manual
 vec3 gProbePoint;
@@ -129,20 +129,29 @@ void findProbes(vec3 point, vec3 normal)
         gProbeSkyAmbient = 0.0;
         return;
     }
-    // Blended between the eight cells around, by the distance to their middles, so nothing
-    // jumps where a cell ends.
+    // Blended between four of the eight cells around, the corners of the tetrahedron the point
+    // is in: from the low corner to the high one, along the axes by how far along them the
+    // point is. Nothing jumps where a cell ends, and it costs half of all eight.
     const vec3 place = (point - probes.gridOrigin.xyz) / PROBE_CELL - 0.5;
     const ivec3 low = ivec3(floor(place));
     const vec3 part = place - vec3(low);
+    const uint most = part.x >= part.y && part.x >= part.z ? 0u : part.y >= part.z ? 1u : 2u;
+    const uint least = part.z <= part.x && part.z <= part.y ? 2u : part.y <= part.x ? 1u : 0u;
+    // All equal: most is 0 and least 2. Otherwise they differ, and the third axis is left.
+    const uint middle = 3u - most - least;
+    const vec4 cornerShares = vec4(1.0 - part[most], part[most] - part[middle], part[middle] - part[least], part[least]);
+    ivec3 corner = ivec3(0);
     ProbeWorkRef work = ProbeWorkRef(probes.work);
     float total = 0.0; // the probes' weight
     float whole = 0.0; // every cell's, had it a probe seeing the point
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 4; ++i)
     {
-        const ivec3 corner = ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        if (i > 0)
+        {
+            corner[i == 1 ? most : i == 2 ? middle : least] = 1;
+        }
         const ivec3 cell = low + corner;
-        const vec3 shares = mix(1.0 - part, part, vec3(corner));
-        float share = shares.x * shares.y * shares.z;
+        float share = cornerShares[i];
         if (share <= 0.0)
         {
             continue;
@@ -228,7 +237,8 @@ vec3 probeAmbient(vec3 normal)
         vec3 light = vec3(0.0);
         for (uint b = 0u; b < 9u; ++b)
         {
-            light += work.harmonics[gProbeSlots[i] * 9u + b].rgb * y[b];
+            const uvec2 packed = work.harmonics[gProbeSlots[i] * 9u + b];
+            light += vec3(unpackHalf2x16(packed.x), unpackHalf2x16(packed.y).x) * y[b];
         }
         ambient += max(light, vec3(0.0)) * gProbeAmbientShares[i];
     }

@@ -139,6 +139,8 @@ Open: 'render rate holds during the stall' fails on the Mac in every run, someti
 - Left out: worn probes, mirrors, the dynamic flag (avatars are never captured).
 - `RenderReflectionProbeLevel` (0 none, 1 and 2 manual only, 3 all), `RenderReflectionProbeDetail` (-1 none) and `RenderReflectionProbeCount` (64 at most) are followed. `RenderReflectionProbeResolution` is not: it goes with specular filtering, at PBR.
 
+**Batch B in the viewer (10 December 2026):** a box probe works. In a crowded place probes cost 65 against 73 FPS, GPU time 1.9 ms: 1.27 in the resolve, 0.28 in Mac OIT, 0.30 capturing and relighting. Written since, to cut the first two: four cells blended instead of eight (the tetrahedron around the point), harmonics as half floats (72 bytes a probe instead of 144).
+
 **Ambient level:** `ASRendererAmbientLevel` scales the sky's ambient before probes; the probe's harmonics must be scaled by the same factor, or entering a probe changes the brightness the user tuned (0.5).
 
 **Tests:** city run with probes against without; a closed room (must lose the sky's reflection); self-test of the grid and slot assignment.

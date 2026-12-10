@@ -39,7 +39,7 @@ constexpr uint32_t PROBE_ATLAS_HEIGHT = PROBE_SLOTS / 8 * 128;
 constexpr uint32_t PROBE_LIGHTS = 4;      // probes lit again each frame, at most, besides the one captured
 constexpr uint64_t PROBE_HARMONICS = 16;  // byte offsets in the work buffer: the draw's arguments come first
 constexpr uint32_t PROBE_DEPTH = 16;      // texels across a probe's blurred distances, 8 bytes each
-constexpr uint64_t PROBE_LIST_OFFSET = PROBE_HARMONICS + uint64_t(PROBE_SLOTS) * (9 * 16 + PROBE_DEPTH * PROBE_DEPTH * 8);
+constexpr uint64_t PROBE_LIST_OFFSET = PROBE_HARMONICS + uint64_t(PROBE_SLOTS) * (9 * 8 + PROBE_DEPTH * PROBE_DEPTH * 8);
 constexpr uint64_t PROBE_SURFACES = PROBE_LIST_OFFSET + uint64_t(PROBE_LIST) * 8;
 constexpr uint64_t PROBE_PLANE_BYTES = 6 * uint64_t(PROBE_FACE) * PROBE_FACE * 4;
 constexpr uint32_t PROBE_SHADOW_MAPS = 2;   // the sun's and the moon's, one pair for all probes
@@ -130,7 +130,7 @@ public:
     ProbeFrame prepare(const float camera[3], const float sun[3], const float moon[3], uint64_t work, GpuProbes& out);
 
     const std::vector<Probe>& probes() const { return mProbes; }
-    // Each cell's slot, PROBE_NONE without one; x varies fastest. Shaders blend the eight
+    // Each cell's slot, PROBE_NONE without one; x varies fastest. Shaders blend four of the eight
     // cells around a point. The first cell starts at gridOrigin(), in metres.
     const std::vector<uint32_t>& grid() const { return mGrid; }
     // Each cell's manual probes, a bit per slot.
