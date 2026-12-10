@@ -105,6 +105,9 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("sun shadow blur", ResultScope::Persistent); // scratch, written and read inside its pass
     graph.addResult("shadow reach", ResultScope::Frame);
     graph.addResult("probes", ResultScope::Persistent);
+    graph.addResult("surface normals", ResultScope::Frame);
+    graph.addResult("ambient occlusion", ResultScope::Frame);
+    graph.addResult("ambient occlusion blur", ResultScope::Persistent); // scratch, written and read inside its pass
 
     // The group passes read their dispatch size from the counts, so they take the draw
     // arguments as Indirect too.
@@ -285,11 +288,19 @@ void declareSceneGraph(FrameGraph& graph)
                                   { ResultExposure, ComputeRead },
                                   { ResultShadowViews, ComputeRead },
                                   { ResultSunShadow, ComputeRead },
-                                  { ResultSunShadowScreen, ComputeWrite } });
+                                  { ResultSunShadowScreen, ComputeWrite },
+                                  { ResultSurfaceNormals, ComputeWrite } });
     graph.addPass("sun shadow blur", { { ResultDepth, ComputeRead | Keep },
                                        { ResultSunShadowScreen, ComputeRead | ComputeWrite | Keep },
                                        { ResultSunShadowBlur, ComputeRead | ComputeWrite | Keep } }); // read back inside the pass, after its own barrier
+    // Measured, then blurred along x and y with a barrier between; nothing with it off.
+    graph.addPass("ambient occlusion", { { ResultDepth, ComputeRead | Keep },
+                                         { ResultDepthPyramid, ComputeRead },
+                                         { ResultSurfaceNormals, ComputeRead },
+                                         { ResultAmbientOcclusion, ComputeWrite },
+                                         { ResultAmbientOcclusionBlur, ComputeRead | ComputeWrite | Keep } });
     graph.addPass("resolve", { { ResultSceneData, ComputeRead },
+                               { ResultAmbientOcclusion, ComputeRead },
                                { ResultProbes, ComputeRead },
                                { ResultSunShadowMask, ComputeRead },
                                { ResultSunShadowScreen, ComputeRead },

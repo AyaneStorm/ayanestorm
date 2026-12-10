@@ -99,6 +99,27 @@ struct SkyInput
     float probeAmbient = 0.5f;
     uint32_t probeCount = 64;   // reflection probes at most (RenderReflectionProbeCount)
     bool probeAutomatic = true; // beside those objects are (RenderReflectionProbeLevel)
+    // Ambient occlusion (asrAmbientOcclusionC.glsl). Its quality: hemisphere slices and samples
+    // each way along one, the blur's reach in cells (a multiple of 2, 0 for none), and whether
+    // a cell is 2 pixels wide. No slices: off.
+    uint32_t aoSlices = 0;
+    uint32_t aoSteps = 4;
+    uint32_t aoBlur = 4;
+    bool aoHalf = true;
+    float aoRadius = 1.7f;    // metres (RenderGTAORadius)
+    float aoPower = 2.2f;     // RenderGTAOFinalValuePower
+    float aoThickness = 0.6f; // metres an occluder is deep (ASVBAOThickness)
+    // GpuSceneView::aoLayout, 0 for off.
+    uint32_t aoLayout() const
+    {
+        return aoSlices == 0 ? 0 : (aoSlices & 0xFFu) | (aoSteps & 0xFFu) << 8 | (aoBlur & 0xFFu) << 16 | (aoHalf ? AO_HALF : 0u);
+    }
+    static constexpr uint32_t AO_HALF = 1u << 24;
+    // The occlusion's cells across `pixels` pixels of the view; 1 when off, as shaders always name an image.
+    static uint32_t aoCells(uint32_t layout, uint32_t pixels)
+    {
+        return layout == 0 ? 1 : (layout & AO_HALF) != 0 ? (pixels + 1) / 2 : pixels;
+    }
 
     // The sun and moon as images, each a square facing the camera, `up` its top edge in the
     // world. The air in front dims them and the planet hides them. Without an image a disc

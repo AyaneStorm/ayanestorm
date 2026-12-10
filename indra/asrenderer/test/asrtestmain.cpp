@@ -4194,6 +4194,13 @@ int main(int argc, char** argv)
         {
             sSky.probeAmbient = std::stof(argv[++i]); // after --sky
         }
+        else if (arg == "--ao" && i + 1 < argc)
+        {
+            // After --sky: RenderGTAOQuality as asrviewer.cpp maps it, 0 off.
+            const int quality = std::stoi(argv[++i]);
+            sSky.aoSlices = quality <= 0 ? 0 : quality == 1 ? 3 : quality == 4 ? 9 : 4;
+            sSky.aoHalf = quality < 3;
+        }
         else if (arg == "--edge-aa")
         {
             sTone.edgeAA = true;

@@ -398,6 +398,23 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     static LLCachedControl<U32> probeCount(gSavedSettings, "RenderReflectionProbeCount", 256);
     sky.probeCount = probeLevel() > 0 && probeDetail() >= 0 ? probeCount() : 0;
     sky.probeAutomatic = probeLevel() > 2;
+    // Ambient occlusion: the visibility bitmask for every technique. 0, the default, is cheap
+    // and leaves RenderGTAOQuality alone: the preferences hide that one then, at its highest.
+    static LLCachedControl<bool> aoOn(gSavedSettings, "RenderDeferredSSAO", true);
+    static LLCachedControl<S32> aoTechnique(gSavedSettings, "RenderAOTechnique", 0);
+    static LLCachedControl<S32> aoQuality(gSavedSettings, "RenderGTAOQuality", 4);
+    static LLCachedControl<S32> aoDenoise(gSavedSettings, "RenderGTAODenoisePasses", 2);
+    static LLCachedControl<F32> aoRadius(gSavedSettings, "RenderGTAORadius", 1.7f);
+    static LLCachedControl<F32> aoPower(gSavedSettings, "RenderGTAOFinalValuePower", 2.2f);
+    static LLCachedControl<F32> aoThickness(gSavedSettings, "ASVBAOThickness", 0.6f);
+    const bool aoBasic = aoTechnique() == 0;
+    const S32 quality = aoBasic ? 1 : llclamp(S32(aoQuality()), 1, 4);
+    sky.aoSlices = !aoOn() ? 0 : quality == 1 ? 3 : quality == 4 ? 9 : 4;
+    sky.aoHalf = quality < 3;
+    sky.aoBlur = 2 * (aoBasic ? 2 : llclamp(S32(aoDenoise()), 0, 3)); // cells, a multiple of 2
+    sky.aoRadius = llclamp(F32(aoRadius()), 0.05f, 10.f);
+    sky.aoPower = llclamp(F32(aoPower()), 0.1f, 10.f);
+    sky.aoThickness = aoTechnique() == 1 ? 10000.f : llmax(F32(aoThickness()), 0.01f); // endless: GTAO
 
     // The sun's image at OpenGL's size, which EEP skies were made against: llvosky.cpp's sun
     // square reaches HEAVENLY_BODY_FACTOR x SUN_DISK_RADIUS (0.5) x sun_scale of its distance

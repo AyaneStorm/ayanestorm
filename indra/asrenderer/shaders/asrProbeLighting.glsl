@@ -27,6 +27,8 @@ uint gProbeManual = 0u; // how many are manual
 vec3 gProbePoint;
 float gProbeSky = 1.0; // the sky's share of the reflections
 float gProbeSkyAmbient = 1.0; // and of the ambient
+bool gProbeInBox = false; // in a manual box, whose walls keep the sky out
+float gAmbientOcclusion = 1.0; // the ambient's share reaching the point past what is near it: set by the resolve
 
 // How much of a point, `distance` metres from a probe, it can see, from the blurred distances
 // around that direction and their spread (Chebyshev's bound, as in dynamic diffuse global
@@ -63,7 +65,8 @@ float findManualProbes(ProbesRef probes, vec3 point)
     uvec2 left = probes.manual[(cell.z * PROBE_GRID.y + cell.y) * PROBE_GRID.x + cell.x];
     float total = 0.0;
     float cover = 0.0;
-    while ((left.x | left.y) != 0u && gProbeCount < PROBE_MANUAL_MOST)
+    uint boxes = 0u; // a bit per entry taken that is a box
+    while ((left.x | left.y) != 0u)
     {
         const uint word = left.x != 0u ? 0u : 1u;
         const uint slot = word * 32u + uint(findLSB(left[word]));
@@ -71,6 +74,11 @@ float findManualProbes(ProbesRef probes, vec3 point)
         const vec4 at = vec4(point, 1.0);
         const vec3 q = vec3(dot(probes.volumes[slot * 4u], at), dot(probes.volumes[slot * 4u + 1u], at), dot(probes.volumes[slot * 4u + 2u], at));
         const vec4 kind = probes.volumes[slot * 4u + 3u];
+        const bool full = gProbeCount == PROBE_MANUAL_MOST;
+        if (full && (kind.x != PROBE_BOX || bitCount(boxes) == int(PROBE_MANUAL_MOST)))
+        {
+            continue; // past the most, only a box still counts, in a sphere's place
+        }
         float share;
         if (kind.x == PROBE_BOX)
         {
@@ -92,12 +100,23 @@ float findManualProbes(ProbesRef probes, vec3 point)
             share = min(2.0 - 2.0 * d, 1.0) / max(d * kind.z, 0.001);
             cover += share * max(kind.z, 1.0) * 4.0;
         }
-        gProbeSlots[gProbeCount] = slot;
-        gProbeShares[gProbeCount] = share;
-        gProbeAmbientShares[gProbeCount] = kind.y;
-        ++gProbeCount;
+        uint entry = gProbeCount;
+        if (full)
+        {
+            entry = uint(findLSB(~boxes));
+            total -= gProbeShares[entry];
+        }
+        else
+        {
+            ++gProbeCount;
+        }
+        boxes |= kind.x == PROBE_BOX ? 1u << entry : 0u;
+        gProbeSlots[entry] = slot;
+        gProbeShares[entry] = share;
+        gProbeAmbientShares[entry] = kind.y;
         total += share;
     }
+    gProbeInBox = boxes != 0u;
     cover = min(cover, 1.0);
     for (uint i = 0u; i < gProbeCount; ++i)
     {
@@ -113,6 +132,7 @@ void findProbes(vec3 point, vec3 normal)
 {
     gProbeCount = 0u;
     gProbeManual = 0u;
+    gProbeInBox = false;
     gProbePoint = point;
     gProbeSky = 1.0;
     gProbeSkyAmbient = 1.0;
@@ -225,9 +245,9 @@ vec3 probeAmbient(vec3 normal)
     const vec3 sky = ambientIrradiance(normal);
     if (gProbeCount == 0u || view.debugView == DEBUG_VIEW_NO_PROBE_AMBIENT)
     {
-        return sky;
+        return sky * gAmbientOcclusion;
     }
-    ExposureRef e = ExposureRef(view.exposure);
+    ExposureRef e= ExposureRef(view.exposure);
     ProbeWorkRef work = ProbeWorkRef(ProbesRef(view.probes).work);
     float y[9];
     shBasis(normal, y);
@@ -246,7 +266,12 @@ vec3 probeAmbient(vec3 normal)
     // by hand) keeps its brightness on screen, where its old light would flash.
     ambient = sky * gProbeSkyAmbient + ambient / max(e.exposure, 1e-20);
     // Where that is darker than the open sky, a share of the sky's is kept: ASRendererProbeAmbient.
-    return max(ambient, mix(ambient, sky, e.ambient[1].w));
+    // Not in a box: its creator placed it to say what light the room has.
+    if (!gProbeInBox)
+    {
+        ambient = max(ambient, mix(ambient, sky, e.ambient[1].w));
+    }
+    return ambient * gAmbientOcclusion;
 }
 
 // The probes' radiance towards `direction`, `sky` being the sky's.

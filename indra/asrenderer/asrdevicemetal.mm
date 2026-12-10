@@ -1010,7 +1010,8 @@ private:
         mSunShadowPipelines[0] = createComputePipeline(shaderDir, "asrSunShadowSurfaceC", error);
         mSunShadowPipelines[1] = createComputePipeline(shaderDir, "asrSunShadowTerrainC", error);
         mSunShadowBlurPipeline = createComputePipeline(shaderDir, "asrSunShadowBlurC", error);
-        if (!mSunShadowPipelines[0] || !mSunShadowPipelines[1] || !mSunShadowBlurPipeline)
+        mAmbientOcclusionPipeline = createComputePipeline(shaderDir, "asrAmbientOcclusionC", error);
+        if (!mSunShadowPipelines[0] || !mSunShadowPipelines[1] || !mSunShadowBlurPipeline || !mAmbientOcclusionPipeline)
         {
             return false; // the pipeline said why
         }
@@ -1988,13 +1989,40 @@ private:
         }
     }
 
+    // The size the ambient occlusion's targets have: 0 off, 1 whole, 2 half.
+    static uint32_t aoSize(uint32_t layout)
+    {
+        return layout == 0 ? 0 : (layout & SkyInput::AO_HALF) != 0 ? 2 : 1;
+    }
+
+    // Ambient occlusion's targets, one texel each while it is off.
+    bool recreateOcclusionTargets()
+    {
+        mMemoryBudget.release(MemoryCategory::RenderTargets, mAOBytes);
+        mSceneTargetBytes -= mAOBytes;
+        const uint64_t before = mSceneTargetBytes;
+        const uint32_t width = mAOLayout == 0 ? 1 : mSceneWidth;
+        const uint32_t height = mAOLayout == 0 ? 1 : mSceneHeight;
+        const uint32_t across = SkyInput::aoCells(mAOLayout, mSceneWidth);
+        const uint32_t down = SkyInput::aoCells(mAOLayout, mSceneHeight);
+        mSurfaceNormals = createTarget(MTLPixelFormatRG8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 2, "surface normals");
+        mAmbientOcclusion = createTarget(MTLPixelFormatR8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, across, down, 1, "ambient occlusion");
+        mAmbientOcclusionBlur = createTarget(MTLPixelFormatR8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, across, down, 1, "ambient occlusion blur");
+        mAOBytes = mSceneTargetBytes - before;
+        return mSurfaceNormals && mAmbientOcclusion && mAmbientOcclusionBlur;
+    }
+
     // Command buffers keep what they use alive, so the old targets can go at once.
     bool ensureSceneTargets(uint32_t width, uint32_t height)
     {
+        const uint32_t layout = mRecordSky.aoLayout();
+        const bool sameOcclusion = mAmbientOcclusion && aoSize(mAOLayout) == aoSize(layout);
+        mAOLayout = layout;
         if (mSceneWidth == width && mSceneHeight == height)
         {
-            return true;
+            return sameOcclusion || recreateOcclusionTargets();
         }
+        mAOBytes = 0; // released below with the rest
         mMemoryBudget.release(MemoryCategory::RenderTargets, mSceneTargetBytes);
         mSceneTargetBytes = 0;
         mSceneWidth = width;
@@ -2034,7 +2062,7 @@ private:
             mRetiredBuffers.push_back({ mResolveTiles, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
         }
         mResolveTiles = createSceneBuffer(resolveTilesBytes(width, height), MemoryCategory::RenderTargets, "resolve tiles", true);
-        return mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mScenePyramid && mResolveTiles;
+        return recreateOcclusionTargets() && mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mScenePyramid && mResolveTiles;
     }
 
     // Frames still running may read the old table, so it stays until they are done.
@@ -2230,6 +2258,10 @@ private:
         }
         view.shadowUpdate = mShadowUpdate ? 1 : 0;
         view.shadowDue = mShadowDue;
+        view.aoRadius = mRecordSky.aoRadius;
+        view.aoPower = mRecordSky.aoPower;
+        view.aoThickness = mRecordSky.aoThickness;
+        view.aoLayout = mAOLayout;
         view.anisotropy = std::max(mAnisotropy, 1.f);
         view.shadowDirtyCount = mShadowUpdate ? fillShadowDirty(mShadowGathered, mShadowGatheredRebake, static_cast<float*>(mShadowDirty[slot].contents)) : 0;
         view.shadowDirty = addressOf(mShadowDirty[slot]);
@@ -2519,6 +2551,7 @@ private:
         [shadow setTexture:mDepthTarget atIndex:3];
         [shadow setTexture:mSunShadow atIndex:20]; // asrShadow.glsl
         [shadow setTexture:mSunShadowScreen atIndex:21];
+        [shadow setTexture:mSurfaceNormals atIndex:25];
         for (uint32_t kind = 1; kind < RESOLVE_KINDS; ++kind) // RESOLVE_KIND_SURFACE, RESOLVE_KIND_TERRAIN
         {
             [shadow setComputePipelineState:mSunShadowPipelines[kind - 1]];
@@ -2555,6 +2588,37 @@ private:
         return true;
     }
 
+    // asrAmbientOcclusionC.glsl: measured, then blurred along x into the blur image and y back.
+    bool passAmbientOcclusion()
+    {
+        if (mAOLayout == 0)
+        {
+            return true;
+        }
+        id<MTLComputeCommandEncoder> occlusion = beginCompute();
+        [occlusion setComputePipelineState:mAmbientOcclusionPipeline];
+        [occlusion setTexture:mDepthTarget atIndex:3];
+        [occlusion setTexture:mSurfaceNormals atIndex:25];
+        [occlusion setTexture:mAmbientOcclusion atIndex:26];
+        [occlusion setTexture:mAmbientOcclusionBlur atIndex:27];
+        const MTLSize groups = MTLSizeMake((mAmbientOcclusion.width + 7) / 8, (mAmbientOcclusion.height + 7) / 8, 1);
+        const uint32_t phases = (mAOLayout >> 16 & 0xFFu) != 0 ? 3 : 1;
+        for (uint32_t phase = 0; phase < phases; ++phase)
+        {
+            if (phase != 0)
+            {
+                [occlusion memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            mScenePush.phase = phase;
+            [occlusion setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [occlusion dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        mScenePush.phase = 0;
+        [occlusion updateFence:mSceneFence];
+        [occlusion endEncoding];
+        return true;
+    }
+
     bool passResolve()
     {
         if (mFeedbackCollector.takeClear())
@@ -2576,6 +2640,7 @@ private:
         [resolve setTexture:mSunShadow atIndex:20]; // asrShadow.glsl, for debug views 8 and 11
         [resolve setTexture:mSunShadowScreen atIndex:21]; // the blurred shadow (asrSunShadowBlurC.glsl)
         [resolve setTexture:mProbeAtlas atIndex:24]; // asrProbeLighting.glsl
+        [resolve setTexture:mAmbientOcclusion atIndex:26];
         bindSkyTables(resolve); // the background
         // Each kind writes only its own pixels, so the dispatches need nothing between them.
         for (uint32_t kind = 0; kind < RESOLVE_KINDS; ++kind)
@@ -2757,6 +2822,7 @@ private:
         mGraph.setBody(PassClassify, [this]() { return passClassify(); });
         mGraph.setBody(PassSunShadow, [this]() { return passSunShadow(); });
         mGraph.setBody(PassSunShadowBlur, [this]() { return passSunShadowBlur(); });
+        mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
@@ -3984,6 +4050,13 @@ private:
     id<MTLTexture> mSunShadowBlur = nil;   // the blur's pass along x
     id<MTLComputePipelineState> mSunShadowPipelines[2] = {}; // surface and terrain tiles (asrSunShadowSurfaceC, asrSunShadowTerrainC)
     id<MTLComputePipelineState> mSunShadowBlurPipeline = nil;
+    // Ambient occlusion (asrAmbientOcclusionC.glsl): see recreateOcclusionTargets().
+    id<MTLTexture> mSurfaceNormals = nil;       // octahedral, RG8
+    id<MTLTexture> mAmbientOcclusion = nil;     // R8
+    id<MTLTexture> mAmbientOcclusionBlur = nil; // R8, the blur's pass along x
+    id<MTLComputePipelineState> mAmbientOcclusionPipeline = nil;
+    uint32_t mAOLayout = 0; // SkyInput::aoLayout() its targets were made for
+    uint64_t mAOBytes = 0;  // their share of mSceneTargetBytes
     // Reflection probes (asrprobes.h, asrProbes.glsl).
     id<MTLBuffer> mProbeWork = nil;
     id<MTLBuffer> mProbeViews[FRAMES_IN_FLIGHT] = {}; // GpuProbes, per slot

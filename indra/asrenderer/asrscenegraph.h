@@ -89,6 +89,9 @@ enum SceneResult : ResultId
     ResultSunShadowBlur,   // the blur's pass along x
     ResultShadowReach,   // a word per instance: the shadow views each caster reaches (GpuSceneView::shadowReach)
     ResultProbes,        // the reflection probes' captures, light and atlas (asrProbes.glsl)
+    ResultSurfaceNormals,   // the opaque pixels' smooth normals, with ambient occlusion on
+    ResultAmbientOcclusion, // the ambient's share reaching each opaque pixel, read by the resolve
+    ResultAmbientOcclusionBlur, // its blur's pass along x
     ResultCount
 };
 
@@ -138,6 +141,7 @@ enum ScenePass : PassId
     PassClassify,     // the resolve's tiles by material kind
     PassSunShadow,     // the maps' shadow per opaque pixel, over the resolve's surface and terrain tiles
     PassSunShadowBlur, // the disc's grain blurred, along x then y
+    PassAmbientOcclusion, // asrAmbientOcclusionC.glsl
     PassResolve,       // one indirect dispatch per kind
     PassStars,         // only while the sky has stars to show
     PassMacOITKeys,   // Mac OIT, declared by declareMacOIT()

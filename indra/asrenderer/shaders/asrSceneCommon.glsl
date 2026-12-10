@@ -314,7 +314,13 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint shadowDue;        // GpuSceneView::shadowDue
     uint viewPad;
     uint64_t probes;       // ProbesRef in asrProbes.glsl
+    float aoRadius;        // GpuSceneView::aoRadius and the three after it
+    float aoPower;
+    float aoThickness;
+    uint aoLayout;
 };
+
+const uint AO_HALF = 1u << 24; // in aoLayout
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw
 // and every shadow reader read them.
@@ -475,6 +481,7 @@ const uint DEBUG_VIEW_CONTACT_MASK = 12u; // the contact shadow mask, white lit
 const uint DEBUG_VIEW_NO_PROBES = 13u;    // ambient and reflections from the sky alone
 const uint DEBUG_VIEW_NO_PROBE_AMBIENT = 14u;    // ambient from the sky alone
 const uint DEBUG_VIEW_NO_PROBE_REFLECTION = 15u; // reflections from the sky alone
+const uint DEBUG_VIEW_AMBIENT_OCCLUSION = 16u; // the ambient's share past what is near, white all of it
 
 // The sphere touches the view frustum and is nearer than the far clip.
 bool insideView(ViewRef view, vec3 center, float radius)

@@ -41,6 +41,7 @@ float contactShadow(ivec2 pixel)
 // and the resolve reads it.
 #ifdef RESOLVE_SHADOW
 layout(set = 1, binding = 21, rg8) uniform writeonly image2D sunShadowScreen;
+layout(set = 1, binding = 25, rg8) uniform writeonly image2D surfaceNormals;
 
 void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 seen)
 {
@@ -57,8 +58,56 @@ void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 se
         radius = clamp(2.0 * gShadowTexel / pixelMetres, 1.0, SUN_SHADOW_BLUR_MAX);
     }
     imageStore(sunShadowScreen, pixel, vec4(reaching, radius / SUN_SHADOW_BLUR_MAX, 0.0, 0.0));
+    if (view.aoLayout != 0u)
+    {
+        // The normal, turned to the side seen, for asrAmbientOcclusionC.glsl.
+        imageStore(surfaceNormals, pixel, vec4(probeOctahedral(dot(normal, seen) < 0.0 ? -normal : normal) * 0.5 + 0.5, 0.0, 0.0));
+    }
 }
 #else
+layout(set = 1, binding = 26, r8) uniform readonly image2D occlusionImage;
+
+// The ambient's share reaching a pixel (asrAmbientOcclusionC.glsl), 1 with it off. At half
+// resolution a cell is its 2 by 2 pixels' first one, exactly: the others blend the two or four
+// cells around, the ones at their own depth.
+float ambientOcclusion(ivec2 pixel)
+{
+    ViewRef view = ViewRef(push.view);
+    if (view.aoLayout == 0u)
+    {
+        return 1.0;
+    }
+    if ((view.aoLayout & AO_HALF) == 0u)
+    {
+        return imageLoad(occlusionImage, pixel).r;
+    }
+    const ivec2 low = pixel / 2;
+    const ivec2 past = pixel & 1;
+    if ((past.x | past.y) == 0)
+    {
+        return imageLoad(occlusionImage, low).r;
+    }
+    const ivec2 size = ivec2(view.pixelSize.xy);
+    const ivec2 most = (size + 1) / 2 - 1;
+    const float own = texelFetch(sampler2D(depthImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).r;
+    float sum = 0.0;
+    float weights = 0.0;
+    for (int y = 0; y <= past.y; ++y)
+    {
+        for (int x = 0; x <= past.x; ++x)
+        {
+            const ivec2 cell = min(low + ivec2(x, y), most);
+            const float there = texelFetch(sampler2D(depthImage, samplers[SHADOW_GATHER_SAMPLER]), cell * 2, 0).r;
+            // Reversed depths: their ratio is the distances'.
+            const float off = abs(there - own) / max(max(there, own), 1e-9);
+            const float w = 1.0 / (0.002 + off);
+            sum += w * imageLoad(occlusionImage, cell).r;
+            weights += w;
+        }
+    }
+    return sum / weights;
+}
+
 layout(set = 1, binding = 21, rg8) uniform readonly image2D sunShadowScreen;
 
 // sunMoonShadow()'s pair, from the blurred screen shadow.
@@ -818,6 +867,9 @@ void main()
         }
     }
     findProbes(surfacePoint, surfaceNormal);
+#ifndef RESOLVE_SHADOW
+    gAmbientOcclusion = ambientOcclusion(pixel);
+#endif
 #if RESOLVE_KIND == 2 // RESOLVE_KIND_TERRAIN
     vec4 shown = shadeSurface(color.rgb, worldNormal, shadow);
 #else
@@ -871,6 +923,10 @@ void main()
     {
         const vec3 mode = (instance.flags & INSTANCE_MASKED) != 0u ? vec3(0.1, 0.8, 0.1) : vec3(0.5);
         shown = vec4(mode / max(ExposureRef(view.exposure).exposure, 1e-20), 1.0); // shown as is: the exposure turned it white
+    }
+    else if (view.debugView == DEBUG_VIEW_AMBIENT_OCCLUSION)
+    {
+        shown = vec4(vec3(gAmbientOcclusion) / max(ExposureRef(view.exposure).exposure, 1e-20), 1.0);
     }
     else if (view.debugView == DEBUG_VIEW_CONTACT_MASK)
     {

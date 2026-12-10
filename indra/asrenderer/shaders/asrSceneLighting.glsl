@@ -98,7 +98,11 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
         {
             // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
             // the exposed colour, as OpenGL's colours are near display values.
-            const vec3 glossy = probeReflection(reflected, s.glossiness, mix(ambient, sky, s.glossiness));
+            vec3 glossy = probeReflection(reflected, s.glossiness, mix(ambient, sky, s.glossiness));
+            // Specular occlusion (Lagarde 2014): a blurred reflection dims as the ambient does, a
+            // sharp one hardly. The sharp environment below never: already half as bright.
+            const float facing = clamp(dot(toCamera, s.normal), 0.0, 1.0);
+            glossy *= clamp(pow(facing + gAmbientOcclusion, exp2(16.0 * s.glossiness - 17.0)) - 1.0 + gAmbientOcclusion, 0.0, 1.0);
             float fresnel = clamp(1.0 - dot(toCamera, s.normal), 0.3, 1.0);
             fresnel *= fresnel * s.glossiness;
             const vec3 exposed = clamp(lit * e.exposure, 0.0, 1.0);

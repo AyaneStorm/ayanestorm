@@ -78,7 +78,7 @@ constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 25; // set 1, see createScene()
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 28; // set 1, see createScene()
 constexpr uint32_t SCENE_BINDING_PROBES = 24; // asrProbeLighting.glsl's probeAtlas; 23 writes it
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 8; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
@@ -379,6 +379,7 @@ public:
         mShadowDistance = input.shadow.distance;
         mShadowInterval = input.shadow.interval;
         mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
+        mWantedAOLayout = input.sky ? input.sky->aoLayout() : 0;
         if (input.camera && !ensureSceneTargets())
         {
             return false;
@@ -1571,7 +1572,8 @@ private:
         mSunShadowPipelines[0] = mResolvePipelines[2] ? createComputePipeline("asrSunShadowSurfaceC", error) : VK_NULL_HANDLE;
         mSunShadowPipelines[1] = mSunShadowPipelines[0] ? createComputePipeline("asrSunShadowTerrainC", error) : VK_NULL_HANDLE;
         mSunShadowBlurPipeline = mSunShadowPipelines[1] ? createComputePipeline("asrSunShadowBlurC", error) : VK_NULL_HANDLE;
-        mVisibilityPipeline = mSunShadowBlurPipeline ? createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
+        mAmbientOcclusionPipeline = mSunShadowBlurPipeline ? createComputePipeline("asrAmbientOcclusionC", error) : VK_NULL_HANDLE;
+        mVisibilityPipeline = mAmbientOcclusionPipeline ?createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mMaskedPipeline = mVisibilityPipeline ? createSceneRasterPipeline("asrSceneMaskedV", "asrSceneMaskedF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mCompositePipeline = mMaskedPipeline ? createSceneRasterPipeline("asrSceneCompositeV", "asrSceneCompositeF", mSurfaceFormat.format, false, error) : VK_NULL_HANDLE;
         mBloomPipeline = mCompositePipeline ? createComputePipeline("asrSceneBloomC", error) : VK_NULL_HANDLE;
@@ -1594,6 +1596,9 @@ private:
         mResultImages[ResultSunShadowMask] = &mContactMask;
         mResultImages[ResultSunShadowScreen] = &mSunShadowScreen;
         mResultImages[ResultSunShadowBlur] = &mSunShadowBlur;
+        mResultImages[ResultSurfaceNormals] = &mSurfaceNormals;
+        mResultImages[ResultAmbientOcclusion] = &mAmbientOcclusion;
+        mResultImages[ResultAmbientOcclusionBlur] = &mAmbientOcclusionBlur;
         mResultImages[ResultSceneColor] = &mSceneColorImage;
         mResultImages[ResultBloom] = &mBloomImage;
         mResultImages[ResultMacOITMoments] = &mMacOIT.moments;
@@ -2092,7 +2097,10 @@ private:
     // have finished by the time it changes.
     bool ensureSceneTargets()
     {
-        if (mSceneExtent.width == mWorldViewExtent.width && mSceneExtent.height == mWorldViewExtent.height && mSunShadowSize == mWantedShadowSize)
+        const bool sameExtent = mSceneExtent.width == mWorldViewExtent.width && mSceneExtent.height == mWorldViewExtent.height;
+        const bool sameOcclusion = aoSize(mAOLayout) == aoSize(mWantedAOLayout);
+        mAOLayout = mWantedAOLayout;
+        if (sameExtent && sameOcclusion && mSunShadowSize == mWantedShadowSize)
         {
             return true;
         }
@@ -2109,11 +2117,34 @@ private:
             }
         }
         // A new shadow size alone keeps the screen's targets: only the set's views change (F4).
-        if ((mSceneExtent.width != mWorldViewExtent.width || mSceneExtent.height != mWorldViewExtent.height) && !recreateScreenTargets())
+        if (!sameExtent && !recreateScreenTargets())
+        {
+            return false;
+        }
+        if ((!sameExtent || !sameOcclusion) && !recreateOcclusionTargets())
         {
             return false;
         }
         return writeSceneDescriptors();
+    }
+
+    // The size the ambient occlusion's targets have: 0 off, 1 whole, 2 half.
+    static uint32_t aoSize(uint32_t layout)
+    {
+        return layout == 0 ? 0 : (layout & SkyInput::AO_HALF) != 0 ? 2 : 1;
+    }
+
+    // Ambient occlusion's targets, one texel each while it is off.
+    bool recreateOcclusionTargets()
+    {
+        destroyTarget(mSurfaceNormals);
+        destroyTarget(mAmbientOcclusion);
+        destroyTarget(mAmbientOcclusionBlur);
+        const VkExtent2D cells = { SkyInput::aoCells(mAOLayout, mSceneExtent.width), SkyInput::aoCells(mAOLayout, mSceneExtent.height) };
+        const VkExtent2D pixels = mAOLayout == 0 ? VkExtent2D{ 1, 1 } : mSceneExtent;
+        return createTarget(mSurfaceNormals, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "surface normals", pixels) &&
+               createTarget(mAmbientOcclusion, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, "ambient occlusion", cells) &&
+               createTarget(mAmbientOcclusionBlur, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, "ambient occlusion blur", cells);
     }
 
     // The targets sized by the world view.
@@ -2177,7 +2208,8 @@ private:
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mBloomImage.view,       mSunShadow.view,
-                                                          mSunShadowScreen.view,  mSunShadowBlur.view,  mProbeAtlas.view,      mProbeAtlas.view };
+                                                          mSunShadowScreen.view,  mSunShadowBlur.view,  mProbeAtlas.view,      mProbeAtlas.view,
+                                                          mSurfaceNormals.view,   mAmbientOcclusion.view, mAmbientOcclusionBlur.view };
         VkDescriptorImageInfo images[SCENE_IMAGE_BINDINGS]{};
         VkWriteDescriptorSet writes[SCENE_IMAGE_BINDINGS]{};
         uint32_t count = 0;
@@ -3108,6 +3140,9 @@ private:
             destroyBuffer(mFeedbackReadback[i], MemoryCategory::Staging);
             destroyBuffer(mAuditReadback[i], MemoryCategory::Staging);
         }
+        destroyTarget(mSurfaceNormals);
+        destroyTarget(mAmbientOcclusion);
+        destroyTarget(mAmbientOcclusionBlur);
         destroyTarget(mVisibilityImage);
         destroyTarget(mDepthImage);
         destroyTarget(mContactMask);
@@ -3127,7 +3162,7 @@ private:
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mResolvePipelines[0],
                                      mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
-                                     mSunShadowBlurPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
+                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
@@ -4636,6 +4671,10 @@ private:
         }
         view.shadowUpdate = mShadowUpdate ? 1 : 0;
         view.shadowDue = mShadowDue;
+        view.aoRadius = mRecordSky.aoRadius;
+        view.aoPower = mRecordSky.aoPower;
+        view.aoThickness = mRecordSky.aoThickness;
+        view.aoLayout = mAOLayout;
         view.anisotropy = std::max(mAnisotropy, 1.f);
         view.shadowDirtyCount = mShadowUpdate ? fillShadowDirty(mShadowGathered, mShadowGatheredRebake, static_cast<float*>(mShadowDirty[slot].mapped)) : 0;
         vmaFlushAllocation(mAllocator, mShadowDirty[slot].allocation, 0, uint64_t(view.shadowDirtyCount) * 16);
@@ -4948,6 +4987,33 @@ private:
         return true;
     }
 
+    // asrAmbientOcclusionC.glsl: measured, then blurred along x into the blur image and y back.
+    bool passAmbientOcclusion()
+    {
+        if (mAOLayout == 0)
+        {
+            return true;
+        }
+        VkCommandBuffer commands = mRecordCommands;
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mAmbientOcclusionPipeline);
+        const uint32_t phases = (mAOLayout >> 16 & 0xFFu) != 0 ? 3 : 1;
+        for (uint32_t phase = 0; phase < phases; ++phase)
+        {
+            if (phase != 0)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            }
+            mScenePush.phase = phase;
+            pushScene(commands);
+            vkCmdDispatch(commands, (SkyInput::aoCells(mAOLayout, mSceneExtent.width) + 7) / 8, (SkyInput::aoCells(mAOLayout, mSceneExtent.height) + 7) / 8, 1);
+        }
+        mScenePush.phase = 0;
+        return true;
+    }
+
     bool passResolve()
     {
         VkCommandBuffer commands = mRecordCommands;
@@ -5120,6 +5186,7 @@ private:
         mGraph.setBody(PassClassify, [this]() { return passClassify(); });
         mGraph.setBody(PassSunShadow, [this]() { return passSunShadow(); });
         mGraph.setBody(PassSunShadowBlur, [this]() { return passSunShadowBlur(); });
+        mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
@@ -5895,6 +5962,13 @@ private:
     TargetImage mSunShadowBlur;   // the blur's pass along x
     VkPipeline mSunShadowPipelines[2] = {}; // surface and terrain tiles (asrSunShadowSurfaceC, asrSunShadowTerrainC)
     VkPipeline mSunShadowBlurPipeline = VK_NULL_HANDLE;
+    // Ambient occlusion (asrAmbientOcclusionC.glsl): see recreateOcclusionTargets().
+    TargetImage mSurfaceNormals;       // octahedral, RG8
+    TargetImage mAmbientOcclusion;     // R8
+    TargetImage mAmbientOcclusionBlur; // R8, the blur's pass along x
+    VkPipeline mAmbientOcclusionPipeline = VK_NULL_HANDLE;
+    uint32_t mAOLayout = 0;       // SkyInput::aoLayout() its targets were made for
+    uint32_t mWantedAOLayout = 0; // this frame's
     TargetImage mAuditImage;
     TargetImage mSceneColorImage; // the opaque image, then Mac OIT's result in place
     TargetImage mBloomImage; // set 1 binding 19, see asrBloom.glsl
