@@ -333,6 +333,54 @@ void fillClouds(asr::SkyInput& sky, const LLSettingsSky& current)
     sky.cloudShadowOffset[1] = light.mV[VX] * 0.0125f;
 }
 
+// The EEP sky's ambient as a share of its sunlight on a face turned to the sun, as OpenGL
+// shows them (atmosphericsFuncs.glsl, softenLightF.glsl), with the sun overhead: OpenGL's
+// ambient does not follow the sun down, so a share taken at low sun would flatten sunsets.
+// ASRendererAmbientStrength scales it, 0 for the physical sky's ambient alone.
+F32 eepAmbientShare(const LLSettingsSky& current)
+{
+    static LLCachedControl<F32> strength(gSavedSettings, "ASRendererAmbientStrength", 1.f);
+    static LLCachedControl<bool> autoAdjust(gSavedSettings, "RenderSkyAutoAdjustLegacy", false);
+    static LLCachedControl<bool> hdr(gSavedSettings, "RenderHDREnabled", true);
+    static LLCachedControl<F32> sunScale(gSavedSettings, "RenderSkySunlightScale", 1.f);
+    static LLCachedControl<F32> sunScaleHDR(gSavedSettings, "RenderHDRSkySunlightScale", 1.f);
+    static LLCachedControl<F32> ambientScale(gSavedSettings, "RenderSkyAmbientScale", 1.f);
+    // A sky with a probe ambiance is lit by probes in OpenGL, its ambient colour fading out.
+    const bool classic = current.canAutoAdjust() && !autoAdjust();
+    const F32 kept = classic ? 1.f : 1.f - llclamp(current.getReflectionProbeAmbiance(autoAdjust()), 0.f, 1.f);
+    if (strength() <= 0.f || kept <= 0.f)
+    {
+        return 0.f;
+    }
+    const auto luminance = [](const F32 (&c)[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    const LLColor3 sunlight = current.getSunlightColor();
+    const LLColor3 ambient = current.getAmbientColor();
+    const LLColor3 attenuation = current.getLightAttenuation(current.getMaxY());
+    const F32 cloud = current.getCloudShadow() * 0.5f;
+    constexpr F32 FACING = 1.f - 0.25f / 3.f; // ambientLighting()'s mean over every facing
+    F32 shade[3];
+    F32 sun[3];
+    for (S32 i = 0; i < 3; ++i)
+    {
+        const F32 a = llmax(ambient.mV[i] + (1.f - ambient.mV[i]) * cloud, 0.f);
+        const F32 amb = powf(a, 0.9f) * 0.57f * FACING;
+        const F32 direct = sunlight.mV[i] * expf(-attenuation.mV[i]) * (hdr() ? sunScaleHDR() : sunScale());
+        if (classic)
+        {
+            // OpenGL adds the two in sRGB there.
+            shade[i] = sRGBtoLinear(amb * ambientScale() * 0.9f);
+            sun[i] = sRGBtoLinear(amb * ambientScale() * 0.9f + direct * 0.7f) - shade[i];
+        }
+        else
+        {
+            shade[i] = sRGBtoLinear(amb) * ambientScale();
+            sun[i] = sRGBtoLinear(direct);
+        }
+    }
+    const F32 sunLuminance = luminance(sun);
+    return sunLuminance > 1e-4f ? llclamp(luminance(shade) / sunLuminance * kept * F32(strength()), 0.f, 1.f) : 0.f;
+}
+
 void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
 {
     sky = asr::earthSky();
@@ -385,6 +433,7 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     sky.sunIlluminance[0] = sunlight.mV[0];
     sky.sunIlluminance[1] = sunlight.mV[1];
     sky.sunIlluminance[2] = sunlight.mV[2];
+    sky.ambientShare = eepAmbientShare(*current);
 
     // The sun's image at OpenGL's size, which EEP skies were made against: llvosky.cpp's sun
     // square reaches HEAVENLY_BODY_FACTOR x SUN_DISK_RADIUS (0.5) x sun_scale of its distance

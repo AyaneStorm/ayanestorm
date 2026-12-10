@@ -91,6 +91,9 @@ struct SkyInput
     float sunAngularRadius = 0.f;    // radians: the disc's size
     float sunIlluminance[3]{};       // the sun's colour times its brightness
     float seaLevel = 0.f;            // metres, world Z of altitude 0
+    // The least a surface's ambient may be, as a share of the sunlight on a face turned to the
+    // sun: the EEP sky author's own balance. 0 leaves the physical sky's ambient alone.
+    float ambientShare = 0.f;
 
     // The sun and moon as images, each a square facing the camera, `up` its top edge in the
     // world. The air in front dims them and the planet hides them. Without an image a disc
@@ -252,7 +255,7 @@ struct GpuAtmosphere
     float moonEarthshineColor[3];
     float pad;
     float moonTint[3];
-    float pad2;
+    float ambientShare; // SkyInput::ambientShare
     float sunGlow[4]; // size, focus, -, -
     uint32_t cloudTexture;
     uint32_t cloudTextureNext;

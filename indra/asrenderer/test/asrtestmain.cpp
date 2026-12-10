@@ -22,6 +22,7 @@
  *                                        degrees, DIR/sun+N.N.png every STEP (no resize)
  *                   [--moon-elevation DEG] after --sky: its moon at this elevation
  *                   [--adaptation K]     ASRendererExposureAdaptation
+ *                   [--ambient-share K]  after --sky: the ambient's least share of the sunlight (0 to 1)
  *                   [--exposure K]       RenderExposure, to lift a faint sky into view
  *                   [--edge-aa]          enable native spatial antialiasing
  *                   [--expect-cull-overflow] accept an intentional draw/shadow list overflow in a test shader
@@ -4046,6 +4047,10 @@ int main(int argc, char** argv)
         else if (arg == "--adaptation" && i + 1 < argc)
         {
             sTone.adaptation = std::stof(argv[++i]); // ASRendererExposureAdaptation
+        }
+        else if (arg == "--ambient-share" && i + 1 < argc)
+        {
+            sSky.ambientShare = std::stof(argv[++i]); // after --sky
         }
         else if (arg == "--edge-aa")
         {

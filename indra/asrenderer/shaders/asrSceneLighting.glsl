@@ -74,8 +74,10 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
 
     const vec3 reflected = reflect(-toCamera, s.normal);
     // The environment looking along the reflection: the sky above, the ground's bounce below
-    // (the ambient's own lower half), and over to the ambient as glossiness drops.
-    vec3 sharp = reflected.z > 0.0 ? environmentSky(a, reflected) : surfaceIrradiance(reflected) * (1.0 / ATMOSPHERE_PI);
+    // (the ambient's own lower half), and over to the ambient as glossiness drops. Never the
+    // sun or moon: legacyHighlight() has them, shadowed; here they shone through everything.
+    const vec3 ambient = ambientIrradiance(reflected) * (1.0 / ATMOSPHERE_PI);
+    vec3 sharp = reflected.z > 0.0 ? environmentSky(a, reflected) : ambient;
     if (s.emissive < 1.0) // fully emissive shows none of the lit colour: its shadow may be left unfiltered
     {
         vec3 lit = base * surfaceIrradiance(s.normal, s.shadow) * (1.0 / ATMOSPHERE_PI);
@@ -88,7 +90,7 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
         {
             // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
             // the exposed colour, as OpenGL's colours are near display values.
-            const vec3 glossy = mix(surfaceIrradiance(reflected) * (1.0 / ATMOSPHERE_PI), sharp, s.glossiness);
+            const vec3 glossy = mix(ambient, sharp, s.glossiness);
             float fresnel = clamp(1.0 - dot(toCamera, s.normal), 0.3, 1.0);
             fresnel *= fresnel * s.glossiness;
             const vec3 exposed = clamp(lit * e.exposure, 0.0, 1.0);

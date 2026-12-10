@@ -596,13 +596,9 @@ void shBasis(vec3 n, out float y[9])
     y[8] = 0.546274 * (n.x * n.x - n.y * n.y);
 }
 
-// The light on a surface of this normal, in the sun's units: the sun and moon after the air,
-// and the sky and ground around (irradiance from the exposure pass's harmonics, Ramamoorthi
-// and Hanrahan 2001). Opaque surfaces and every Mac OIT layer take this one function, so a
-// blended layer is lit as what it covers.
-// `shadow` is the sun's and the moon's share reaching the surface (sunMoonShadow() in
-// asrShadow.glsl); 1 for a direction with no point, as the environment's.
-vec3 surfaceIrradiance(vec3 normal, vec2 shadow)
+// The sky and the ground around, as irradiance on a surface of this normal, in the sun's units
+// (the exposure pass's harmonics, Ramamoorthi and Hanrahan 2001). No sun or moon.
+vec3 ambientIrradiance(vec3 normal)
 {
     ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
     float y[9];
@@ -612,13 +608,20 @@ vec3 surfaceIrradiance(vec3 normal, vec2 shadow)
     {
         ambient += e.ambient[i].rgb * y[i];
     }
-    return max(ambient, vec3(0.0)) + e.sunLight * (max(dot(normal, e.sunDirection), 0.0) * shadow.x)
-                                   + e.moonLight * (max(dot(normal, e.moonDirection), 0.0) * shadow.y);
+    return max(ambient, vec3(0.0));
 }
 
-vec3 surfaceIrradiance(vec3 normal)
+// The light on a surface of this normal, in the sun's units: the sun and moon after the air,
+// and the ambient, raised to the EEP sky's own balance (ambient[0].w, see the exposure pass).
+// Opaque surfaces and every Mac OIT layer take this one function, so a blended layer is lit
+// as what it covers. `shadow` is the sun's and the moon's share reaching the surface
+// (sunMoonShadow() in asrShadow.glsl).
+vec3 surfaceIrradiance(vec3 normal, vec2 shadow)
 {
-    return surfaceIrradiance(normal, vec2(1.0));
+    ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
+    return ambientIrradiance(normal) * e.ambient[0].w
+         + e.sunLight * (max(dot(normal, e.sunDirection), 0.0) * shadow.x)
+         + e.moonLight * (max(dot(normal, e.moonDirection), 0.0) * shadow.y);
 }
 
 // A diffuse surface lit: its sRGB colour as albedo, so it reflects albedo / pi of its light.

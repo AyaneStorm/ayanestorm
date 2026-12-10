@@ -73,7 +73,7 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     float milkyWaySaturation;
     float moonHeightScale;     // the height map's range in moon radii
     vec4 moonEarthshineColor;
-    vec4 moonTint;             // over the disc and its halo
+    vec4 moonTint;             // over the disc and its halo; w: GpuAtmosphere::ambientShare
     vec4 sunGlow;              // EEP glow: size, focus
     uint cloudTexture;
     uint cloudTextureNext;
