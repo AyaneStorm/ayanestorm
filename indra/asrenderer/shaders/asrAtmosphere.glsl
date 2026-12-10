@@ -35,6 +35,10 @@ const float AERIAL_LUT_SIZE = 32.0;
 const uint NO_SKY_TEXTURE = 0xFFFFFFFFu;
 const float PLANET_RADIUS_OFFSET = 0.01; // km
 const float ATMOSPHERE_PI = 3.14159265358979;
+// What the ground below reflects into surfaces' ambient light, as a typical mix of grass, soil
+// and paving. The atmosphere's own ground albedo is 0 (EEP skies are fitted without it), so it
+// cannot serve here; without any, a face turned down gets no ambient at all.
+const float BOUNCE_ALBEDO = 0.2;
 
 // Read by the passes after the tables are made; written by asrAtmosphere*C.glsl at 11 to 14.
 layout(set = 1, binding = 15) uniform texture2D transmittanceLut;
@@ -72,8 +76,8 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     uint deepSkyTexture;
     float milkyWaySaturation;
     float moonHeightScale;     // the height map's range in moon radii
-    vec4 moonEarthshineColor;
-    vec4 moonTint;             // over the disc and its halo; w: GpuAtmosphere::ambientShare
+    vec4 moonEarthshineColor;  // w: GpuAtmosphere::probeAmbient
+    vec4 moonTint;            // over the disc and its halo; w: GpuAtmosphere::ambientShare
     vec4 sunGlow;              // EEP glow: size, focus
     uint cloudTexture;
     uint cloudTextureNext;

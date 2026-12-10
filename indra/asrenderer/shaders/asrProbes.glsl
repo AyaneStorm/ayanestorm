@@ -11,7 +11,7 @@
 // As asrprobes.h.
 const uint PROBE_SLOTS = 64u;
 const uint PROBE_FACE = 64u;
-const uint PROBE_LIST = 32768u;
+const uint PROBE_LIST = 131072u;
 const uint PROBE_DEPTH = 16u;        // texels across the blurred distances
 const float PROBE_DEPTH_FAR = 32.0;  // metres they hold at most: past any point a probe lights
 const uint PROBE_LEVELS = 5u;
@@ -45,7 +45,7 @@ layout(buffer_reference, std430) buffer ProbeWorkRef
     vec4 harmonics[PROBE_SLOTS * 9u];
     vec2 depths[PROBE_SLOTS * PROBE_DEPTH * PROBE_DEPTH]; // octahedral, with a border: the blurred distance and its square's
     uvec2 list[PROBE_LIST]; // instance, its face at SHADOW_VIEW_SHIFT; cluster
-    uint surfaces[];        // [slot][plane][face][y][x]: color (a: 1), normal (a: emissive), distance (0: nothing there)
+    uint surfaces[];        // [slot][plane][face][y][x]: color (a: the sun's and moon's light reaching it, 4 bits each), normal (a: emissive), distance (0: nothing there)
 };
 
 vec3 probeAxis(uint i)
@@ -83,6 +83,39 @@ uint probeSurfaceAt(uint slot, vec3 d)
 }
 
 const uint PROBE_PLANE_WORDS = 6u * PROBE_FACE * PROBE_FACE;
+
+// The sun's and the moon's shadow maps around the probe being captured, kept after every
+// probe's surfaces: 0 and 1 the sun's near and far, 2 and 3 the moon's. What they tell goes
+// into the surfaces' color words, so one set serves every probe.
+const uint PROBE_SHADOW_MAPS = 4u;
+const uint PROBE_SHADOW_SIZE = 256u;     // as asrprobes.h
+const float PROBE_SHADOW_DEPTH = 192.0;  // metres towards the light and away from it
+const uint PROBE_CULL_SHADOWS = 1u;      // push.phase of the cull and the draw: the maps, not the capture
+
+float probeShadowReach(uint map)
+{
+    return (map & 1u) == 0u ? 24.0 : 64.0; // metres either side of the probe
+}
+
+vec3 probeShadowLight(uint map)
+{
+    ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
+    const vec3 light = map < 2u ? e.sunDirection : e.moonDirection;
+    return dot(light, light) > 0.5 ? light : vec3(0.0, 0.0, -1.0); // a sky without it: below, so nothing is drawn
+}
+
+// A point (from the probe) on a map: xy from -1 to 1, z its depth, larger nearer the light.
+vec3 probeShadowPlace(uint map, vec3 light, vec3 p)
+{
+    const vec3 side = normalize(cross(abs(light.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), light));
+    const vec3 up = cross(light, side);
+    return vec3(vec2(dot(p, side), dot(p, up)) / probeShadowReach(map), 0.5 + dot(p, light) / (2.0 * PROBE_SHADOW_DEPTH));
+}
+
+uint probeShadowWord(uint map, uvec2 texel)
+{
+    return PROBE_SLOTS * 3u * PROBE_PLANE_WORDS + (map * PROBE_SHADOW_SIZE + texel.y) * PROBE_SHADOW_SIZE + texel.x;
+}
 
 // Octahedral: the whole sphere on a square from -1 to 1.
 vec2 probeOctahedral(vec3 d)

@@ -21,6 +21,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "asrSceneCommon.glsl"
+#include "asrSceneCounts.glsl"
 #include "asrSceneSkinDemand.glsl"
 #include "asrShadowPlace.glsl"
 
@@ -48,45 +49,6 @@ const uint RETEST_GROUP = 0x80000000u;
 const uint MAX_LODS = 4u;
 const uint CLUSTER_GROUP_SIZE = 32u;
 const uint GROUPS_PER_WORKGROUP = 2u; // 64 threads, one per cluster of a group
-
-struct DrawArguments
-{
-    uint vertexCount;
-    uint instanceCount;
-    uint firstVertex;
-    uint firstInstance;
-};
-
-struct WorkCount
-{
-    uint groups[3]; // an indirect dispatch
-    uint entries;
-};
-
-layout(buffer_reference, std430) buffer CountsRef
-{
-    DrawArguments early[LISTS];
-    DrawArguments late[LISTS];
-    WorkCount retest;
-    WorkCount groupWork[2]; // early, late
-    uint guard[3]; // the resolve's, see GpuSceneCounts::guard
-    uint dropped;  // entries a full list turned away
-    uint macoitTailSeen;
-    uint countsUnused[3];
-    DrawArguments macoitTail[2u * BLENDED_LISTS];
-    DrawArguments selection; // see addSelected()
-    DrawArguments shadow[LISTS]; // see drawShadow()
-    WorkCount shadowGroups;
-    DrawArguments shadowMoving[LISTS];
-    WorkCount shadowMovingGroups;
-    uint shadowViewTriangles[2][SHADOW_CASCADES]; // see drawShadow()
-    uint shadowRepeatTriangles[2];
-    uint droppedFirst[5]; // see GpuSceneCounts
-    uint shadowDemand[2 * SHADOW_CASCADES * LISTS]; // [(moving * SHADOW_CASCADES + view) * LISTS + list]: see reachShadows()
-    uint shadowWanted[2];
-    uint shadowDrawn[2];
-    uint shadowPlaced[2];
-};
 
 const uint MACOIT_GATE = 6u;
 layout(buffer_reference, std430) writeonly buffer ListWriteRef { ListEntry items[]; };
@@ -160,28 +122,6 @@ bool hiddenByPyramid(ViewRef view, vec3 center, float radius)
     return occluderNear / (distanceAlong - radius) < farthest;
 }
 
-// The camera in packed space. Which side of a triangle faces the camera survives any
-// affine transform, so the normal cone stays valid for stretched prims this way.
-vec3 cameraInPacked(Instance instance, vec3 camera)
-{
-    const mat3 linear = mat3(instance.rows[0].xyz, instance.rows[1].xyz, instance.rows[2].xyz); // transposed
-    const vec3 offset = camera - vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w);
-    return inverse(transpose(linear)) * offset;
-}
-
-// For a cluster or a group: true when every triangle inside the sphere faces away.
-bool facesAway(uint cone, vec3 center, float radius, vec3 camera)
-{
-    const float cutoff = float(int(cone) >> 24) / 127.0;
-    if (cutoff >= 1.0)
-    {
-        return false;
-    }
-    const vec3 axis = vec3(float(int(cone << 24) >> 24), float(int(cone << 16) >> 24), float(int(cone << 8) >> 24)) / 127.0;
-    const vec3 toSphere = center - camera;
-    return dot(toSphere, axis) >= cutoff * length(toSphere) + radius;
-}
-
 uint kindOf(uint flags)
 {
     return (flags & INSTANCE_BLENDED) != 0u ? BLENDED_KIND + ((flags >> 1) & 1u) : (flags >> 1) & 3u; // sceneKind()
@@ -200,33 +140,6 @@ float scaleBoundOf(Instance instance)
     const vec3 row1 = instance.rows[1].xyz;
     const vec3 row2 = instance.rows[2].xyz;
     return sqrt(dot(row0, row0) + dot(row1, row1) + dot(row2, row2));
-}
-
-// Every list write takes its place with an atomic add, checked against the room left. A
-// thread that finds the list full takes its add back, so the count ends at the entries
-// written and is what the draw or dispatch that reads it covers. No place is handed out
-// twice: the count is at the room or above while any thread is taking an add back.
-const uint TAKE_BACK = 0xFFFFFFFFu; // adds as minus one
-
-// Where a refusal happened, GpuSceneCounts::droppedFirst.
-const uint DROP_DRAW = 1u;
-const uint DROP_SELECTED = 2u;
-const uint DROP_RETEST = 3u;
-const uint DROP_GROUP = 4u;
-const uint DROP_SHADOW = 5u;
-const uint DROP_SHADOW_GROUP = 6u;
-
-// The first refusal of the frame also records what was refused and where (audit R4).
-void turnAway(CountsRef counts, uint site, uint list, uint slot, uint room, uint instanceIndex, uint id)
-{
-    if (atomicAdd(counts.dropped, 1u) == 0u)
-    {
-        counts.droppedFirst[0] = site | (push.phase << 8) | (list << 16);
-        counts.droppedFirst[1] = slot;
-        counts.droppedFirst[2] = room;
-        counts.droppedFirst[3] = instanceIndex;
-        counts.droppedFirst[4] = id;
-    }
 }
 
 // Where a list's room ends: where the next one starts.

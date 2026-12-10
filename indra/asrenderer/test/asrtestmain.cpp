@@ -3151,6 +3151,14 @@ void testProbes()
     placer.update(camera, 2);
     expect(placer.gridVersion() == version, "an unchanged grid is not built again");
 
+    const float farSmall[4] = { 100.f, 8.f, 24.f, 1.f };
+    placer.recolor(farSmall);
+    expect(placer.probes()[second].captured, "a small change far from a probe leaves its capture");
+    const float farLarge[4] = { 100.f, 8.f, 24.f, 20.f };
+    placer.recolor(farLarge);
+    expect(!placer.probes()[second].captured, "a large one shows in it");
+    placer.captured(first);
+    placer.captured(second);
     const float change[4] = { 45.f, 8.f, 24.f, 1.f };
     placer.touch(change);
     expect(placer.nextCapture(camera) == asr::PROBE_NONE, "a changed probe waits for its surroundings to stand still");
@@ -3161,7 +3169,15 @@ void testProbes()
     expect(placer.nextCapture(camera) == second && placer.probes()[second].shown, "a change near a probe alone has it captured again, its old capture still shown");
     placer.captured(second);
 
-    const float moved[3] = { 200.f, 8.f, 24.f };
+    for (int frame = 0; frame < 310; ++frame)
+    {
+        placer.recolor(change); // an animated texture
+        placer.tick();
+    }
+    expect(placer.nextCapture(camera) == second, "surroundings that keep changing color do not put a probe's capture off");
+    placer.captured(second);
+
+    const float moved[3] = { 140.f, 8.f, 24.f }; // both boxes in the grid, the first one out of it
     placer.update(moved, 2);
     expect(placer.probes()[second].used && placer.probes()[second].position[0] == 40.f && placer.probes()[first].position[0] == 200.f && !placer.probes()[first].shown,
            "a probe still near keeps its slot when the camera moves, a far one gives its own away");
@@ -4111,6 +4127,10 @@ int main(int argc, char** argv)
         else if (arg == "--ambient-share" && i + 1 < argc)
         {
             sSky.ambientShare = std::stof(argv[++i]); // after --sky
+        }
+        else if (arg == "--probe-ambient" && i + 1 < argc)
+        {
+            sSky.probeAmbient = std::stof(argv[++i]); // after --sky
         }
         else if (arg == "--edge-aa")
         {

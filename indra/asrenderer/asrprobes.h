@@ -29,7 +29,7 @@ constexpr uint32_t PROBE_NONE = 0xFF;
 constexpr uint32_t PROBE_SLOTS = 64;
 constexpr uint32_t PROBE_FACE = 64;       // texels across a captured cube face
 constexpr uint32_t PROBE_PLANES = 3;      // color, normal, distance: 4 bytes a texel each
-constexpr uint32_t PROBE_LIST = 32768;    // clusters a capture can draw
+constexpr uint32_t PROBE_LIST = 131072;   // clusters a capture can draw, 8 bytes each
 constexpr uint32_t PROBE_LEVELS = 5;
 constexpr uint32_t PROBE_LEVEL0 = 128;    // texels across the sharpest reflections
 constexpr uint32_t PROBE_ATLAS_WIDTH = 8 * 192;
@@ -40,7 +40,12 @@ constexpr uint32_t PROBE_DEPTH = 16;      // texels across a probe's blurred dis
 constexpr uint64_t PROBE_LIST_OFFSET = PROBE_HARMONICS + uint64_t(PROBE_SLOTS) * (9 * 16 + PROBE_DEPTH * PROBE_DEPTH * 8);
 constexpr uint64_t PROBE_SURFACES = PROBE_LIST_OFFSET + uint64_t(PROBE_LIST) * 8;
 constexpr uint64_t PROBE_PLANE_BYTES = 6 * uint64_t(PROBE_FACE) * PROBE_FACE * 4;
-constexpr uint64_t PROBE_WORK_BYTES = PROBE_SURFACES + PROBE_SLOTS * PROBE_PLANES * PROBE_PLANE_BYTES;
+constexpr uint32_t PROBE_SHADOW_MAPS = 4;   // the sun's near and far, the moon's: one set, for the probe being captured
+constexpr uint32_t PROBE_SHADOW_SIZE = 256; // texels across, 4 bytes each
+constexpr uint32_t PROBE_CULL_SHADOWS = 1;  // the cull's and draw's push.phase for them; 0 is the capture
+constexpr uint64_t PROBE_SHADOW_BYTES = uint64_t(PROBE_SHADOW_SIZE) * PROBE_SHADOW_SIZE * 4;
+constexpr uint64_t PROBE_SHADOWS = PROBE_SURFACES + PROBE_SLOTS * PROBE_PLANES * PROBE_PLANE_BYTES;
+constexpr uint64_t PROBE_WORK_BYTES = PROBE_SHADOWS + PROBE_SHADOW_MAPS * PROBE_SHADOW_BYTES;
 inline uint64_t probePlaneOffset(uint32_t slot, uint32_t plane)
 {
     return PROBE_SURFACES + (uint64_t(slot) * PROBE_PLANES + plane) * PROBE_PLANE_BYTES;
@@ -62,7 +67,8 @@ static_assert(sizeof(GpuProbes) == 48 + PROBE_SLOTS * 16 + PROBE_GRID_CELLS * 4,
 struct ProbeFrame
 {
     uint32_t capture = PROBE_NONE;
-    uint32_t lights[PROBE_LIGHTS + 1] = {}; // the captured one first
+    uint32_t shadow = PROBE_NONE; // the one whose sunlight is found again: the captured one if any
+    uint32_t lights[PROBE_LIGHTS + 1] = {}; // that one first
     uint32_t lightCount = 0;
 };
 
@@ -75,6 +81,8 @@ struct Probe
     uint32_t wait = 0;   // frames until a stale capture is made again: its surroundings may still be changing
     uint32_t waited = 0; // frames it has been stale
     int64_t cell = 0;
+    float sun[3] = {}; // where they stood when its sunlight was last found
+    float moon[3] = {};
 };
 
 class ProbePlacer
@@ -85,6 +93,9 @@ public:
     void remove(uint32_t id);
     // Static content changed inside this world sphere: probes lighting any of it are stale.
     void touch(const float sphere[4]);
+    // Static content there changed color only: as touch(), at a slower pace that repeated
+    // changes (an animated texture) do not put off.
+    void recolor(const float sphere[4]);
     void touchAll();
 
     // Gives the cells nearest the camera their slots. Cheap when nothing changed.
@@ -96,7 +107,7 @@ public:
     uint32_t nextCapture(const float camera[3]);
     void captured(uint32_t slot);
     // A frame's work: updates, picks what to capture and light, and fills what shaders read.
-    ProbeFrame prepare(const float camera[3], uint64_t work, GpuProbes& out);
+    ProbeFrame prepare(const float camera[3], const float sun[3], const float moon[3], uint64_t work, GpuProbes& out);
 
     const std::vector<Probe>& probes() const { return mProbes; }
     // Each cell's slot, PROBE_NONE without one; x varies fastest. Shaders blend the eight
@@ -138,6 +149,7 @@ private:
     uint32_t mNextLight = 0;   // the slot the next frame's lighting starts looking from
     uint32_t mNextRefresh = 0; // the same for captures made again
     uint32_t mQuietFrames = 0; // since the last capture
+    uint32_t mSinceRefresh = 0; // since a capture was made again in turn
 };
 
 } // namespace asr

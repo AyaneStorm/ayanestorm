@@ -1,7 +1,8 @@
 /**
  * asrProbeF.glsl
  * The surface a probe sees: color, normal and distance, unlit. No texture feedback: a
- * capture shows what is loaded, and is made again in time.
+ * capture shows what is loaded, and is made again in time. The shadow maps have no color
+ * targets: only its discard counts there.
  */
 #version 460
 #extension GL_GOOGLE_include_directive : require
@@ -61,7 +62,7 @@ void main()
         }
         emissive = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u ? 1.0 : (material.flags & MATERIAL_FLAG_EMISSIVE_ALPHA) != 0u ? color.a : 0.0;
     }
-    // Both sides are drawn: the one seen.
+    // A two-sided face shows either side: the one seen.
     vec3 normal = normalize(vary_normal);
     normal = dot(normal, vary_fromProbe) > 0.0 ? -normal : normal;
     frag_color = vec4(color.rgb, 1.0);

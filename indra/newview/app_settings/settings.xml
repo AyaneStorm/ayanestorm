@@ -12116,6 +12116,17 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Value</key>
     <real>0.5</real>
   </map>
+  <key>ASRendererProbeAmbient</key>
+  <map>
+    <key>Comment</key>
+    <string>New renderer: how much of the open sky's light is kept in places the reflection probes find darker, indoors and under roofs, 0 to 1. Higher is brighter; 0 leaves what the probes find, 1 never darkens anything. Reflections are not affected. 0.5 by default.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>F32</string>
+    <key>Value</key>
+    <real>0.5</real>
+  </map>
   <key>ASRendererExposureAdaptation</key>
   <map>
     <key>Comment</key>

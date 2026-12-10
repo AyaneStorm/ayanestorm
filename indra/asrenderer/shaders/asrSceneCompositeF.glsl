@@ -85,7 +85,8 @@ void main()
     const uint debugView = view.debugView;
     // The views that leave one thing out are the image as usual; the others are colour codes.
     if (debugView != 0u && debugView != DEBUG_VIEW_NO_OCCLUSION && debugView != DEBUG_VIEW_NO_ENVIRONMENT &&
-        debugView != DEBUG_VIEW_NO_HIGHLIGHT && debugView != DEBUG_VIEW_NO_CONTACT)
+        debugView != DEBUG_VIEW_NO_HIGHLIGHT && debugView != DEBUG_VIEW_NO_CONTACT && debugView != DEBUG_VIEW_NO_PROBES &&
+        debugView != DEBUG_VIEW_NO_PROBE_AMBIENT && debugView != DEBUG_VIEW_NO_PROBE_REFLECTION)
     {
         frag_color = vec4(color, 1.0); // colours meant as they are
         return;

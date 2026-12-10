@@ -1,10 +1,9 @@
 /**
  * asrProbeLightC.glsl
  * A probe's light (slot push.list) from its captured surfaces and the sky as it is now, by
- * push.phase: 0 to PROBE_LEVELS - 1, the reflections' level; PROBE_LEVELS, the harmonics.
- *
- * The sun's shadow is found in the capture itself, not the shadow maps: those follow the
- * camera, so a room behind it would be lit by a sun its walls hide.
+ * push.phase: 0 to PROBE_LEVELS - 1, the reflections' level; PROBE_LEVELS, the harmonics; + 1,
+ * a capture's blurred distances; + 2, its sunlight, from shadow maps drawn around the probe
+ * (the screen's follow the camera: a room behind it would be lit through its walls).
  */
 #version 460
 #extension GL_GOOGLE_include_directive : require
@@ -17,28 +16,59 @@ layout(set = 1, binding = 23, rgba16f) uniform image2D probeAtlasOut;
 #include "asrAtmosphere.glsl"
 #include "asrSceneLighting.glsl"
 
-const int SHADOW_STEPS = 14;
-const float SHADOW_FIRST = 0.4;  // metres
-const float SHADOW_GROWTH = 1.35;
-
-// Whether the light reaches a point (relative to the probe): a step towards it that lies
-// behind what the probe sees has crossed a surface.
-float probeShadow(ProbeWorkRef work, uint slot, vec3 point, vec3 toLight)
+// How much of a light (0 the sun, 1 the moon) reaches a surface `point` metres from the probe:
+// from the light's near map, its far one past that, all of it past both.
+float probeShadow(ProbeWorkRef work, uint light, vec3 point, vec3 normal)
 {
-    float along = SHADOW_FIRST;
-    for (int i = 0; i < SHADOW_STEPS; ++i)
+    const vec3 toLight = probeShadowLight(light * 2u);
+    for (uint map = light * 2u; map < light * 2u + 2u; ++map)
     {
-        const vec3 at = point + toLight * along;
-        const float distance = length(at);
-        const float stored = uintBitsToFloat(work.surfaces[probeSurfaceAt(slot, at) + 2u * PROBE_PLANE_WORDS]);
-        if (stored > 0.0 && distance > stored + 0.2 + 0.03 * distance)
+        const float size = 2.0 * probeShadowReach(map) / float(PROBE_SHADOW_SIZE); // a texel, metres
+        const vec3 q = probeShadowPlace(map, toLight, point + (normal + toLight * 0.5) * size);
+        if (max(abs(q.x), abs(q.y)) > 0.97)
         {
-            return 0.0;
+            continue;
         }
-        along *= SHADOW_GROWTH;
+        const vec2 at = (q.xy * 0.5 + 0.5) * float(PROBE_SHADOW_SIZE) - 0.5;
+        const uvec2 low = uvec2(floor(at));
+        const vec2 part = at - vec2(low);
+        vec4 open;
+        for (uint i = 0u; i < 4u; ++i)
+        {
+            open[i] = uintBitsToFloat(work.surfaces[probeShadowWord(map, low + uvec2(i & 1u, i >> 1))]) <= q.z ? 1.0 : 0.0;
+        }
+        return mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y);
     }
     return 1.0;
 }
+
+// The shadow maps just drawn, told to the slot's surfaces: `texel` runs over the six faces,
+// one under another.
+void shadeSurface(ProbeWorkRef work, uint slot, uvec2 texel)
+{
+    const uint face = texel.y / PROBE_FACE;
+    const uvec2 at = uvec2(texel.x, texel.y % PROBE_FACE);
+    const uint word = probeSurfaceWord(slot, 0u, face, at);
+    const float distance = uintBitsToFloat(work.surfaces[word + 2u * PROBE_PLANE_WORDS]);
+    if (distance <= 0.0)
+    {
+        return;
+    }
+    // probeFacePlace() the other way round.
+    const uint axis = face >> 1;
+    const vec2 p = (vec2(at) + 0.5) / float(PROBE_FACE) * 2.0 - 1.0;
+    vec3 direction;
+    direction[axis] = (face & 1u) != 0u ? -1.0 : 1.0;
+    direction[(axis + 1u) % 3u] = p.x;
+    direction[(axis + 2u) % 3u] = p.y;
+    const vec3 point = normalize(direction) * distance;
+    const vec3 normal = normalize(unpackUnorm4x8(work.surfaces[word + PROBE_PLANE_WORDS]).xyz * 2.0 - 1.0);
+    const uint sun = uint(probeShadow(work, 0u, point, normal) * 15.0 + 0.5);
+    const uint moon = uint(probeShadow(work, 1u, point, normal) * 15.0 + 0.5);
+    work.surfaces[word] = (work.surfaces[word] & 0xFFFFFFu) | sun << 24 | moon << 28;
+}
+
+vec3 groundRadiance();
 
 // rgb: radiance; a: 1 where a surface is seen, 0 for the sky.
 vec4 radianceTowards(Atmosphere a, ProbeWorkRef work, uint slot, vec3 direction)
@@ -47,25 +77,25 @@ vec4 radianceTowards(Atmosphere a, ProbeWorkRef work, uint slot, vec3 direction)
     const float distance = uintBitsToFloat(work.surfaces[word + 2u * PROBE_PLANE_WORDS]);
     if (distance <= 0.0)
     {
-        const vec3 sky = direction.z > 0.0 ? environmentSky(a, direction) : ambientIrradiance(direction) * (1.0 / ATMOSPHERE_PI);
+        const vec3 sky = direction.z > 0.0 ? environmentSky(a, direction) : groundRadiance();
         return vec4(sky, 0.0);
     }
     const vec3 base = srgbToLinear(unpackUnorm4x8(work.surfaces[word]).rgb);
     const vec4 packed = unpackUnorm4x8(work.surfaces[word + PROBE_PLANE_WORDS]);
     const vec3 normal = normalize(packed.xyz * 2.0 - 1.0);
     ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
-    const vec3 point = direction * distance + normal * 0.1;
-    vec2 shadow = vec2(0.0);
-    if (dot(normal, e.sunDirection) > 0.0)
-    {
-        shadow.x = probeShadow(work, slot, point, e.sunDirection);
-    }
-    if (dot(normal, e.moonDirection) > 0.0)
-    {
-        shadow.y = probeShadow(work, slot, point, e.moonDirection);
-    }
+    const uint reaching = work.surfaces[word] >> 24; // shadeSurface()
+    const vec2 shadow = vec2(reaching & 15u, reaching >> 4) / 15.0;
     const vec3 lit = base * surfaceIrradiance(ambientIrradiance(normal), normal, shadow) * (1.0 / ATMOSPHERE_PI);
     return vec4(mix(lit, base / max(e.exposure, 1e-20), packed.a), 1.0);
+}
+
+// The radiance of the ground where the capture shows none: as the sky's ambient has it
+// (asrAtmosphereExposureC.glsl), so a probe seeing nothing lights as the open sky does.
+vec3 groundRadiance()
+{
+    ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
+    return (e.skyIrradiance + e.sunLight * max(e.sunDirection.z, 0.0) + e.moonLight * max(e.moonDirection.z, 0.0)) * (BOUNCE_ALBEDO / ATMOSPHERE_PI);
 }
 
 // A level's texels around a direction, filtered.
@@ -78,35 +108,58 @@ vec4 levelTowards(uint slot, uint level, vec3 direction)
                mix(imageLoad(probeAtlasOut, low + ivec2(0, 1)), imageLoad(probeAtlasOut, low + ivec2(1, 1)), part.x), part.y);
 }
 
+shared vec3 sharedSums[64][9];
+shared float sharedTotals[64];
+
+// From level 0, whose texels are each surface or sky. The blurred levels mix them, and only
+// the surfaces' share is divided: from those, a bright opening in a dark wall came out a
+// third too dark. One workgroup shares the texels out.
 void harmonics(ProbeWorkRef work, uint slot)
 {
-    const uint level = 3u;
-    const uint size = PROBE_LEVEL0 >> level;
-    const uvec2 origin = probeLevelOrigin(slot, level);
-    ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
+    const uint size = PROBE_LEVEL0;
+    const uint inner = size - 2u; // without the border
+    const uvec2 origin = probeLevelOrigin(slot, 0u);
+    const uint thread = gl_LocalInvocationIndex;
+    const float surfaceScale = 1.0 / max(ExposureRef(ViewRef(push.view).exposure).ambient[0].w, 1e-3);
     vec3 sums[9];
     for (int b = 0; b < 9; ++b)
     {
         sums[b] = vec3(0.0);
     }
     float total = 0.0;
-    for (uint y = 1u; y + 1u < size; ++y)
+    for (uint i = thread; i < inner * inner; i += 64u)
     {
-        for (uint x = 1u; x + 1u < size; ++x)
+        const uvec2 texelAt = uvec2(i % inner, i / inner) + 1u;
+        const vec3 d = probeTexelDirection(texelAt, size);
+        const float spread = abs(d.x) + abs(d.y) + abs(d.z);
+        const float angle = spread * spread * spread; // a texel's solid angle, up to a factor
+        const vec4 texel = imageLoad(probeAtlasOut, ivec2(origin + texelAt));
+        // Readers scale the ambient by ambient[0].w; surfaces here already hold it.
+        const vec3 light = texel.rgb * (texel.a > 0.5 ? surfaceScale : 1.0);
+        float basis[9];
+        shBasis(d, basis);
+        for (int b = 0; b < 9; ++b)
         {
-            const vec3 d = probeTexelDirection(uvec2(x, y), size);
-            const float spread = abs(d.x) + abs(d.y) + abs(d.z);
-            const float angle = spread * spread * spread; // a texel's solid angle, up to a factor
-            const vec4 texel = imageLoad(probeAtlasOut, ivec2(origin + uvec2(x, y)));
-            // Readers scale the ambient by ambient[0].w; surfaces here already hold it.
-            const vec3 light = texel.rgb * mix(1.0, 1.0 / max(e.ambient[0].w, 1e-3), texel.a);
-            float basis[9];
-            shBasis(d, basis);
-            for (int b = 0; b < 9; ++b)
-            {
-                sums[b] += light * basis[b] * angle;
-            }
-            total += angle;
+            sums[b] += light * basis[b] * angle;
+        }
+        total += angle;
+    }
+    sharedTotals[thread] = total;
+    for (int b = 0; b < 9; ++b)
+    {
+        sharedSums[thread][b] = sums[b];
+    }
+    barrier();
+    if (thread != 0u)
+    {
+        return;
+    }
+    for (uint other = 1u; other < 64u; ++other)
+    {
+        total += sharedTotals[other];
+        for (int b = 0; b < 9; ++b)
+        {
+            sums[b] += sharedSums[other][b];
         }
     }
     for (int b = 0; b < 9; ++b)
@@ -144,15 +197,17 @@ void main()
     const uint level = push.phase;
     if (level == PROBE_LEVELS)
     {
-        if (gl_GlobalInvocationID.xy == uvec2(0u))
-        {
-            harmonics(work, slot);
-        }
+        harmonics(work, slot); // dispatched as one workgroup
         return;
     }
     if (level == PROBE_LEVELS + 1u)
     {
         blurDepths(work, slot, gl_GlobalInvocationID.xy);
+        return;
+    }
+    if (level == PROBE_LEVELS + 2u)
+    {
+        shadeSurface(work, slot, gl_GlobalInvocationID.xy);
         return;
     }
     const uint size = PROBE_LEVEL0 >> level;

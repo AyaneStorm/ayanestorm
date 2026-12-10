@@ -263,6 +263,7 @@ void declareSceneGraph(FrameGraph& graph)
                               { ResultMultiscatterLut, ComputeRead },
                               { ResultSkyViewLut, ComputeRead },
                               { ResultExposure, ComputeRead },
+                              { ResultDrawArguments, ComputeWrite | Keep }, // what its list turned away
                               { ResultProbes, ComputeRead | ComputeWrite | Keep } });
     // Two dispatches: the work list (light's point, bands, rays), then the rays over it.
     graph.addPass("contact shadows", { { ResultDepth, ComputeRead | Keep },

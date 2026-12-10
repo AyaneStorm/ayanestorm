@@ -809,8 +809,8 @@ void SceneStore::applyInstance(const InstanceCommand& command, uint64_t frame)
         instanceSphere(instance, current.cachedSphere);
         staleShadow(current.cachedSphere);
     }
-    // Probes stand among what the static cache holds.
-    if (current.cachedSphere[3] > 0.f)
+    // Probes stand among what the static cache holds and they capture.
+    if (current.cachedSphere[3] > 0.f && (instance.flags & INSTANCE_BLENDED) == 0)
     {
         mProbes.set(command.id, instance.rows);
     }
@@ -861,7 +861,15 @@ void SceneStore::staleMaterial(uint32_t material)
     {
         const InstanceUse& use = mInstanceUses[id];
         const bool solid = use.kind < SCENE_OPAQUE_KINDS && (use.kind & 2) == 0; // cast without their texture
-        if (!solid && use.cachedSphere[3] > 0.f)
+        if (!(use.cachedSphere[3] > 0.f))
+        {
+            continue;
+        }
+        if (solid)
+        {
+            mProbes.recolor(use.cachedSphere); // the probes still see its color
+        }
+        else
         {
             staleShadow(use.cachedSphere);
         }
@@ -958,7 +966,10 @@ void SceneStore::settleMoving(uint64_t frame)
         writeEntry(SceneTable::Instances, it->first, &instance, sizeof(instance));
         instanceSphere(instance, use.cachedSphere);
         staleShadow(use.cachedSphere);
-        mProbes.set(it->first, instance.rows);
+        if ((instance.flags & INSTANCE_BLENDED) == 0)
+        {
+            mProbes.set(it->first, instance.rows);
+        }
         use.moving = false;
         use.stateHash = hashBytes(&instance, sizeof(instance));
         it = mMovingInstances.erase(it);

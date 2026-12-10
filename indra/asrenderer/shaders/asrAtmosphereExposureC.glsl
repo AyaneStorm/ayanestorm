@@ -23,10 +23,6 @@ const uint SAMPLES_PER_THREAD = 16u; // 1024 directions in all, on a 32 by 32 gr
 const float SKY_KEY = 0.5;
 
 const vec3 LUMINANCE = vec3(0.2126, 0.7152, 0.0722); // Rec. 709
-// What the ground below reflects into surfaces' ambient light, as a typical mix of grass, soil
-// and paving. The atmosphere's own ground albedo is 0 (EEP skies are fitted without it), so it
-// cannot serve here; without any, a face turned down gets no ambient at all.
-const float BOUNCE_ALBEDO = 0.2;
 shared vec4 sharedSums[64]; // rgb: cosine-weighted, a: uniform over the hemisphere's luminance
 shared vec3 sharedHarmonics[64][9]; // the sky's radiance projected on the harmonics, uniform samples
 
@@ -162,4 +158,6 @@ void main()
     const float mean = dot(coefficients[0], LUMINANCE) * ATMOSPHERE_PI * 0.282095;
     const float share = AtmosphereRef(view.atmosphere).moonTint.w;
     result.ambient[0].w = max(share * dot(sunLight, LUMINANCE) / max(mean, 1e-12), 1.0);
+    // ambient[1].w: SkyInput::probeAmbient, for probeAmbient() in asrProbeLighting.glsl.
+    result.ambient[1].w = AtmosphereRef(view.atmosphere).moonEarthshineColor.w;
 }

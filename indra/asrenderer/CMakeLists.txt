@@ -118,6 +118,10 @@ foreach(shader asrProbeCullC asrProbeV asrProbeLightC asrSceneResolveSkyC asrSce
 endforeach()
 add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrProbeLightC.spv APPEND
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneLighting.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrAtmosphere.glsl)
+foreach(shader asrSceneCullC asrProbeCullC)
+    add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCounts.glsl)
+endforeach()
 # The texture encoders share their block loading and line fitting.
 foreach(shader asrTextureMipC asrEncodeBC1C asrEncodeBC45C asrEncodeBC7C)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND

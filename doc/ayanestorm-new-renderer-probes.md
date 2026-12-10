@@ -97,21 +97,33 @@ Written after reading the scene graph and the shadow path. Vulkan and Metal in o
 
 **Batch A written, Vulkan and Metal (10 December 2026), run in `asrenderer_test` only.** 64 probes, 30.6 MB; the pass takes 0.13 ms on Vulkan, 0.22 ms on Metal (lighting only). Where it differs from the plan above:
 - Captures are kept in a buffer, and reflections in one octahedral atlas (bindings 23 and 24), stored exposed so half floats hold nights.
-- The sun's shadow in a probe is traced through its own capture, not the cascades: they follow the camera, so a room behind it would be lit through its walls.
+- The sun's shadow in a probe does not come from the cascades: they follow the camera, so a room behind it would be lit through its walls. (First traced through the capture; since replaced, below.)
 - With nothing stale, one probe is captured again every 16 frames: textures and LODs load without marking any.
 - Debug view 13 turns probes off, but like every debug view it also changes the tone mapping: do not compare brightness with it.
 - Not yet checked: a closed room, normal maps in captures (left out), triplanar ground (from above only).
 
 **After the viewer checks (10 December 2026).** Seen and fixed: a line at cell borders (now a blend of the eight cells around a point, `PROBE_FULL` the weight from which probes replace the sky), a near-black street (probes behind the surface rejected, 1 m kept from thin boxes), flashes when the sun moves (harmonics stored exposed), streaks (blurred distances and Chebyshev's bound), a flicker (a probe keeps its place, and waits 90 unchanged frames before a recapture), hard warm and blue edges on faces (gradual facing weight from the surface's own normal). The viewer confirmed the flicker gone and the face better. **Left: too dark, indoors most.**
 
-**Next build, proposed, the user has not said go.** From `reflection-probe-comparison-and-darkness.md`, its claims checked against the code:
+**The five items below are written (10 December 2026), Vulkan and Metal, passing in `asrenderer_test`; viewer unbuilt.** Beyond the list:
+- The overflow count showed every capture of the test city overflowing: geometry was lost at random. The cull now drops clusters facing away and the list holds 131,072 (0.75 MB more).
+- Item 2: cells without a probe count as open sky for ambient (`PROBE_COVER`); reflections keep `PROBE_FULL` 0.1, so that metal indoors does not show the sky.
+- Item 5 keeps a share of the difference only where a probe is darker than the sky. Test flag `--probe-ambient`.
+- Only cells in the shader's grid, and one around it, get a probe; constant changes nearby no longer hold back the refresh in turn.
+- Debug views 14 and 15 turn off the probes' ambient and reflections alone.
+
+From `reflection-probe-comparison-and-darkness.md`, its claims checked against the code:
 1. `asrProbeLightC.glsl` `harmonics()`: the division by `ambient[0].w` comes after the blur mixed hits and sky, a third too dark at openings. Divide before they mix, projecting from level 0 or keeping hits and sky apart.
 2. `asrProbeLighting.glsl`: `PROBE_FULL` is 0.1 (0.25 before the face fix), and the facing weight is squared, so dark probes take over easily. Replace the sky by meaningful coverage.
 3. Captures: honor single-sided faces (culling off today, normals turned to the probe); recapture on opaque texture changes (`staleMaterial()` skips solid kinds); leave blended instances out of placement; count the list's overflow; write `vertexCount` once, before the cull.
 4. Debug view 13 must keep the normal display path (tone mapping, bloom, user exposure).
 5. New live setting `ASRendererProbeAmbient` (0.5): the share of the open sky's ambient kept where probes block it. Diffuse only; reflections unchanged.
 
-Build after: a sun shadow map per captured probe, in place of `probeShadow()`, whose test asks what the probe sees and so shadows wrongly.
+**Also written, same build (10 December 2026):**
+- **Sun and moon shadow maps per captured probe**, replacing the trace through the capture. One set (four 256 x 256 maps: each light's near, 24 m, and far, 64 m; 2 MB) serves every probe: what it tells is kept in the capture's color words, 4 bits per light. Drawn at each capture, and for the nearest outdated probe, one a frame, once the sun or moon has moved 1 degree. Checked against the screen's shadow: they agree save at edges.
+- A far change recaptures the probes it shows in: up to 128 m, from a radius of 8 % of the distance.
+- Captures no longer follow the viewer's LOD factor.
+
+Left: manual probes and parallax (batch B); materials and specular filtering, with local lights and PBR.
 
 Open: 'render rate holds during the stall' fails on the Mac in every run, sometimes on Windows, even with no scene; not looked into.
 

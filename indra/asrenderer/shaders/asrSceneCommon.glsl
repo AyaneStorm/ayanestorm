@@ -473,6 +473,8 @@ const uint DEBUG_VIEW_SHADOW_CAUSE = 10u;
 const uint DEBUG_VIEW_SHADOW_PATH = 11u;
 const uint DEBUG_VIEW_CONTACT_MASK = 12u; // the contact shadow mask, white lit
 const uint DEBUG_VIEW_NO_PROBES = 13u;    // ambient and reflections from the sky alone
+const uint DEBUG_VIEW_NO_PROBE_AMBIENT = 14u;    // ambient from the sky alone
+const uint DEBUG_VIEW_NO_PROBE_REFLECTION = 15u; // reflections from the sky alone
 
 // The sphere touches the view frustum and is nearer than the far clip.
 bool insideView(ViewRef view, vec3 center, float radius)

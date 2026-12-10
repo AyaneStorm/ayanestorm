@@ -1,6 +1,7 @@
 /**
  * asrProbeV.glsl
- * A probe's capture: asrProbeCullC.glsl's clusters, each entry on its cube face's layer.
+ * A probe's capture: asrProbeCullC.glsl's clusters, each entry on its cube face's layer. Or
+ * its shadow maps (push.phase PROBE_CULL_SHADOWS), a layer each.
  */
 #version 460
 #extension GL_GOOGLE_include_directive : require
@@ -37,8 +38,33 @@ void main()
     const uint vertex = clusterIndex(cluster.indices, uint(gl_VertexIndex));
     const vec3 packed = packedPosition(cluster.positions, vertex);
     vary_fromProbe = transformPoint(instance.rows, packed) - probes.capture.xyz;
-    const vec3 p = probeFacePlace(face, vary_fromProbe);
-    gl_Position = vec4(p.xy, PROBE_NEAR, p.z); // reversed depth, as every scene pass
+    const bool shadows = push.phase == PROBE_CULL_SHADOWS; // cast from both sides
+    if (!shadows && (instance.flags & INSTANCE_DOUBLE_SIDED) == 0u)
+    {
+        // The back of a one-sided face is not there, as on screen. Told here from the corners:
+        // half the cube's faces are mirrored, so the winding on them says nothing.
+        vec3 corners[3];
+        for (uint i = 0u; i < 3u; ++i)
+        {
+            const uint corner = clusterIndex(cluster.indices, triangle * 3u + i);
+            corners[i] = transformPoint(instance.rows, packedPosition(cluster.positions, corner)) - probes.capture.xyz;
+        }
+        const float turned = (instance.flags & INSTANCE_FLIPPED) != 0u ? -1.0 : 1.0; // a mirrored instance
+        if (turned * dot(cross(corners[1] - corners[0], corners[2] - corners[0]), corners[0]) >= 0.0)
+        {
+            gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
+    }
+    if (shadows)
+    {
+        gl_Position = vec4(probeShadowPlace(face, probeShadowLight(face), vary_fromProbe), 1.0);
+    }
+    else
+    {
+        const vec3 p = probeFacePlace(face, vary_fromProbe);
+        gl_Position = vec4(p.xy, PROBE_NEAR, p.z); // reversed depth, as every scene pass
+    }
 
     const Material material = MaterialsRef(push.materials).items[instance.material];
     WordsRef attributes = WordsRef(cluster.attributes);

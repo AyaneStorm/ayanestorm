@@ -389,6 +389,8 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     // runs from 0.02 to 1.7, flat in one sky and harsh in the next. Set by eye (user).
     static LLCachedControl<F32> ambientLevel(gSavedSettings, "ASRendererAmbientLevel", 0.5f);
     sky.ambientShare = llclamp(F32(ambientLevel()), 0.f, 1.f);
+    static LLCachedControl<F32> probeAmbient(gSavedSettings, "ASRendererProbeAmbient", 0.5f);
+    sky.probeAmbient = llclamp(F32(probeAmbient()), 0.f, 1.f);
 
     // The sun's image at OpenGL's size, which EEP skies were made against: llvosky.cpp's sun
     // square reaches HEAVENLY_BODY_FACTOR x SUN_DISK_RADIUS (0.5) x sun_scale of its distance

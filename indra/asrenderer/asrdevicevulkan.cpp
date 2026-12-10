@@ -1749,7 +1749,10 @@ private:
         setup.depthTest = setup.depthWrite = true;
         mProbeCullPipeline = createComputePipeline("asrProbeCullC", error);
         mProbePipeline = mProbeCullPipeline ? createSceneRasterPipeline("asrProbeV", "asrProbeF", setup, error) : VK_NULL_HANDLE;
-        mProbeLightPipeline = mProbePipeline ? createComputePipeline("asrProbeLightC", error) : VK_NULL_HANDLE;
+        RasterSetup shadowSetup; // depth alone; the fragment's discard cuts masked casters out
+        shadowSetup.depthTest = shadowSetup.depthWrite = true;
+        mProbeShadowPipeline = mProbePipeline ? createSceneRasterPipeline("asrProbeV", "asrProbeF", shadowSetup, error) : VK_NULL_HANDLE;
+        mProbeLightPipeline = mProbeShadowPipeline ? createComputePipeline("asrProbeLightC", error) : VK_NULL_HANDLE;
         if (!mProbeLightPipeline)
         {
             return false;
@@ -1764,6 +1767,8 @@ private:
         }
         made = made && createProbeImage(mProbeAtlas, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                         { PROBE_ATLAS_WIDTH, PROBE_ATLAS_HEIGHT }, 1, 8);
+        made = made && createProbeImage(mProbeShadows, DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                        { PROBE_SHADOW_SIZE, PROBE_SHADOW_SIZE }, PROBE_SHADOW_MAPS, 4);
         for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
         {
             const VkImageUsageFlags usage = i == PROBE_PLANES ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
@@ -1822,6 +1827,7 @@ private:
             target = TargetImage();
         };
         destroy(mProbeAtlas);
+        destroy(mProbeShadows);
         for (TargetImage& target : mProbeTargets)
         {
             destroy(target);
@@ -1831,7 +1837,7 @@ private:
             destroyBuffer(view, MemoryCategory::Staging);
         }
         destroyBufferObject(mProbeWork, MemoryCategory::Probes);
-        for (VkPipeline* pipeline : { &mProbeCullPipeline, &mProbePipeline, &mProbeLightPipeline })
+        for (VkPipeline* pipeline : { &mProbeCullPipeline, &mProbePipeline, &mProbeShadowPipeline, &mProbeLightPipeline })
         {
             vkDestroyPipeline(mDevice, *pipeline, nullptr);
             *pipeline = VK_NULL_HANDLE;
@@ -1866,17 +1872,22 @@ private:
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         constexpr VkAccessFlags2 storage = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        if (mProbeFrame.capture != PROBE_NONE)
+        // Lists what the capture (phase 0) or the shadow maps (PROBE_CULL_SHADOWS) draw.
+        const auto cull = [&](uint32_t phase)
         {
             vkCmdFillBuffer(commands, mProbeWork.buffer, 0, PROBE_HARMONICS, 0);
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mProbeCullPipeline);
+            mScenePush.phase = phase;
             pushScene(commands);
             vkCmdDispatch(commands, (mSceneInstanceEnd + 63) / 64, 1, 1);
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage,
                           VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
                           VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-
+        };
+        if (mProbeFrame.capture != PROBE_NONE)
+        {
+            cull(0);
             VkRenderingAttachmentInfo attachments[PROBE_PLANES + 1];
             for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
             {
@@ -1917,7 +1928,49 @@ private:
             }
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
         }
+        if (mProbeFrame.shadow != PROBE_NONE)
+        {
+            // The capture's draw may still be reading the list.
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                          VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            cull(PROBE_CULL_SHADOWS);
+            toLayout(mProbeShadows, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            VkRenderingAttachmentInfo depth{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+            depth.imageView = mProbeShadows.view;
+            depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; // to 0, the farthest from the light
+            depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            VkRenderingInfo rendering{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+            rendering.renderArea = { { 0, 0 }, { PROBE_SHADOW_SIZE, PROBE_SHADOW_SIZE } };
+            rendering.layerCount = PROBE_SHADOW_MAPS;
+            rendering.pDepthAttachment = &depth;
+            vkCmdBeginRendering(commands, &rendering);
+            const VkViewport viewport{ 0.f, 0.f, float(PROBE_SHADOW_SIZE), float(PROBE_SHADOW_SIZE), 0.f, 1.f };
+            vkCmdSetViewport(commands, 0, 1, &viewport);
+            vkCmdSetScissor(commands, 0, 1, &rendering.renderArea);
+            vkCmdSetCullMode(commands, VK_CULL_MODE_NONE);
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mProbeShadowPipeline);
+            vkCmdDrawIndirect(commands, mProbeWork.buffer, 0, 1, sizeof(GpuDrawArguments));
+            vkCmdEndRendering(commands);
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VkBufferImageCopy region{};
+            region.bufferOffset = PROBE_SHADOWS;
+            region.imageSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, PROBE_SHADOW_MAPS };
+            region.imageExtent = { PROBE_SHADOW_SIZE, PROBE_SHADOW_SIZE, 1 };
+            vkCmdCopyImageToBuffer(commands, mProbeShadows.image, VK_IMAGE_LAYOUT_GENERAL, mProbeWork.buffer, 1, &region);
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+        }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mProbeLightPipeline);
+        if (mProbeFrame.shadow != PROBE_NONE)
+        {
+            mScenePush.list = mProbeFrame.shadow;
+            mScenePush.phase = PROBE_LEVELS + 2;
+            pushScene(commands);
+            vkCmdDispatch(commands, PROBE_FACE / 8, PROBE_FACE / 8 * 6, 1);
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+        }
         if (mProbeFrame.capture != PROBE_NONE)
         {
             // The capture's blurred distances, which nothing else in this pass reads.
@@ -4554,7 +4607,7 @@ private:
         view.lodProposals = mInstanceLods.address + uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.shadowReach = mInstanceLods.address + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = mContactShadows.address;
-        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mProbeWork.address, *static_cast<GpuProbes*>(mProbeViews[slot].mapped));
+        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, mProbeWork.address, *static_cast<GpuProbes*>(mProbeViews[slot].mapped));
         vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
         address.buffer = mProbeViews[slot].buffer;
         view.probes = vkGetBufferDeviceAddress(mDevice, &address);
@@ -5749,6 +5802,8 @@ private:
     TargetImage mProbeAtlas;                    // every probe's reflections, kept in the general layout
     TargetImage mProbeTargets[PROBE_PLANES + 1]; // the one capture being drawn, six layers: its planes, then depth
     VkPipeline mProbeCullPipeline = VK_NULL_HANDLE;
+    TargetImage mProbeShadows;                  // its sun and moon shadow maps, a layer each
+    VkPipeline mProbeShadowPipeline = VK_NULL_HANDLE;
     VkPipeline mProbePipeline = VK_NULL_HANDLE;
     VkPipeline mProbeLightPipeline = VK_NULL_HANDLE;
     ProbeFrame mProbeFrame;

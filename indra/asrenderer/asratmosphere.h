@@ -94,6 +94,9 @@ struct SkyInput
     // The least a surface's ambient may be, as a share of the sunlight on a face turned to the
     // sun (ASRendererAmbientLevel). 0 leaves the physical sky's ambient alone.
     float ambientShare = 0.f;
+    // Where a reflection probe finds less ambient than the open sky's, the share of the
+    // difference kept (ASRendererProbeAmbient). 0 leaves what the probes find.
+    float probeAmbient = 0.5f;
 
     // The sun and moon as images, each a square facing the camera, `up` its top edge in the
     // world. The air in front dims them and the planet hides them. Without an image a disc
@@ -253,7 +256,7 @@ struct GpuAtmosphere
     float milkyWaySaturation;
     float moonHeightScale; // the height map's range in moon radii; 0: no relief shadows
     float moonEarthshineColor[3];
-    float pad;
+    float probeAmbient; // SkyInput::probeAmbient
     float moonTint[3];
     float ambientShare; // SkyInput::ambientShare
     float sunGlow[4]; // size, focus, -, -
