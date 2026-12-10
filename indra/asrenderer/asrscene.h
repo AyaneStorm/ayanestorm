@@ -35,6 +35,8 @@
  */
 #pragma once
 
+#include "asrprobes.h"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1320,8 +1322,12 @@ public:
     void setMorphMask(uint32_t id, uint32_t target, const float* values, uint32_t count);
     void removeMorph(uint32_t id);
 
+    // Every manual reflection probe there is, replacing those set before.
+    void setProbes(std::vector<ProbeVolume>&& probes);
+
     // Render thread.
     void take(SceneCommands& commands);
+    bool takeProbes(std::vector<ProbeVolume>& probes); // false when none were set since
     uint32_t reserveGeometry(); // for the store's own geometries
     uint32_t reserveInstance(); // for the store's own instances (shadow twins)
     void releaseGeometry(uint32_t id);
@@ -1338,6 +1344,8 @@ private:
 
     std::mutex mMutex; // held only to move a command, so neither thread really waits
     SceneCommands mCommands;
+    std::vector<ProbeVolume> mProbeVolumes;
+    bool mProbesSet = false;
     std::vector<uint32_t> mFreeGeometries;
     std::vector<uint32_t> mFreeInstances;
     std::vector<uint32_t> mFreeMaterials;

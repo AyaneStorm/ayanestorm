@@ -1109,6 +1109,25 @@ void SceneQueue::take(SceneCommands& commands)
     std::swap(commands, mCommands);
 }
 
+void SceneQueue::setProbes(std::vector<ProbeVolume>&& probes)
+{
+    std::lock_guard<std::mutex> lock(mMutex);
+    mProbeVolumes = std::move(probes);
+    mProbesSet = true;
+}
+
+bool SceneQueue::takeProbes(std::vector<ProbeVolume>& probes)
+{
+    std::lock_guard<std::mutex> lock(mMutex);
+    const bool set = mProbesSet;
+    if (set)
+    {
+        std::swap(probes, mProbeVolumes);
+        mProbesSet = false;
+    }
+    return set;
+}
+
 uint32_t SceneQueue::reserveGeometry()
 {
     std::lock_guard<std::mutex> lock(mMutex);

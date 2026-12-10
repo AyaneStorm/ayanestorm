@@ -17,12 +17,16 @@ const float PROBE_FULL = 0.1;
 const float PROBE_COVER = 0.5;
 const float PROBE_COVER_LEAST = 0.2;
 
-uint gProbeSlots[8];
-float gProbeShares[8]; // of the reflections
+const uint PROBE_MANUAL_MOST = 4u; // manual probes at a point
+
+uint gProbeSlots[8u + PROBE_MANUAL_MOST]; // manual ones first
+float gProbeShares[8u + PROBE_MANUAL_MOST]; // of the reflections
+float gProbeAmbientShares[8u + PROBE_MANUAL_MOST];
 uint gProbeCount = 0u;
+uint gProbeManual = 0u; // how many are manual
+vec3 gProbePoint;
 float gProbeSky = 1.0; // the sky's share of the reflections
 float gProbeSkyAmbient = 1.0; // and of the ambient
-float gProbeAmbientScale = 0.0; // a probe's share of the ambient, over its share of the reflections
 
 // How much of a point, `distance` metres from a probe, it can see, from the blurred distances
 // around that direction and their spread (Chebyshev's bound, as in dynamic diffuse global
@@ -46,19 +50,85 @@ float probeSees(ProbeWorkRef work, uint slot, vec3 d, float distance)
     return open * open * open;
 }
 
+// The manual probes whose volumes hold a point. Returns their share of its light: all of it in
+// a box, with a sharp edge as in OpenGL, since creators fit boxes to walls; less towards a
+// sphere's edge.
+float findManualProbes(ProbesRef probes, vec3 point)
+{
+    const ivec3 cell = ivec3(floor((point - probes.gridOrigin.xyz) / PROBE_CELL));
+    if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, PROBE_GRID)))
+    {
+        return 0.0;
+    }
+    uvec2 left = probes.manual[(cell.z * PROBE_GRID.y + cell.y) * PROBE_GRID.x + cell.x];
+    float total = 0.0;
+    float cover = 0.0;
+    while ((left.x | left.y) != 0u && gProbeCount < PROBE_MANUAL_MOST)
+    {
+        const uint word = left.x != 0u ? 0u : 1u;
+        const uint slot = word * 32u + uint(findLSB(left[word]));
+        left[word] &= left[word] - 1u;
+        const vec4 at = vec4(point, 1.0);
+        const vec3 q = vec3(dot(probes.volumes[slot * 4u], at), dot(probes.volumes[slot * 4u + 1u], at), dot(probes.volumes[slot * 4u + 2u], at));
+        const vec4 kind = probes.volumes[slot * 4u + 3u];
+        float share;
+        if (kind.x == PROBE_BOX)
+        {
+            const float inner = 1.0 - max(max(abs(q.x), abs(q.y)), abs(q.z));
+            if (inner <= 0.0)
+            {
+                continue;
+            }
+            share = max(inner, 0.001);
+            cover = 1.0;
+        }
+        else
+        {
+            const float d = length(q);
+            if (d >= 1.0)
+            {
+                continue;
+            }
+            share = min(2.0 - 2.0 * d, 1.0) / max(d * kind.z, 0.001);
+            cover += share * max(kind.z, 1.0) * 4.0;
+        }
+        gProbeSlots[gProbeCount] = slot;
+        gProbeShares[gProbeCount] = share;
+        gProbeAmbientShares[gProbeCount] = kind.y;
+        ++gProbeCount;
+        total += share;
+    }
+    cover = min(cover, 1.0);
+    for (uint i = 0u; i < gProbeCount; ++i)
+    {
+        gProbeShares[i] *= cover / max(total, 1e-6);
+        gProbeAmbientShares[i] *= gProbeShares[i];
+    }
+    gProbeManual = gProbeCount;
+    return cover;
+}
+
 // `normal`: the surface's own, before maps.
 void findProbes(vec3 point, vec3 normal)
 {
     gProbeCount = 0u;
+    gProbeManual = 0u;
+    gProbePoint = point;
     gProbeSky = 1.0;
     gProbeSkyAmbient = 1.0;
-    gProbeAmbientScale = 0.0;
     ViewRef view = ViewRef(push.view);
     if (view.probes == 0ul || view.debugView == DEBUG_VIEW_NO_PROBES)
     {
         return;
     }
     ProbesRef probes = ProbesRef(view.probes);
+    const float automatic = 1.0 - findManualProbes(probes, point + normal * 0.1);
+    if (automatic <= 0.0)
+    {
+        gProbeSky = 0.0;
+        gProbeSkyAmbient = 0.0;
+        return;
+    }
     // Blended between the eight cells around, by the distance to their middles, so nothing
     // jumps where a cell ends.
     const vec3 place = (point - probes.gridOrigin.xyz) / PROBE_CELL - 0.5;
@@ -100,15 +170,43 @@ void findProbes(vec3 point, vec3 normal)
         ++gProbeCount;
         total += share;
     }
-    const float scale = 1.0 / max(total, PROBE_FULL);
-    for (uint i = 0u; i < gProbeCount; ++i)
+    const float scale = automatic / max(total, PROBE_FULL);
+    const float cover = min(total / (PROBE_COVER * max(whole, PROBE_COVER_LEAST)), 1.0);
+    const float ambientScale = automatic * cover / max(total, 1e-6);
+    for (uint i = gProbeManual; i < gProbeCount; ++i)
     {
+        gProbeAmbientShares[i] = gProbeShares[i] * ambientScale;
         gProbeShares[i] *= scale;
     }
-    gProbeSky = 1.0 - min(total / PROBE_FULL, 1.0);
-    const float cover = min(total / (PROBE_COVER * max(whole, PROBE_COVER_LEAST)), 1.0);
-    gProbeSkyAmbient = 1.0 - cover;
-    gProbeAmbientScale = cover / max(total * scale, 1e-6);
+    gProbeSky = automatic * (1.0 - min(total / PROBE_FULL, 1.0));
+    gProbeSkyAmbient = automatic * (1.0 - cover);
+}
+
+// A direction's as seen from the middle of a manual probe whose surroundings stand on its
+// volume's edge (parallax correction).
+vec3 probeParallax(ProbesRef probes, uint slot, vec3 direction)
+{
+    vec3 q, ray; // in the volume's own space
+    for (uint i = 0u; i < 3u; ++i)
+    {
+        const vec4 row = probes.volumes[slot * 4u + i];
+        q[i] = dot(row, vec4(gProbePoint, 1.0));
+        ray[i] = dot(row.xyz, direction);
+    }
+    float along;
+    if (probes.volumes[slot * 4u + 3u].x == PROBE_BOX)
+    {
+        const vec3 steep = max(abs(ray), vec3(1e-6));
+        const vec3 sides = (1.0 - q * sign(ray)) / steep;
+        along = min(min(sides.x, sides.y), sides.z);
+    }
+    else
+    {
+        const float a = max(dot(ray, ray), 1e-9);
+        const float b = dot(q, ray);
+        along = (sqrt(max(b * b - a * (dot(q, q) - 1.0), 0.0)) - b) / a;
+    }
+    return gProbePoint + direction * max(along, 0.01) - probes.positions[slot].xyz;
 }
 
 // ambientIrradiance() as the surface receives it.
@@ -132,11 +230,11 @@ vec3 probeAmbient(vec3 normal)
         {
             light += work.harmonics[gProbeSlots[i] * 9u + b].rgb * y[b];
         }
-        ambient += max(light, vec3(0.0)) * gProbeShares[i];
+        ambient += max(light, vec3(0.0)) * gProbeAmbientShares[i];
     }
     // Stored exposed: a probe not lit again yet when the exposure jumps (the sun moved
     // by hand) keeps its brightness on screen, where its old light would flash.
-    ambient = sky * gProbeSkyAmbient + ambient * (gProbeAmbientScale / max(e.exposure, 1e-20));
+    ambient = sky * gProbeSkyAmbient + ambient / max(e.exposure, 1e-20);
     // Where that is darker than the open sky, a share of the sky's is kept: ASRendererProbeAmbient.
     return max(ambient, mix(ambient, sky, e.ambient[1].w));
 }
@@ -155,11 +253,12 @@ vec3 probeReflection(vec3 direction, float glossiness, vec3 sky)
     const vec2 size = vec2(PROBE_TILE * uvec2(PROBE_TILES_ACROSS, PROBE_SLOTS / PROBE_TILES_ACROSS));
     for (uint i = 0u; i < gProbeCount; ++i)
     {
+        const vec3 towards = i < gProbeManual ? probeParallax(ProbesRef(ViewRef(push.view).probes), gProbeSlots[i], direction) : direction;
         // Sampler 0 is linear and clamped (UISampler::LinearClamp).
-        vec3 light = textureLod(sampler2D(probeAtlas, samplers[0]), probeLevelPlace(gProbeSlots[i], low, direction) / size, 0.0).rgb;
+        vec3 light = textureLod(sampler2D(probeAtlas, samplers[0]), probeLevelPlace(gProbeSlots[i], low, towards) / size, 0.0).rgb;
         if (part > 0.0)
         {
-            light = mix(light, textureLod(sampler2D(probeAtlas, samplers[0]), probeLevelPlace(gProbeSlots[i], low + 1u, direction) / size, 0.0).rgb, part);
+            light = mix(light, textureLod(sampler2D(probeAtlas, samplers[0]), probeLevelPlace(gProbeSlots[i], low + 1u, towards) / size, 0.0).rgb, part);
         }
         color += light * (gProbeShares[i] / max(ExposureRef(ViewRef(push.view).exposure).exposure, 1e-20)); // stored exposed
     }

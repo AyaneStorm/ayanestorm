@@ -97,6 +97,8 @@ struct SkyInput
     // Where a reflection probe finds less ambient than the open sky's, the share of the
     // difference kept (ASRendererProbeAmbient). 0 leaves what the probes find.
     float probeAmbient = 0.5f;
+    uint32_t probeCount = 64;   // reflection probes at most (RenderReflectionProbeCount)
+    bool probeAutomatic = true; // beside those objects are (RenderReflectionProbeLevel)
 
     // The sun and moon as images, each a square facing the camera, `up` its top edge in the
     // world. The air in front dims them and the planet hides them. Without an image a disc

@@ -24,6 +24,8 @@ constexpr uint32_t PROBE_GRID_ACROSS = 16; // cells along x and y
 constexpr uint32_t PROBE_GRID_UP = 8;      // along z
 constexpr uint32_t PROBE_GRID_CELLS = PROBE_GRID_ACROSS * PROBE_GRID_ACROSS * PROBE_GRID_UP;
 constexpr uint32_t PROBE_NONE = 0xFF;
+constexpr float PROBE_SPHERE = 1.f; // a manual probe's shape in GpuProbes::volumes; 0 is no manual probe
+constexpr float PROBE_BOX = 2.f;
 
 // The GPU side, as asrProbes.glsl.
 constexpr uint32_t PROBE_SLOTS = 64;
@@ -59,9 +61,21 @@ struct GpuProbes
     uint64_t work;    // the work buffer: draw arguments, harmonics, cluster list, captured surfaces
     uint64_t unused;
     float positions[PROBE_SLOTS][4];
+    float volumes[PROBE_SLOTS][4][4];       // manual probes: three rows taking the world to the unit cube or sphere, then PROBE_SPHERE or PROBE_BOX, its ambient's scale, its radius
+    uint32_t manual[PROBE_GRID_CELLS][2];   // a bit per slot whose manual probe reaches the cell
     uint32_t grid[PROBE_GRID_CELLS];
 };
-static_assert(sizeof(GpuProbes) == 48 + PROBE_SLOTS * 16 + PROBE_GRID_CELLS * 4, "shaders read this layout");
+static_assert(sizeof(GpuProbes) == 48 + PROBE_SLOTS * 80 + PROBE_GRID_CELLS * 12, "shaders read this layout");
+
+// A manual probe: an object made one. Everything in its volume takes its light.
+struct ProbeVolume
+{
+    uint32_t id = 0;
+    bool box = false;     // else a sphere, its radius the first axis's length
+    float rows[3][4] = {}; // the unit cube [-1, 1] to its box in the world
+    float ambiance = 0.f; // above 1 its ambient light is that much brighter
+    float nearClip = 0.f; // metres from its middle nothing is captured in
+};
 
 // What a frame does to the probes.
 struct ProbeFrame
@@ -78,9 +92,10 @@ struct Probe
     bool captured = false; // its capture exists and shows the content as it is
     bool shown = false;    // a capture exists, maybe an old one: the grid lists it
     float position[3] = {};
-    uint32_t wait = 0;   // frames until a stale capture is made again: its surroundings may still be changing
+    float nearClip = 0.f; // ProbeVolume's, as captured
+    uint32_t wait = 0;  // frames until a stale capture is made again: its surroundings may still be changing
     uint32_t waited = 0; // frames it has been stale
-    int64_t cell = 0;
+    int64_t cell = 0; // negative: a manual probe's, -1 - its id
     float sun[3] = {}; // where they stood when its sunlight was last found
     float moon[3] = {};
 };
@@ -98,6 +113,11 @@ public:
     void recolor(const float sphere[4]);
     void touchAll();
 
+    // Every manual probe there is. They take slots before the cells do.
+    void setVolumes(const std::vector<ProbeVolume>& volumes);
+    // How many probes to have at most, and whether cells have any (else manual ones only).
+    void setLimits(uint32_t count, bool automatic);
+
     // Gives the cells nearest the camera their slots. Cheap when nothing changed.
     void update(const float camera[3], uint32_t probeCount);
     // A frame passes, for the probes waiting to be captured again.
@@ -113,6 +133,8 @@ public:
     // Each cell's slot, PROBE_NONE without one; x varies fastest. Shaders blend the eight
     // cells around a point. The first cell starts at gridOrigin(), in metres.
     const std::vector<uint32_t>& grid() const { return mGrid; }
+    // Each cell's manual probes, a bit per slot.
+    const std::vector<uint64_t>& manualGrid() const { return mManualGrid; }
     const float* gridOrigin() const { return mGridOrigin; }
     uint32_t gridVersion() const { return mGridVersion; } // changes when grid() does
 
@@ -135,7 +157,12 @@ private:
     static bool nearThinBox(const Box& box, const float point[3]);
     bool insideThinBox(const int32_t cell[3], const float point[3]) const;
     void buildGrid(const float camera[3]);
+    const ProbeVolume* volumeOf(const Probe& probe) const; // null for an automatic one
 
+    std::unordered_map<int64_t, ProbeVolume> mVolumes; // by Probe::cell
+    std::vector<uint64_t> mManualGrid;
+    uint32_t mLimit = PROBE_SLOTS;
+    bool mAutomatic = true;
     std::unordered_map<uint32_t, Box> mBoxes;
     std::unordered_map<int64_t, Cell> mCells;
     std::unordered_set<uint32_t> mLarge; // boxes reaching past the cells next to theirs: streets, floors

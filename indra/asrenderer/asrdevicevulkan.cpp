@@ -4607,6 +4607,7 @@ private:
         view.lodProposals = mInstanceLods.address + uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.shadowReach = mInstanceLods.address + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = mContactShadows.address;
+        mSceneStore.probes().setLimits(mRecordSky.probeCount, mRecordSky.probeAutomatic);
         mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, mProbeWork.address, *static_cast<GpuProbes*>(mProbeViews[slot].mapped));
         vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
         address.buffer = mProbeViews[slot].buffer;

@@ -125,6 +125,7 @@ bool sLookMoon = false; // --look-moon
 bool sLookSun = false;  // --look-sun: level, towards the sun's azimuth
 bool sFixedCamera = false; // --camera EX EY EZ TX TY TZ: a still camera, eye then target
 float sFixedCameraValues[6]{};
+int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera starts
 bool sContactTest = false; // --contact-test: small things on a platform 200 m up (TestCity)
 bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
 std::string sCloseupBody;  // the body OBJ (MakeHuman base mesh, e.g. anny/src/anny/data/mpfb2/3dobjs/base.obj)
@@ -3185,6 +3186,50 @@ void testProbes()
     placer.update(moved, 2);
     expect(placer.probes()[second].used && !placer.probes()[second].shown && entry(200.f, 8.f, 24.f) == asr::PROBE_NONE,
            "a cell emptied of content loses its probe");
+
+    // Manual probes: a room around the camera, a sphere far out of reach.
+    asr::ProbeVolume room;
+    room.box = true;
+    room.rows[0][0] = room.rows[1][1] = room.rows[2][2] = 20.f;
+    room.rows[0][3] = 140.f;
+    room.rows[1][3] = 8.f;
+    room.rows[2][3] = 24.f;
+    asr::ProbeVolume far = room;
+    far.id = 1;
+    far.box = false;
+    far.rows[0][3] = 4000.f;
+    placer.setLimits(2, true);
+    placer.setVolumes({ room, far });
+    placer.update(moved, 2);
+    uint32_t manual = asr::PROBE_NONE;
+    uint32_t manuals = 0;
+    for (uint32_t slot = 0; slot < 2; ++slot)
+    {
+        if (placer.probes()[slot].used && placer.probes()[slot].cell < 0)
+        {
+            manual = slot;
+            ++manuals;
+        }
+    }
+    expect(manuals == 1 && placer.nextCapture(moved) == manual && placer.probes()[manual].position[0] == 140.f,
+           "a manual probe in reach has a slot and is captured at its middle, one out of reach has none");
+    placer.captured(manual);
+    placer.update(moved, 2);
+    const auto holds = [&placer](float x, float y, float z)
+    {
+        const float* origin = placer.gridOrigin();
+        const uint32_t cx = uint32_t((x - origin[0]) / asr::PROBE_CELL), cy = uint32_t((y - origin[1]) / asr::PROBE_CELL),
+                       cz = uint32_t((z - origin[2]) / asr::PROBE_CELL);
+        return placer.manualGrid()[(cz * asr::PROBE_GRID_ACROSS + cy) * asr::PROBE_GRID_ACROSS + cx];
+    };
+    expect(holds(122.f, 8.f, 24.f) == uint64_t(1) << manual && holds(158.f, 26.f, 24.f) != 0 && holds(180.f, 8.f, 24.f) == 0,
+           "its volume is listed in every cell it reaches, and none elsewhere");
+    placer.setLimits(2, false);
+    placer.update(moved, 2);
+    expect(placer.probes()[manual].cell < 0 && !placer.probes()[1 - manual].used, "with manual probes only, cells have none");
+    placer.setVolumes({});
+    placer.update(moved, 2);
+    expect(!placer.probes()[manual].used && holds(140.f, 8.f, 24.f) == 0, "a manual probe taken away gives its slot back");
 }
 
 void testCullListStats()
@@ -3605,6 +3650,19 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
     if (drawScene)
     {
         city = std::make_unique<asrtest::TestCity>(device->scene(), device->textures(), street, sContactTest);
+        if (sManualProbe != 0)
+        {
+            asr::ProbeVolume probe;
+            probe.box = sManualProbe == 2;
+            probe.ambiance = 6.f; // plain to see: use with --street
+            const auto from = city->camera(0.f, 1280, 720);
+            for (int i = 0; i < 3; ++i)
+            {
+                probe.rows[i][i] = 60.f; // the camera walks off
+                probe.rows[i][3] = from.position[i];
+            }
+            device->scene().setProbes({ probe });
+        }
         city->skyView = sSkyView;
         city->calm = sCalm;
         if (sContactTest)
@@ -4061,6 +4119,10 @@ int main(int argc, char** argv)
         else if (arg == "--look-sun")
         {
             sLookSun = true;
+        }
+        else if (arg == "--manual-probe" && i + 1 < argc)
+        {
+            sManualProbe = std::string(argv[++i]) == "box" ? 2 : 1;
         }
         else if (arg == "--contact-test")
         {

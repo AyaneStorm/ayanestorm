@@ -391,6 +391,13 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     sky.ambientShare = llclamp(F32(ambientLevel()), 0.f, 1.f);
     static LLCachedControl<F32> probeAmbient(gSavedSettings, "ASRendererProbeAmbient", 0.5f);
     sky.probeAmbient = llclamp(F32(probeAmbient()), 0.f, 1.f);
+    // As OpenGL: level 0 has no probes, 1 and 2 (terrain and water, which have none of their
+    // own here) manual ones only.
+    static LLCachedControl<S32> probeLevel(gSavedSettings, "RenderReflectionProbeLevel", 3);
+    static LLCachedControl<S32> probeDetail(gSavedSettings, "RenderReflectionProbeDetail", 1);
+    static LLCachedControl<U32> probeCount(gSavedSettings, "RenderReflectionProbeCount", 256);
+    sky.probeCount = probeLevel() > 0 && probeDetail() >= 0 ? probeCount() : 0;
+    sky.probeAutomatic = probeLevel() > 2;
 
     // The sun's image at OpenGL's size, which EEP skies were made against: llvosky.cpp's sun
     // square reaches HEAVENLY_BODY_FACTOR x SUN_DISK_RADIUS (0.5) x sun_scale of its distance

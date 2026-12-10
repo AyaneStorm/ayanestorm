@@ -22,7 +22,10 @@ constexpr float CLEARANCE = 1.f;       // metres a probe keeps from solid boxes
 constexpr float RISE_STEP = 0.5f;     // metres a probe moves up at a time, out of a solid box
 constexpr int RISE_STEPS = 16;
 constexpr float MOVE_STEP = 4.f;            // metres a probe's place must change before it moves
-constexpr uint32_t WAIT_FRAMES = 90;        // without change before a capture is made again
+constexpr float VOLUME_STEP = 0.5f;         // the same for a manual one
+constexpr float MANUAL_NEAR = 0.1f;         // metres, the least near clip: PROBE_NEAR in asrProbes.glsl
+constexpr float MANUAL_SHARE = 0.75f;       // of the slots, at most, where cells have probes too
+constexpr uint32_t WAIT_FRAMES = 90;       // without change before a capture is made again
 constexpr uint32_t MAX_WAIT_FRAMES = 1800;  // stale this long, it is made again anyway
 constexpr uint32_t RECOLOR_FRAMES = 300;    // between captures of surroundings changing color
 constexpr uint32_t FIRST_FRAMES = 4;     // at least, from a capture to a new probe's, or between two redraws of sunlight
@@ -63,6 +66,56 @@ bool showsIn(const Probe& probe, const float sphere[4])
 {
     const float away = std::sqrt(distance2(probe.position, sphere));
     return away < PROBE_RADIUS + sphere[3] || (away < FAR_SEEN + sphere[3] && sphere[3] > away * SEEN_SIZE);
+}
+
+// How far a manual probe's volume goes along each world axis from its middle.
+void volumeReach(const ProbeVolume& volume, float out[3])
+{
+    const float x = volume.rows[0][0], y = volume.rows[1][0], z = volume.rows[2][0];
+    for (int row = 0; row < 3; ++row)
+    {
+        out[row] = volume.box ? std::fabs(volume.rows[row][0]) + std::fabs(volume.rows[row][1]) + std::fabs(volume.rows[row][2])
+                              : std::sqrt(x * x + y * y + z * z);
+    }
+}
+
+// Of the sphere around it: its own, for a sphere.
+float volumeRadius(const ProbeVolume& volume)
+{
+    float sum = 0.f;
+    for (int row = 0; row < 3; ++row)
+    {
+        for (int axis = 0; axis < (volume.box ? 3 : 1); ++axis)
+        {
+            sum += volume.rows[row][axis] * volume.rows[row][axis];
+        }
+    }
+    return std::sqrt(sum);
+}
+
+// GpuProbes::volumes for a manual probe.
+void fillVolume(const ProbeVolume& volume, float out[4][4])
+{
+    const float radius = volumeRadius(volume);
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        // The axes are at right angles: each one over its squared length is the inverse's row.
+        float length2 = 0.f;
+        for (int row = 0; row < 3; ++row)
+        {
+            length2 += volume.rows[row][axis] * volume.rows[row][axis];
+        }
+        out[axis][3] = 0.f;
+        for (int row = 0; row < 3; ++row)
+        {
+            out[axis][row] = volume.box ? volume.rows[row][axis] / std::max(length2, 1e-6f) : row == axis ? 1.f / radius : 0.f;
+            out[axis][3] -= out[axis][row] * volume.rows[row][3];
+        }
+    }
+    out[3][0] = volume.box ? PROBE_BOX : PROBE_SPHERE;
+    out[3][1] = std::max(volume.ambiance, 1.f);
+    out[3][2] = radius;
+    out[3][3] = 0.f;
 }
 
 } // namespace
@@ -158,6 +211,11 @@ void ProbePlacer::placeAgain(Probe& probe) const
 {
     Probe placed = probe;
     place(placed);
+    if (probe.cell < 0)
+    {
+        probe = placed;
+        return;
+    }
     int32_t cell[3];
     cellFrom(probe.cell, cell);
     if (distance2(placed.position, probe.position) > MOVE_STEP * MOVE_STEP || insideThinBox(cell, probe.position))
@@ -195,6 +253,52 @@ void ProbePlacer::touchAll()
     {
         stale(probe);
     }
+}
+
+const ProbeVolume* ProbePlacer::volumeOf(const Probe& probe) const
+{
+    const auto found = probe.cell < 0 ? mVolumes.find(probe.cell) : mVolumes.end();
+    return found != mVolumes.end() ? &found->second : nullptr;
+}
+
+void ProbePlacer::setVolumes(const std::vector<ProbeVolume>& volumes)
+{
+    mVolumes.clear();
+    for (const ProbeVolume& volume : volumes)
+    {
+        bool valid = volumeRadius(volume) > 0.01f && volumeRadius(volume) < 1024.f; // also refuses NaN
+        for (int row = 0; row < 3; ++row)
+        {
+            valid = valid && std::fabs(volume.rows[row][3]) < PROBE_CELL * (CELL_BIAS - 1);
+        }
+        if (valid)
+        {
+            mVolumes[-1 - int64_t(volume.id)] = volume;
+        }
+    }
+    for (Probe& probe : mProbes)
+    {
+        const ProbeVolume* volume = probe.used ? volumeOf(probe) : nullptr;
+        if (!volume)
+        {
+            continue;
+        }
+        const float middle[3] = { volume->rows[0][3], volume->rows[1][3], volume->rows[2][3] };
+        if (distance2(probe.position, middle) > VOLUME_STEP * VOLUME_STEP || probe.nearClip != volume->nearClip)
+        {
+            stale(probe);
+        }
+    }
+    mCellsChanged = true;
+    mGridStale = true;
+}
+
+void ProbePlacer::setLimits(uint32_t count, bool automatic)
+{
+    count = std::min(count, PROBE_SLOTS);
+    mCellsChanged = mCellsChanged || count != mLimit || automatic != mAutomatic;
+    mLimit = count;
+    mAutomatic = automatic;
 }
 
 // Inside a box thin enough to be solid, or closer than CLEARANCE to it.
@@ -247,9 +351,18 @@ bool ProbePlacer::insideThinBox(const int32_t cell[3], const float point[3]) con
     return false;
 }
 
-// The middle of the cell's content, moved up out of solid boxes.
+// The middle of the cell's content, moved up out of solid boxes; a manual probe's own middle.
 void ProbePlacer::place(Probe& probe) const
 {
+    if (const ProbeVolume* volume = volumeOf(probe))
+    {
+        for (int row = 0; row < 3; ++row)
+        {
+            probe.position[row] = volume->rows[row][3];
+        }
+        probe.nearClip = volume->nearClip;
+        return;
+    }
     const auto found = mCells.find(probe.cell);
     if (found == mCells.end())
     {
@@ -315,11 +428,37 @@ void ProbePlacer::update(const float camera[3], uint32_t probeCount)
             }
             near.emplace_back(distance2(middle, camera) * (slots.count(key) ? KEEP_BIAS * KEEP_BIAS : 1.f), key);
         }
-        const size_t kept = std::min(near.size(), size_t(probeCount));
+        // Manual probes first, the nearest, leaving some slots to the cells.
+        std::vector<std::pair<float, int64_t>> manual;
+        for (const auto& [key, volume] : mVolumes)
+        {
+            float reach[3];
+            volumeReach(volume, reach);
+            const uint32_t size[3] = { PROBE_GRID_ACROSS, PROBE_GRID_ACROSS, PROBE_GRID_UP };
+            bool reached = true;
+            float away2 = 0.f; // to the box around it
+            for (int i = 0; i < 3; ++i)
+            {
+                const float away = std::max(std::fabs(volume.rows[i][3] - camera[i]) - reach[i], 0.f);
+                reached = reached && away < float(size[i] / 2) * PROBE_CELL;
+                away2 += away * away;
+            }
+            if (reached)
+            {
+                manual.emplace_back(away2 * (slots.count(key) ? KEEP_BIAS * KEEP_BIAS : 1.f), key);
+            }
+        }
+        const size_t limit = std::min(probeCount, mLimit);
+        std::sort(manual.begin(), manual.end());
+        manual.resize(std::min(manual.size(), mAutomatic ? size_t(float(limit) * MANUAL_SHARE) : limit));
+        size_t kept = mAutomatic ? std::min(near.size(), limit - manual.size()) : 0;
         if (kept < near.size())
         {
             std::nth_element(near.begin(), near.begin() + kept, near.end());
+            near.resize(kept);
         }
+        near.insert(near.end(), manual.begin(), manual.end());
+        kept = near.size();
         std::vector<int64_t> arrived;
         std::vector<bool> stays(probeCount, false);
         for (size_t i = 0; i < kept; ++i)
@@ -434,6 +573,7 @@ ProbeFrame ProbePlacer::prepare(const float camera[3], const float sun[3], const
         mUnlit = frame.capture;
         mUnlitCell = probe.cell;
         std::copy(probe.position, probe.position + 3, out.capture);
+        out.capture[3] = probe.cell < 0 ? std::max(probe.nearClip, MANUAL_NEAR) : MANUAL_NEAR;
     }
     if (unlit)
     {
@@ -480,6 +620,15 @@ ProbeFrame ProbePlacer::prepare(const float camera[3], const float sun[3], const
     for (uint32_t slot = 0; slot < PROBE_SLOTS; ++slot)
     {
         std::copy(mProbes[slot].position, mProbes[slot].position + 3, out.positions[slot]);
+        if (const ProbeVolume* volume = volumeOf(mProbes[slot]))
+        {
+            fillVolume(*volume, out.volumes[slot]);
+        }
+    }
+    for (uint32_t cell = 0; cell < PROBE_GRID_CELLS; ++cell)
+    {
+        out.manual[cell][0] = uint32_t(mManualGrid[cell]);
+        out.manual[cell][1] = uint32_t(mManualGrid[cell] >> 32);
     }
     std::copy(mGrid.begin(), mGrid.end(), out.grid);
     return frame;
@@ -502,11 +651,39 @@ void ProbePlacer::buildGrid(const float camera[3])
     ++mGridVersion;
     std::copy(origin, origin + 3, mGridOrigin);
     mGrid.assign(PROBE_GRID_CELLS, PROBE_NONE);
+    mManualGrid.assign(PROBE_GRID_CELLS, 0);
     for (uint32_t slot = 0; slot < mProbes.size(); ++slot)
     {
         const Probe& probe = mProbes[slot];
         if (!probe.shown)
         {
+            continue;
+        }
+        if (probe.cell < 0)
+        {
+            const ProbeVolume* volume = slot < PROBE_SLOTS ? volumeOf(probe) : nullptr;
+            if (!volume)
+            {
+                continue;
+            }
+            float reach[3];
+            volumeReach(*volume, reach);
+            int32_t low[3], high[3];
+            for (int i = 0; i < 3; ++i)
+            {
+                low[i] = std::max(cellOf(volume->rows[i][3] - reach[i]) - cellOf(origin[i]), 0);
+                high[i] = std::min(cellOf(volume->rows[i][3] + reach[i]) - cellOf(origin[i]), int32_t(size[i]) - 1);
+            }
+            for (int32_t z = low[2]; z <= high[2]; ++z)
+            {
+                for (int32_t y = low[1]; y <= high[1]; ++y)
+                {
+                    for (int32_t x = low[0]; x <= high[0]; ++x)
+                    {
+                        mManualGrid[(uint32_t(z) * size[1] + uint32_t(y)) * size[0] + uint32_t(x)] |= uint64_t(1) << slot;
+                    }
+                }
+            }
             continue;
         }
         int32_t cell[3];

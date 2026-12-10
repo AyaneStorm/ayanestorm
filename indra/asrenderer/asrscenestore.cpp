@@ -2302,6 +2302,12 @@ void SceneStore::update(SceneQueue& queue, SceneChunks& chunks, uint64_t frame, 
     trimTables();
     compactDeformedPositions();
 
+    std::vector<ProbeVolume> probes;
+    if (queue.takeProbes(probes))
+    {
+        mProbes.setVolumes(probes);
+    }
+
     // A take finishes before the next one starts, which keeps commands in order.
     if (!mTaking && mInstancesDone == mCommands.instances.size())
     {

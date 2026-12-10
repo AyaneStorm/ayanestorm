@@ -23,16 +23,19 @@ const float PROBE_CELL = 16.0;
 const float PROBE_RADIUS = 16.0;
 const uint PROBE_NONE = 0xFFu;
 const float PROBE_FAR = 128.0;  // metres captured
-const float PROBE_NEAR = 0.1;
+const float PROBE_SPHERE = 1.0; // a manual probe's shape
+const float PROBE_BOX = 2.0;
 
 // GpuProbes
 layout(buffer_reference, std430) readonly buffer ProbesRef
 {
     vec4 gridOrigin;
-    vec4 capture;       // xyz: where the probe being captured stands
+    vec4 capture;       // xyz: where the probe being captured stands; w: its near clip
     uint64_t work;      // ProbeWorkRef
     uint64_t unused;
     vec4 positions[PROBE_SLOTS];
+    vec4 volumes[PROBE_SLOTS * 4u]; // manual probes: rows taking the world to the unit cube or sphere, then PROBE_SPHERE or PROBE_BOX, its ambient's scale, its radius
+    uvec2 manual[16 * 16 * 8];      // a bit per slot whose manual probe reaches the cell
     uint grid[16 * 16 * 8];
 };
 

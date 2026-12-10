@@ -63,7 +63,7 @@ void main()
     else
     {
         const vec3 p = probeFacePlace(face, vary_fromProbe);
-        gl_Position = vec4(p.xy, PROBE_NEAR, p.z); // reversed depth, as every scene pass
+        gl_Position = vec4(p.xy, probes.capture.w, p.z); // reversed depth, as every scene pass
     }
 
     const Material material = MaterialsRef(push.materials).items[instance.material];

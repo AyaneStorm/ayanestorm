@@ -1313,6 +1313,11 @@ void releaseBinding(LLDrawable* drawable, WorldObject& object);
 std::unordered_set<LLDrawable*> sAwaitingAvatar; // worn before its avatar was built: tried again each frame
 
 // Removes an object for good. sweepSlot stays true as entries swap places.
+// Objects that are reflection probes, by their drawable; sent to the renderer in update().
+std::unordered_map<LLDrawable*, asr::ProbeVolume> sProbes;
+bool sProbesChanged = false;
+U32 sNextProbe = 0;
+
 void dropObject(LLDrawable* drawable)
 {
     auto found = sObjects.find(drawable);
@@ -1325,6 +1330,7 @@ void dropObject(LLDrawable* drawable)
     clearObject(drawable, object);
     releaseBinding(drawable, object);
     sAwaitingAvatar.erase(drawable);
+    sProbesChanged = sProbes.erase(drawable) != 0 || sProbesChanged;
     if (object.next)
     {
         releaseShape(object.next, drawable);
@@ -1655,6 +1661,54 @@ void fillTransform(asr::InstanceDesc& desc, LLDrawable* drawable, LLVOVolume* vo
         desc.lodCenter[2] += sShift;
     }
     desc.lodSize = shape.lodBias.scaledVec(volume->getScale()).length();
+}
+
+// An object that is a reflection probe, or no longer is. Mirrors are no probes, and worn
+// ones are left out: their surroundings never stand still to be captured.
+void followProbe(LLDrawable* drawable, LLVOVolume* volume, const Shape& shape)
+{
+    if (!volume->isReflectionProbe() || volume->getReflectionProbeIsMirror() || volume->isAttachment())
+    {
+        sProbesChanged = sProbes.erase(drawable) != 0 || sProbesChanged;
+        return;
+    }
+    asr::InstanceDesc desc;
+    fillTransform(desc, drawable, volume, shape);
+    asr::ProbeVolume probe;
+    probe.box = volume->getReflectionProbeIsBox();
+    probe.ambiance = volume->getReflectionProbeAmbiance();
+    probe.nearClip = volume->getReflectionProbeNearClip();
+    for (U32 row = 0; row < 3; ++row)
+    {
+        for (U32 column = 0; column < 4; ++column)
+        {
+            probe.rows[row][column] = desc.objectToWorld[row * 4 + column] * (column < 3 ? 0.5f : 1.f); // an object is 1 across
+        }
+    }
+    const auto entry = sProbes.try_emplace(drawable);
+    asr::ProbeVolume& known = entry.first->second;
+    probe.id = entry.second ? sNextProbe++ : known.id;
+    if (entry.second || probe.box != known.box || probe.ambiance != known.ambiance || probe.nearClip != known.nearClip ||
+        memcmp(probe.rows, known.rows, sizeof(probe.rows)) != 0)
+    {
+        known = probe;
+        sProbesChanged = true;
+    }
+}
+
+void sendProbes()
+{
+    if (sProbesChanged)
+    {
+        sProbesChanged = false;
+        std::vector<asr::ProbeVolume> probes;
+        probes.reserve(sProbes.size());
+        for (const auto& entry : sProbes)
+        {
+            probes.push_back(entry.second);
+        }
+        sScene->setProbes(std::move(probes));
+    }
 }
 
 // Avatars. Each has one skeleton on the GPU, posed from the viewer's joints whenever they
@@ -2825,6 +2879,7 @@ void applyObject(LLDrawable* drawable)
         object.shape = next;
     }
 
+    followProbe(drawable, volume, *object.shape);
     wantMeshLods(object, volume);
     if (!object.shape->ready)
     {
@@ -2941,6 +2996,7 @@ void moveObject(LLDrawable* drawable)
     {
         fillTransform(desc, drawable, volume, *object.shape);
         placeInStack(drawable, object, desc);
+        followProbe(drawable, volume, *object.shape);
     }
     for (size_t i = 0; i < object.faces.size(); ++i)
     {
@@ -4820,6 +4876,8 @@ void ASRWorld::stop()
     sLodChecks.clear();
     sCameraTravel = 0.0;
     sObjects.clear();
+    sProbes.clear();
+    sProbesChanged = false;
     sAwaitingAvatar.clear();
     sSkeletons.clear();
     sAvatarResidency = {};
@@ -5315,6 +5373,7 @@ void ASRWorld::update()
         }
         sMoved.clear();
     });
+    sendProbes();
     timed(PART_TERRAIN, updateTerrain);
     publishCamera();
     timed(PART_AVATARS, updateSystemBodies);

@@ -125,11 +125,19 @@ From `reflection-probe-comparison-and-darkness.md`, its claims checked against t
 
 **First viewer run: the frame rate fell from 115 to 45 in a loop** (probes at 11 ms in the log). Texture changes made many probes due together, captured on consecutive frames, and the shadow list overflowed. Now: at least 16 frames between captures of shown probes, 4 for new ones; one shadow map per light instead of two, none for a light lost in the other's, small casters left out.
 
-Left: manual probes and parallax (batch B); materials and specular filtering, with local lights and PBR.
+The viewer confirmed the frame rate, and the brightness seemed fine (10 December 2026). Left: materials and specular filtering, with local lights and PBR.
 
 Open: 'render rate holds during the stall' fails on the Mac in every run, sometimes on Windows, even with no scene; not looked into.
 
 **Batch B: manual probes** from the viewer's objects (sphere or box, ambiance, parallax box), and the `RenderReflectionProbe*` preferences.
+
+**Batch B written, Vulkan and Metal (10 December 2026)**, passing in `asrenderer_test` (`--street --manual-probe box|sphere`); viewer unbuilt.
+- The viewer sends every probe object as one list (`SceneQueue::setProbes()`) when one changes. Manual probes take slots first, the nearest, up to three quarters of them; the grid keeps a bit per slot and cell.
+- Inside a box the automatic probes and the sky do not count, with a sharp edge as in OpenGL; a sphere fades towards its edge. Walls are not tested: the creator's volume decides.
+- Reflections are corrected for parallax, diffuse light is not. The near clip is honoured.
+- Ambiance above 1 brightens the probe's ambient; below, the light captured is used as it is. OpenGL mixes the sky in there, as it has no measured light.
+- Left out: worn probes, mirrors, the dynamic flag (avatars are never captured).
+- `RenderReflectionProbeLevel` (0 none, 1 and 2 manual only, 3 all), `RenderReflectionProbeDetail` (-1 none) and `RenderReflectionProbeCount` (64 at most) are followed. `RenderReflectionProbeResolution` is not: it goes with specular filtering, at PBR.
 
 **Ambient level:** `ASRendererAmbientLevel` scales the sky's ambient before probes; the probe's harmonics must be scaled by the same factor, or entering a probe changes the brightness the user tuned (0.5).
 

@@ -2203,6 +2203,7 @@ private:
         view.lodProposals = view.instanceLods + uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.shadowReach = view.instanceLods + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = addressOf(mContactShadows);
+        mSceneStore.probes().setLimits(mRecordSky.probeCount, mRecordSky.probeAutomatic);
         mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, addressOf(mProbeWork), *static_cast<GpuProbes*>(mProbeViews[slot].contents));
         view.probes = addressOf(mProbeViews[slot]);
         fillShadowView(view, mShadowCascades, mShadowSize, mShadowDistance, addressOf(mShadowViews), addressOf(mShadowLists));
