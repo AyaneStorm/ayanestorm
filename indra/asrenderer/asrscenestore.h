@@ -32,6 +32,7 @@
  */
 #pragma once
 
+#include "asrprobes.h"
 #include "asrscene.h"
 
 #include <algorithm>
@@ -205,6 +206,8 @@ public:
     // Adds them to `out`, which gathers them until the next shadow update, and sets
     // `rebake` when everything went stale.
     void gatherShadowDirty(std::vector<float>& out, bool& rebake) const;
+    // Where the reflection probes stand. The device updates it each frame and captures from it.
+    ProbePlacer& probes() { return mProbes; }
     // Render thread: a texture slot's content changed (an upload, its mips, a published
     // replacement). The casters cutting their shadow with it are redrawn a frame later,
     // once every frame's copy of the texture array shows the new content.
@@ -572,6 +575,7 @@ private:
     std::set<uint32_t> mHudInstances; // ids drawn by the HUD pass
     std::vector<float> mShadowDirty;  // this update's stale world spheres, 4 floats each
     bool mShadowRebake = false;       // every cached shadow is stale
+    ProbePlacer mProbes;
     // What a texture or material change redraws in the static shadow cache. A leaf texture
     // streamed to another size cut the cached leaves differently only in tiles redrawn for
     // other reasons: shadows changed in square blocks (user's capture, 26 November 2026).

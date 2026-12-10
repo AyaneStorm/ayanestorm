@@ -1,0 +1,88 @@
+/**
+ * asrprobes.h
+ * Where the reflection probes stand, which need capturing, and the grid the shaders find
+ * them through. CPU only, owned by SceneStore; design: doc/ayanestorm-new-renderer-probes.md.
+ *
+ * The world is cut into 16 m cells. The cells holding static content nearest the camera have
+ * a probe each, in a slot that stays its own while the cell is near.
+ * @author chanayane@firestorm
+ */
+#pragma once
+
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+namespace asr
+{
+
+constexpr uint32_t MAX_PROBES = 255;       // a grid entry's byte, 255 being none
+constexpr float PROBE_CELL = 16.f;         // metres
+constexpr float PROBE_RADIUS = 16.f;       // metres a probe lights around it
+constexpr uint32_t PROBE_GRID_ACROSS = 16; // cells along x and y
+constexpr uint32_t PROBE_GRID_UP = 8;      // along z
+constexpr uint32_t PROBE_GRID_CELLS = PROBE_GRID_ACROSS * PROBE_GRID_ACROSS * PROBE_GRID_UP;
+constexpr uint32_t PROBE_NONE = 0xFF;
+
+struct Probe
+{
+    bool used = false;
+    bool captured = false; // its capture exists and shows the content as it is
+    bool shown = false;    // a capture exists, maybe an old one: the grid lists it
+    float position[3] = {};
+    int64_t cell = 0;
+};
+
+class ProbePlacer
+{
+public:
+    // A static instance: its rows take the unit cube [-1, 1] to its box in the world.
+    void set(uint32_t id, const float rows[3][4]);
+    void remove(uint32_t id);
+    // Static content changed inside this world sphere: probes lighting any of it are stale.
+    void touch(const float sphere[4]);
+    void touchAll();
+
+    // Gives the cells nearest the camera their slots. Cheap when nothing changed.
+    void update(const float camera[3], uint32_t probeCount);
+    // The stale probe nearest the camera, PROBE_NONE when every one is captured. A stale one
+    // is placed again, as its surroundings changed: read its position after this call.
+    uint32_t nextCapture(const float camera[3]);
+    void captured(uint32_t slot);
+
+    const std::vector<Probe>& probes() const { return mProbes; }
+    // PROBE_GRID_CELLS words of four slots, nearest the cell's middle first, PROBE_NONE past
+    // the last; x varies fastest. The first cell starts at gridOrigin(), in metres.
+    const std::vector<uint32_t>& grid() const { return mGrid; }
+    const float* gridOrigin() const { return mGridOrigin; }
+    uint32_t gridVersion() const { return mGridVersion; } // changes when grid() does
+
+private:
+    struct Box
+    {
+        int64_t cell;
+        uint32_t at; // its place in that cell's list
+        float rows[3][4];
+    };
+    struct Cell
+    {
+        std::vector<uint32_t> ids;
+        double sum[3] = {}; // of their centres
+    };
+
+    void place(Probe& probe) const;
+    bool insideThinBox(const int32_t cell[3], const float point[3]) const;
+    void buildGrid(const float camera[3]);
+
+    std::unordered_map<uint32_t, Box> mBoxes;
+    std::unordered_map<int64_t, Cell> mCells;
+    std::vector<Probe> mProbes;
+    std::vector<uint32_t> mGrid;
+    float mGridOrigin[3] = {};
+    uint32_t mGridVersion = 0;
+    float mRankedFrom[3] = {}; // the camera when slots were last given
+    bool mCellsChanged = true;
+    bool mGridStale = true;
+};
+
+} // namespace asr

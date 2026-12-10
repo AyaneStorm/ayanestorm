@@ -3114,6 +3114,60 @@ void testShadowListCapacity()
     expect(store.listCapacity(0) == INSTANCES, "removing instances returns their single-LOD room");
 }
 
+void testProbes()
+{
+    asr::ProbePlacer placer;
+    const auto box = [&placer](uint32_t id, float x, float y, float z, float halfX, float halfY, float halfZ)
+    {
+        const float rows[3][4] = { { halfX, 0.f, 0.f, x }, { 0.f, halfY, 0.f, y }, { 0.f, 0.f, halfZ, z } };
+        placer.set(id, rows);
+    };
+    const float camera[3] = { 8.f, 8.f, 24.f };
+    box(1, 8.f, 8.f, 24.f, 0.2f, 4.f, 2.f);  // a thin wall around its cell's middle
+    box(2, 40.f, 8.f, 24.f, 5.f, 5.f, 5.f);  // a large box: maybe hollow
+    box(3, 200.f, 8.f, 24.f, 1.f, 1.f, 1.f); // the farthest
+    placer.update(camera, 2);
+    const uint32_t first = placer.nextCapture(camera);
+    expect(first < 2 && placer.probes()[first].position[0] == 8.f && placer.probes()[first].position[2] > 26.f,
+           "the nearest probe is captured first, moved up out of the wall it starts in");
+    placer.captured(first);
+    const uint32_t second = placer.nextCapture(camera);
+    expect(second < 2 && second != first && placer.probes()[second].position[0] == 40.f && placer.probes()[second].position[2] == 24.f,
+           "the next nearest cell has the other probe, left inside a large box");
+    placer.captured(second);
+    expect(placer.nextCapture(camera) == asr::PROBE_NONE, "every probe captured, and the farthest cell has none");
+
+    placer.update(camera, 2);
+    const auto entry = [&placer](float x, float y, float z)
+    {
+        const float* origin = placer.gridOrigin();
+        const uint32_t cx = uint32_t((x - origin[0]) / asr::PROBE_CELL), cy = uint32_t((y - origin[1]) / asr::PROBE_CELL),
+                       cz = uint32_t((z - origin[2]) / asr::PROBE_CELL);
+        return placer.grid()[(cz * asr::PROBE_GRID_ACROSS + cy) * asr::PROBE_GRID_ACROSS + cx];
+    };
+    expect((entry(8.f, 8.f, 24.f) & 0xFF) == first && (entry(40.f, 8.f, 24.f) & 0xFF) == second && entry(100.f, 8.f, 24.f) == 0xFFFFFFFFu,
+           "the grid lists the nearest probe first, and none far from them");
+    expect(entry(24.f, 8.f, 24.f) == (0xFFFF0000u | first | second << 8) || entry(24.f, 8.f, 24.f) == (0xFFFF0000u | second | first << 8),
+           "a cell between two probes lists both");
+    const uint32_t version = placer.gridVersion();
+    placer.update(camera, 2);
+    expect(placer.gridVersion() == version, "an unchanged grid is not built again");
+
+    const float change[4] = { 45.f, 8.f, 24.f, 1.f };
+    placer.touch(change);
+    expect(placer.nextCapture(camera) == second && placer.probes()[second].shown, "a change near a probe alone has it captured again, its old capture still shown");
+    placer.captured(second);
+
+    const float moved[3] = { 200.f, 8.f, 24.f };
+    placer.update(moved, 2);
+    expect(placer.probes()[second].used && placer.probes()[second].position[0] == 40.f && placer.probes()[first].position[0] == 200.f && !placer.probes()[first].shown,
+           "a probe still near keeps its slot when the camera moves, a far one gives its own away");
+    placer.remove(2);
+    placer.update(moved, 2);
+    expect(placer.probes()[second].used && !placer.probes()[second].shown && entry(200.f, 8.f, 24.f) == 0xFFFFFFFFu,
+           "a cell emptied of content loses its probe");
+}
+
 void testCullListStats()
 {
     asr::GpuSceneView view{};
@@ -4239,6 +4293,7 @@ int main(int argc, char** argv)
         testFrameGraph();
         testShadowListCapacity();
         testCullListStats();
+        testProbes();
         testPyramidLayout();
     }
     else

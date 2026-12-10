@@ -86,12 +86,14 @@ Written after reading the scene graph and the shadow path. Vulkan and Metal in o
 
 1. **Images** (cube arrays, one slot per probe): base colour `rgba8` (alpha: emissive, 1 hit marker in the distance instead), normal, distance `r16f`, radiance `rgba16f` or `r11g11b10f` with mips. One 6-layer depth image, shared: capture is one probe at a time.
 2. **Capture cull, `asrProbeCullC.glsl`:** its own small compute, not a phase of `asrSceneCullC.glsl`. Over all instances: skip blended, HUD, skinned, bound, moving and twins; take the LOD for the probe's texel size; test each cluster's sphere against the six faces; append (instance with the face in its top bits as `SHADOW_VIEW_SHIFT` does, cluster). One list, one indirect draw at 64 triangles, no back-face culling. Entries past the room are counted and logged.
-3. **Capture draw, `asrProbeV/F.glsl`:** layered like the shadow draws (`gl_Layer`), attributes and material read like `asrSceneMacOITVertex.glsl`; the fragment writes the surface straight to the images, discarding masked holes. No visibility buffer, no resolve.
+3. **Capture draw, `asrProbeV/F.glsl`:** layered like the shadow draws (`gl_Layer`), attributes and material read like `asrSceneMacOITVertex.glsl`; no visibility buffer, no resolve. The surface goes to color attachments, not image writes: those ignore the depth order once a fragment can discard. The attachments and the depth are 6 layers, shared by all probes, then copied to the probe's slot.
 4. **Relight, `asrProbeLightC.glsl`:** per texel: hit point from the distance, sun shadow from the cascades (lit past them), `surfaceIrradiance()`, emissive added; no hit shows `environmentSky()`. Then mips and the order-2 harmonics into a per-probe buffer, in the layout of `GpuExposure::ambient`.
 5. **Budget per frame:** one capture, and a fixed number of relights in turn (constant cost, the day cycle is slow). Newly captured probes are relit at once.
 6. **Reading, in `asrSceneLighting.glsl`:** a camera-centred grid of 16 m cells holding up to four probe slots each, built on the CPU; blended by distance to the probe's edge, the sky where none covers. `ambientIrradiance()` and `environmentSky()` users in `shadeLegacy()` and `lightSurface()` go through the one function, so opaque, terrain and Mac OIT agree.
 7. **Placement:** 16 m cells near the camera that hold static instances, nearest first, moved up out of the boxes they start in.
 8. **Recapture:** the static-change spheres the shadows already collect (`shadowDirty`) mark the probes they touch.
+
+**Progress (10 December 2026):** the CPU side of 6, 7 and 8 is written: `ProbePlacer` in `asrprobes.h`, fed by `SceneStore`, checked by `testProbes()`. No GPU code; no device calls it yet. A finer LOD arriving does not recapture (it redraws every shadow, but barely changes a probe).
 
 **Batch B: manual probes** from the viewer's objects (sphere or box, ambiance, parallax box), and the `RenderReflectionProbe*` preferences.
 

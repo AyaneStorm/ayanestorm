@@ -673,6 +673,7 @@ void SceneStore::applyInstance(const InstanceCommand& command, uint64_t frame)
             staleShadow(current.cachedSphere);
         }
         current.cachedSphere[3] = 0.f;
+        mProbes.remove(command.id);
         current.matrixHash = current.stateHash = 0;
         current.moving = false;
         mMovingInstances.erase(command.id);
@@ -808,6 +809,15 @@ void SceneStore::applyInstance(const InstanceCommand& command, uint64_t frame)
         instanceSphere(instance, current.cachedSphere);
         staleShadow(current.cachedSphere);
     }
+    // Probes stand among what the static cache holds.
+    if (current.cachedSphere[3] > 0.f)
+    {
+        mProbes.set(command.id, instance.rows);
+    }
+    else
+    {
+        mProbes.remove(command.id);
+    }
     current.matrixHash = cached ? matrixHash : 0;
     current.stateHash = cached ? stateHash : 0;
 
@@ -832,6 +842,7 @@ void SceneStore::instanceSphere(const GpuInstance& instance, float sphere[4]) co
 
 void SceneStore::staleShadow(const float sphere[4])
 {
+    mProbes.touch(sphere);
     if (mShadowDirty.size() / 4 >= SHADOW_MAX_DIRTY)
     {
         mShadowRebake = true;
@@ -947,6 +958,7 @@ void SceneStore::settleMoving(uint64_t frame)
         writeEntry(SceneTable::Instances, it->first, &instance, sizeof(instance));
         instanceSphere(instance, use.cachedSphere);
         staleShadow(use.cachedSphere);
+        mProbes.set(it->first, instance.rows);
         use.moving = false;
         use.stateHash = hashBytes(&instance, sizeof(instance));
         it = mMovingInstances.erase(it);
