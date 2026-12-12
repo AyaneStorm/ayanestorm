@@ -978,8 +978,121 @@ public:
         }
         camera[5] = mCloseBase[2] + mCloseHeight - 0.38f;
         camera[2] = camera[5] + 0.04f;
+        return sBladePath.empty() || addBlades(textures, f, s, camera);
+    }
+
+    // --blade OBJ DIR (audit M1): a blade lying flat at waist height in front of the body, in
+    // four rows 15 cm apart: sets 0, 1 and 2 as metal, then set 2 as a dielectric (the same
+    // maps, metallic 0). DIR holds square raw RGBA files colorN.rgba, normalN.rgba and,
+    // optionally, ormN.rgba (glTF's packed occlusion, roughness, metal), N 0 to 2. Without an
+    // ORM map the rows are polished (roughness 0.15), hammered (0.4) and 0.25. Its camera
+    // looks down on them from in front.
+    bool addBlades(asr::TextureQueue& textures, const float f[2], const float s[2], float camera[6])
+    {
+        const auto raw = [&textures](const std::string& path) -> uint32_t
+        {
+            std::vector<uint32_t> pixels;
+            if (FILE* file = std::fopen(path.c_str(), "rb"))
+            {
+                std::fseek(file, 0, SEEK_END);
+                pixels.resize(size_t(std::ftell(file)) / 4);
+                std::fseek(file, 0, SEEK_SET);
+                pixels.resize(std::fread(pixels.data(), 4, pixels.size(), file));
+                std::fclose(file);
+            }
+            const uint32_t side = uint32_t(std::sqrt(double(pixels.size())));
+            if (side == 0 || side * side != pixels.size())
+            {
+                return 0;
+            }
+            return filled(textures, side, [&pixels, side](uint32_t x, uint32_t y) { return pixels[size_t(y) * side + x]; });
+        };
+        // OBJ "sphere": the scene's sphere, 12 cm across, in place of a mesh.
+        const bool spheres = sBladePath == "sphere";
+        std::vector<uint32_t> geometries;
+        if (spheres)
+        {
+            geometries.push_back(mSphere);
+        }
+        else
+        {
+            std::vector<Mesh> meshes(1);
+            Mesh last;
+            bool unused = false;
+            if (!loadBody(sBladePath, f, 0.065f, last, unused, &meshes)) // 13.9 units: about 90 cm
+            {
+                return false;
+            }
+            meshes.front() = std::move(last);
+            for (const Mesh& mesh : meshes)
+            {
+                if (!mesh.indices.empty())
+                {
+                    geometries.push_back(mScene.addGeometry(build(mesh)));
+                }
+            }
+        }
+        // A fifth row, the control: set 2's colour and normal maps as a plain legacy material,
+        // whose diffuse the dielectric row should match away from its highlight.
+        const float metallic[5] = { 1.f, 1.f, 1.f, 0.f, 0.f };
+        const float roughness[5] = { 0.15f, 0.4f, 0.25f, 0.25f, 1.f };
+        float centre[3] = {};
+        for (uint32_t i = 0; i < 5; ++i)
+        {
+            const uint32_t set = std::min(i, 2u);
+            asr::MaterialDesc material;
+            material.texture = raw(sBladeDir + "/color" + std::to_string(set) + ".rgba");
+            material.maps[asr::MATERIAL_MAP_NORMAL].texture = raw(sBladeDir + "/normal" + std::to_string(set) + ".rgba");
+            if (material.texture == 0 || material.maps[asr::MATERIAL_MAP_NORMAL].texture == 0)
+            {
+                return false;
+            }
+            material.pbr = true;
+            material.linearColor = true;
+            material.metallic = metallic[i];
+            material.roughness = roughness[i];
+            // ormN.rgba, when there: glTF's occlusion, roughness and metal maps, the factors 1
+            // (the dielectric copy keeps metallic 0).
+            material.maps[asr::MATERIAL_MAP_SPECULAR].texture = raw(sBladeDir + "/orm" + std::to_string(set) + ".rgba");
+            if (material.maps[asr::MATERIAL_MAP_SPECULAR].texture != 0)
+            {
+                material.roughness = 1.f;
+            }
+            if (i == 4)
+            {
+                material.pbr = false;
+                material.linearColor = false;
+                material.maps[asr::MATERIAL_MAP_SPECULAR].texture = 0;
+            }
+            const uint32_t id = mScene.addMaterial(material);
+            // The loader lays a mesh's length across the body (along s): rows along f. Spheres
+            // stand in a line across instead.
+            const float row = spheres ? 0.8f : 0.6f + 0.15f * float(i);
+            const float across = spheres ? 0.16f * (float(i) - 2.f) : 0.f;
+            const float at[3] = { mCloseBase[0] + f[0] * row + s[0] * across, mCloseBase[1] + f[1] * row + s[1] * across, mCloseBase[2] + 1.0f };
+            const float size = spheres ? 0.06f : 1.f;
+            for (const uint32_t geometry : geometries)
+            {
+                place(geometry, id, at[0], at[1], at[2], size, size, size, false);
+            }
+            for (int k = 0; k < 3; ++k)
+            {
+                centre[k] += at[k] * 0.2f;
+            }
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            camera[3 + k] = centre[k];
+        }
+        camera[0] = centre[0] + f[0] * (spheres ? 0.7f : 0.8f);
+        camera[1] = centre[1] + f[1] * (spheres ? 0.7f : 0.8f);
+        camera[2] = centre[2] + (spheres ? 0.15f : 0.6f);
+        printf("blades --camera %.3f %.3f %.3f %.3f %.3f %.3f\n", camera[0], camera[1], camera[2], camera[3], camera[4], camera[5]);
         return true;
     }
+
+    static inline std::string sBladePath; // --blade OBJ DIR
+    static inline std::string sBladeDir;
 
     // The body sways up to 3 mm sideways and 2 mm back and forth; the locks hang beside the
     // head, 8 to 11 cm out, over the shoulders, swaying a little more on their own.

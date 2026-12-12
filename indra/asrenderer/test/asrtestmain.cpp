@@ -4190,6 +4190,11 @@ int main(int argc, char** argv)
             sCloseupHair = argv[++i];
             sCloseupHairTexture = argv[++i];
         }
+        else if (arg == "--blade" && i + 2 < argc)
+        {
+            asrtest::TestCity::sBladePath = argv[++i];
+            asrtest::TestCity::sBladeDir = argv[++i];
+        }
         else if (arg == "--closeup-hair-blended")
         {
             asrtest::TestCity::sCloseHairAlpha = asr::INSTANCE_BLENDED;
