@@ -917,6 +917,16 @@ void main()
     surface.emissive = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u ? 1.0
                      : (material.flags & MATERIAL_FLAG_EMISSIVE_ALPHA) != 0u ? color.a : 0.0;
     surface.shadow = shadow;
+    surface.pbr = (material.flags & MATERIAL_FLAG_PBR) != 0u;
+    surface.metallic = clamp(material.metallic * specularSample.b, 0.0, 1.0);
+    surface.roughness = clamp(material.roughness * specularSample.g, 0.0, 1.0);
+    if (surface.pbr)
+    {
+        gAmbientOcclusion *= specularSample.r; // ORM's authored occlusion, on the ambient only
+        surface.specular = vec3(0.0);
+        surface.glossiness = 0.0;
+        surface.envIntensity = 0.0;
+    }
     vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint), emission), material.glow);
 #endif
     shown.rgb = applyAerial(atmosphere, shown.rgb, (vec2(pixel) + 0.5) * view.pixelSize.zw, distance(surfacePoint, view.camera.xyz));

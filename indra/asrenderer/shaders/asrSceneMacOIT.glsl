@@ -254,6 +254,16 @@ void main()
         surface.envIntensity = material.envIntensity * specularSample.a;
         surface.emissive = fullbright ? 1.0 : 0.0; // blended: alpha is cover, never a mask
         surface.shadow = shadow;
+        surface.pbr = (material.flags & MATERIAL_FLAG_PBR) != 0u;
+        surface.metallic = clamp(material.metallic * specularSample.b, 0.0, 1.0);
+        surface.roughness = clamp(material.roughness * specularSample.g, 0.0, 1.0);
+        if (surface.pbr)
+        {
+            gAmbientOcclusion *= specularSample.r; // ORM's authored occlusion, on the ambient only
+            surface.specular = vec3(0.0);
+            surface.glossiness = 0.0;
+            surface.envIntensity = 0.0;
+        }
         // Emissive glass keeps its coverage. OIT applies the layer weight once below.
         vec3 emission = material.emissive.rgb;
         if (material.maps[MATERIAL_MAP_EMISSIVE].texture != 0u)

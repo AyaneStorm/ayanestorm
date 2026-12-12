@@ -199,7 +199,8 @@ struct Material
     vec4 specular;       // legacy: sRGB colour and glossiness
     float envIntensity;  // legacy
     float glow;          // GpuMaterial::glow
-    float unused2[2];
+    float metallic;  // MATERIAL_FLAG_PBR: glTF factors, times the ORM map's blue and green
+    float roughness;
     vec4 emissive; // linear glTF emissive factor in RGB
 };
 
@@ -215,6 +216,7 @@ const uint MATERIAL_FLAG_BUMP_BRIGHTNESS = 32u;
 const uint MATERIAL_FLAG_BUMP_DARKNESS = 64u;
 const uint MATERIAL_FLAG_LINEAR_COLOR = 128u; // asrscene.h
 const uint MATERIAL_FLAG_ANIMATED_UV = 256u;
+const uint MATERIAL_FLAG_PBR = 512u; // glTF metallic-roughness; maps[MATERIAL_MAP_SPECULAR] is ORM
 
 const uint MATERIAL_FACE_UV = 0u;
 const uint MATERIAL_PLANAR = 1u;

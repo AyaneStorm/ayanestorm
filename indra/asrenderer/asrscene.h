@@ -510,7 +510,8 @@ struct GpuMaterial
     float specular[4]; // legacy: specular colour, sRGB, and glossiness (exponent / 255)
     float envIntensity; // legacy: environment reflection, 0 to 1
     float glow;         // MaterialDesc::glow
-    float unused2[2];
+    float metallic;     // MATERIAL_FLAG_PBR: glTF factors, times the ORM map's blue and green
+    float roughness;
     float emissive[4];  // linear glTF emission RGB, padded for std430
 };
 static_assert(sizeof(GpuMaterial) == 224, "shaders read this layout");
@@ -529,6 +530,7 @@ constexpr uint32_t MATERIAL_FLAG_BUMP_BRIGHTNESS = 32; // LL's brightness bump: 
 constexpr uint32_t MATERIAL_FLAG_BUMP_DARKNESS = 64;   // the same, from its inverse
 constexpr uint32_t MATERIAL_FLAG_LINEAR_COLOR = 128;   // glTF: the colour factor is linear, applied to the decoded texture
 constexpr uint32_t MATERIAL_FLAG_ANIMATED_UV = 256;    // its UVs animate: masked and blended users cast as moving casters
+constexpr uint32_t MATERIAL_FLAG_PBR = 512;            // glTF metallic-roughness; maps[MATERIAL_MAP_SPECULAR] is ORM
 
 // MaterialDesc::legacyBump: LL's built-in bump maps (the edit window's Bumpiness).
 constexpr uint32_t LEGACY_BUMP_NONE = 0;
@@ -1167,6 +1169,9 @@ struct MaterialDesc
     bool emissivePending = false; // authored map not yet resident
     bool emissiveAlpha = false; // legacy DIFFUSE_ALPHA_MODE_EMISSIVE
     bool linearColor = false;   // glTF: color is linear, applied to the decoded texture (MATERIAL_FLAG_LINEAR_COLOR)
+    bool pbr = false;           // glTF metallic-roughness (MATERIAL_FLAG_PBR): specular, envIntensity unused
+    float metallic = 0.f;
+    float roughness = 1.f;
     uint32_t legacyBump = LEGACY_BUMP_NONE;
 };
 

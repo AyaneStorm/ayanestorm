@@ -249,7 +249,7 @@ struct TrackedTexture
 // What makes two materials one. The slot is not part of it: it follows the image.
 struct MaterialKey
 {
-    F32 values[44];
+    F32 values[46];
     U32 planar;
     U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8
     const LLViewerTexture* image;
@@ -1079,9 +1079,12 @@ MaterialKey materialKey(const asr::MaterialDesc& desc, const LLViewerTexture* im
     add(&desc.envIntensity, 1);
     add(desc.emissive, 3);
     add(&desc.glow, 1);
+    add(&desc.metallic, 1);
+    add(&desc.roughness, 1);
     llassert(value == key.values + LL_ARRAY_SIZE(key.values));
     key.planar = desc.planar ? 1 : 0;
-    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2) | (desc.linearColor ? 1u << 8 : 0);
+    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2) | (desc.linearColor ? 1u << 8 : 0) |
+                   (desc.pbr ? 1u << 9 : 0);
     key.image = image;
     for (U32 i = 0; i < asr::MATERIAL_EXTRA_MAPS; ++i)
     {
@@ -1578,6 +1581,21 @@ bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& ima
             target.uvRow1[2] = 1.f - c * scaleT - transform.mOffset.mV[VY];
         };
         setTransform(material, gltf->mTextureTransform[LLGLTFMaterial::GLTF_TEXTURE_INFO_BASE_COLOR]);
+        // Metallic-roughness (audit M1): factors, the ORM map (green roughness, blue metal) and
+        // the tangent-space normal map, each with its own transform.
+        material.pbr = true;
+        material.metallic = gltf->mMetallicFactor;
+        material.roughness = gltf->mRoughnessFactor;
+        if (gltf->mMetallicRoughnessTexture.notNull())
+        {
+            maps[asr::MATERIAL_MAP_SPECULAR] = gltf->mMetallicRoughnessTexture.get();
+            setTransform(material.maps[asr::MATERIAL_MAP_SPECULAR], gltf->mTextureTransform[LLGLTFMaterial::GLTF_TEXTURE_INFO_METALLIC_ROUGHNESS]);
+        }
+        if (gltf->mNormalTexture.notNull())
+        {
+            maps[asr::MATERIAL_MAP_NORMAL] = gltf->mNormalTexture.get();
+            setTransform(material.maps[asr::MATERIAL_MAP_NORMAL], gltf->mTextureTransform[LLGLTFMaterial::GLTF_TEXTURE_INFO_NORMAL]);
+        }
         memcpy(material.emissive, gltf->mEmissiveColor.mV, sizeof(material.emissive));
         if (gltf->mEmissiveColor.magVecSquared() > 0.f && gltf->mEmissiveTexture.notNull())
         {

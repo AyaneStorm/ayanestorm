@@ -528,6 +528,26 @@ public:
                     material.legacyBump = i == 3 ? asr::LEGACY_BUMP_NONE : i % 8 == 7 ? asr::LEGACY_BUMP_BRIGHTNESS : asr::LEGACY_BUMP_DARKNESS;
                     break;
                 default:
+                    // glTF metallic-roughness (audit M1): polished metal, rough metal, glossy
+                    // dielectric with a normal map, in turn.
+                    material.pbr = true;
+                    material.linearColor = true;
+                    switch ((i / 4) % 3)
+                    {
+                    case 1:
+                        material.metallic = 1.f;
+                        material.roughness = 0.15f;
+                        break;
+                    case 2:
+                        material.metallic = 1.f;
+                        material.roughness = 0.6f;
+                        break;
+                    default:
+                        material.metallic = 0.f;
+                        material.roughness = 0.3f;
+                        material.maps[asr::MATERIAL_MAP_NORMAL].texture = normalTiles(textures);
+                        break;
+                    }
                     break;
                 }
             }

@@ -27,7 +27,60 @@ struct LegacySurface
     float envIntensity;
     float emissive; // 0 lit, 1 its own colour unlit
     vec2 shadow;    // the sun's and the moon's share reaching it: sunMoonShadow()
+    bool pbr;       // glTF metallic-roughness: specular and glossiness unused (audit M1)
+    float metallic;
+    float roughness; // perceptual, 0 to 1
 };
+
+// A surface's diffuse albedo, linear: a metal has none.
+vec3 surfaceAlbedo(LegacySurface s)
+{
+    const vec3 base = srgbToLinear(s.diffuse.rgb);
+    return s.pbr ? base * (1.0 - s.metallic) : base;
+}
+
+// glTF's reflectance at normal incidence: 4% for a dielectric, the base colour for a metal.
+vec3 pbrF0(LegacySurface s)
+{
+    return mix(vec3(0.04), srgbToLinear(s.diffuse.rgb), s.metallic);
+}
+
+// Cook-Torrance with GGX and Smith visibility, as glTF's reference BRDF and OpenGL's pbrPunctual():
+// `light` is the irradiance on a surface facing it.
+vec3 pbrHighlight(LegacySurface s, vec3 toCamera, vec3 lightDirection, vec3 light)
+{
+    const float nl = dot(s.normal, lightDirection);
+    if (nl <= 0.0)
+    {
+        return vec3(0.0);
+    }
+    const vec3 h = normalize(lightDirection + toCamera);
+    const float nv = clamp(abs(dot(s.normal, toCamera)), 1e-4, 1.0);
+    const float nh = clamp(dot(s.normal, h), 0.0, 1.0);
+    const float vh = clamp(dot(toCamera, h), 0.0, 1.0);
+    const float alpha = max(s.roughness * s.roughness, 2e-3);
+    const float a2 = alpha * alpha;
+    const float d = nh * nh * (a2 - 1.0) + 1.0;
+    const float ndf = a2 / (ATMOSPHERE_PI * d * d);
+    const float gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+    const float gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    const float visibility = 0.5 / max(gv + gl, 1e-6);
+    const vec3 f0 = pbrF0(s);
+    const vec3 fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - vh, 5.0);
+    return fresnel * (ndf * visibility * nl) * light;
+}
+
+// Split-sum environment response (Karis' analytic fit): what share of the environment a
+// rough surface reflects at this angle.
+vec3 pbrEnvironmentBrdf(LegacySurface s, float nv)
+{
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    const vec4 r = s.roughness * c0 + c1;
+    const float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    const vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return pbrF0(s) * ab.x + ab.y;
+}
 
 // OpenGL's lightFunc table (LLPipeline::createLUTBuffers()), computed in place.
 float legacyBlinnPhong(float nh, float glossiness)
@@ -56,6 +109,12 @@ vec3 legacyHighlight(LegacySurface s, vec3 toCamera, vec3 lightDirection, vec3 l
     return lit * scale * light * (1.0 / ATMOSPHERE_PI) * s.specular;
 }
 
+// A light's highlight on either kind of surface.
+vec3 surfaceHighlight(LegacySurface s, vec3 toCamera, vec3 lightDirection, vec3 light)
+{
+    return s.pbr ? pbrHighlight(s, toCamera, lightDirection, light) : legacyHighlight(s, toCamera, lightDirection, light);
+}
+
 #ifdef ASR_LOCAL_LIGHTS
 #include "asrLights.glsl"
 #endif
@@ -80,6 +139,9 @@ vec3 lightSurface(vec3 srgbColor, vec3 normal, vec2 shadow)
     s.envIntensity = 0.0;
     s.emissive = 0.0;
     s.shadow = shadow;
+    s.pbr = false;
+    s.metallic = 0.0;
+    s.roughness = 1.0;
     lit += localLights(s, vec3(0.0, 0.0, 1.0), false);
 #endif
     return lit;
@@ -105,16 +167,29 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera, vec3 emission)
     const vec3 sky = reflected.z > 0.0 ? environmentSky(a, reflected) : ambient;
     if (s.emissive < 1.0) // fully emissive shows none of the lit colour: its shadow may be left unfiltered
     {
-        vec3 lit = base * surfaceIrradiance(probeAmbient(s.normal), s.normal, s.shadow) * (1.0 / ATMOSPHERE_PI);
-        if (s.glossiness > 0.0 && highlights)
+        vec3 lit = surfaceAlbedo(s) * surfaceIrradiance(probeAmbient(s.normal), s.normal, s.shadow) * (1.0 / ATMOSPHERE_PI);
+        if ((s.pbr || s.glossiness > 0.0) && highlights)
         {
-            lit += legacyHighlight(s, toCamera, e.sunDirection, e.sunLight * s.shadow.x);
-            lit += legacyHighlight(s, toCamera, e.moonDirection, e.moonLight * s.shadow.y);
+            lit += surfaceHighlight(s, toCamera, e.sunDirection, e.sunLight * s.shadow.x);
+            lit += surfaceHighlight(s, toCamera, e.moonDirection, e.moonLight * s.shadow.y);
         }
 #ifdef ASR_LOCAL_LIGHTS
         lit += localLights(s, toCamera, highlights);
 #endif
-        if (s.glossiness > 0.0 && environment)
+        if (s.pbr)
+        {
+            if (environment)
+            {
+                // The prefiltered environment at this roughness, weighted by the split-sum BRDF,
+                // with the same specular occlusion as legacy gloss.
+                const float smoothness = 1.0 - s.roughness;
+                const float facing = clamp(dot(toCamera, s.normal), 1e-4, 1.0);
+                vec3 glossy = probeReflection(reflected, smoothness, mix(ambient, sky, smoothness));
+                glossy *= clamp(pow(facing + gAmbientOcclusion, exp2(16.0 * smoothness - 17.0)) - 1.0 + gAmbientOcclusion, 0.0, 1.0);
+                lit += glossy * pbrEnvironmentBrdf(s, facing);
+            }
+        }
+        else if (s.glossiness > 0.0 && environment)
         {
             // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
             // the exposed colour, as OpenGL's colours are near display values.

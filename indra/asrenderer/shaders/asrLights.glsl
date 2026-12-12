@@ -141,10 +141,10 @@ vec3 pointLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool hig
     }
     const float atten = legacyAttenuation(dist, light.color.w);
     vec3 color = light.color.rgb * (nl * atten) * base;
-    if (s.glossiness > 0.0 && highlights)
+    if ((s.pbr || s.glossiness > 0.0) && highlights)
     {
         // legacyHighlight() divides by pi, its light being our irradiance: OpenGL's is not.
-        color += legacyHighlight(s, toCamera, l, light.color.rgb * (atten * ATMOSPHERE_PI)) * eyeScale;
+        color += surfaceHighlight(s, toCamera, l, light.color.rgb * (atten * ATMOSPHERE_PI)) * eyeScale;
     }
     return color;
 }
@@ -202,10 +202,10 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
         ambient = min(ambient * atten, 1.0 - lit);
         color += base * (ambient * light.color.rgb * texel.rgb * texel.a) * max(dot(-l, s.normal), 0.0); // OpenGL's sign, as it is
     }
-    if (s.glossiness > 0.0 && highlights)
+    if ((s.pbr || s.glossiness > 0.0) && highlights)
     {
         // Clamped to 1, as OpenGL's speccol.
-        color += clamp(legacyHighlight(s, toCamera, l, dlit * (atten * ATMOSPHERE_PI)) * eyeScale, vec3(0.0), vec3(1.0));
+        color += clamp(surfaceHighlight(s, toCamera, l, dlit * (atten * ATMOSPHERE_PI)) * eyeScale, vec3(0.0), vec3(1.0));
     }
     if (s.envIntensity > 0.0)
     {
@@ -274,7 +274,7 @@ vec3 localLights(LegacySurface s, vec3 toCamera, bool highlights)
         return vec3(0.0);
     }
     LightMasksRef masks = LightMasksRef(lights.masks);
-    const vec3 base = srgbToLinear(s.diffuse.rgb);
+    const vec3 base = surfaceAlbedo(s);
     const float eyes = lights.eyeCount != 0u ? eyeSpecularScale(lights, gLightPoint) : 1.0;
     vec3 sum = vec3(0.0);
     for (uint word = begin / 32u; word <= (end - 1u) / 32u; ++word)
