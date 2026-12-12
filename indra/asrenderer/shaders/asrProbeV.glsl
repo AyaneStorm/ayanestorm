@@ -14,6 +14,7 @@ layout(location = 1) out vec3 vary_normal;
 layout(location = 2) out vec3 vary_fromProbe;
 layout(location = 3) flat out uint vary_material;
 layout(location = 4) out vec2 vary_region; // terrain: region metres
+layout(location = 5) flat out uint vary_masked;
 
 void main()
 {
@@ -29,6 +30,7 @@ void main()
     vary_normal = vec3(0.0, 0.0, 1.0);
     vary_fromProbe = vec3(1.0);
     vary_material = instance.material;
+    vary_masked = (instance.flags & INSTANCE_MASKED) != 0u ? 1u : 0u; // only masked faces test alpha, as on screen
     vary_region = vec2(0.0);
     if (triangle >= cluster.triangles)
     {

@@ -125,7 +125,10 @@ void main()
         const vec3 source = light == SHADOW_LIGHT_MOON ? a.moonDirection : a.sunDirection;
         const vec3 real = normalize(vec3(source.xy, max(source.z, 0.005)));
         const vec4 cached = shadows.cachedLight;
-        const bool moved = uint(cached.w) != light || dot(real, cached.xyz) < view.shadowLightStep;
+        const bool switched = uint(cached.w) != light;
+        const bool moved = switched || dot(real, cached.xyz) < view.shadowLightStep;
+        // Another light casts: every cascade is redrawn now, due or not (shadowDueOf()).
+        shadows.forcedDue = switched ? (1u << SHADOW_CASCADES) - 1u : 0u;
         if (moved)
         {
             shadows.cachedLight = vec4(real, float(light));
@@ -139,7 +142,7 @@ void main()
     barrier();
     const bool lit = sLightKind != SHADOW_LIGHT_NONE;
 
-    if (lit && t < cascades && shadows.views[t].valid != 0u && (view.shadowDue & (1u << t)) == 0u)
+    if (lit && t < cascades && shadows.views[t].valid != 0u && (shadowDueOf(view) & (1u << t)) == 0u)
     {
         // Not due this frame (each cascade has its own rate: view.shadowDue): as between
         // updates, its window stays where its map was drawn, and the spheres below still mark

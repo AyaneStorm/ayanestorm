@@ -13,7 +13,7 @@ layout(location = 0) flat out uint vary_layer;
 void main()
 {
     const vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
-    const bool due = (ViewRef(push.view).shadowDue & (1u << uint(gl_InstanceIndex))) != 0u;
+    const bool due = (shadowDueOf(ViewRef(push.view)) & (1u << uint(gl_InstanceIndex))) != 0u;
     gl_Position = due ? vec4(corner * 2.0 - 1.0, 0.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
     gl_Layer = gl_InstanceIndex;
     vary_layer = uint(gl_InstanceIndex);

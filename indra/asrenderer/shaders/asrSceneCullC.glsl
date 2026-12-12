@@ -486,7 +486,7 @@ void drawShadow(ViewRef view, Instance instance, uint instanceIndex, uint cluste
     const uint side = moving ? 1u : 0u;
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     // A group's views are its clusters' candidates: only those placed and due this frame.
-    views &= shadows.drawn[side] & view.shadowDue;
+    views &= shadows.drawn[side] & shadowDueOf(view);
     if (views == 0u)
     {
         return;
@@ -605,7 +605,7 @@ uint receiverViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
 uint castingViewsOf(ViewRef view, Instance instance, bool moving, vec3 relative, float radius, uint candidates)
 {
     // Only the cascades redrawn this frame (view.shadowDue): the others keep their maps as drawn.
-    const uint inside = shadowViewsOf(view, relative, radius, candidates & view.shadowDue);
+    const uint inside = shadowViewsOf(view, relative, radius, candidates & shadowDueOf(view));
     return inside == 0u ? 0u : moving ? receiverViewsOf(view, relative, radius, inside) : dirtyViewsOf(view, relative, radius, inside);
 }
 
@@ -957,7 +957,7 @@ void takeLod(ViewRef view, uint instanceIndex)
     proposals.items[instanceIndex] = LOD_UNKNOWN;
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const uint all = (1u << min(shadows.count, SHADOW_CASCADES)) - 1u;
-    if ((shadows.drawn[0] & view.shadowDue & all) == all) // every view due: once a second at least
+    if ((shadows.drawn[0] & shadowDueOf(view) & all) == all) // every view due: once a second at least
     {
         LodsRef(view.instanceLods).items[instanceIndex] = next;
     }

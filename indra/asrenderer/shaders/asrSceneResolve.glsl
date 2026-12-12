@@ -47,15 +47,17 @@ void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 se
 {
     ViewRef view = ViewRef(push.view);
     gShadowPath = 0u;
+    gShadowDisc = 0.0;
     const uint light = ShadowViewsRef(view.shadowViews).light;
     const vec2 both = unlit ? vec2(1.0) : sunMoonShadow(relative, normal, seen);
     const float reaching = light == SHADOW_LIGHT_MOON ? both.y : both.x;
     float radius = 0.0;
-    if (gShadowPath == 2u)
+    if (gShadowDisc > 0.0)
     {
-        // The disc's pattern turns once per shadow texel: blur over about two of them on screen.
+        // The disc's pattern turns once per shadow texel: blur over about two of them on screen,
+        // as much as the disc made the result.
         const float pixelMetres = 2.0 * length(relative) / (view.projection.y * view.pixelSize.y);
-        radius = clamp(2.0 * gShadowTexel / pixelMetres, 1.0, SUN_SHADOW_BLUR_MAX);
+        radius = gShadowDisc * clamp(2.0 * gShadowTexel / pixelMetres, 1.0, SUN_SHADOW_BLUR_MAX);
     }
     imageStore(sunShadowScreen, pixel, vec4(reaching, radius / SUN_SHADOW_BLUR_MAX, 0.0, 0.0));
     if (view.aoLayout != 0u)

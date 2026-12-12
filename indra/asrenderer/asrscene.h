@@ -651,7 +651,7 @@ struct GpuShadowViews
     uint32_t count;    // views filled this frame, 0 with no light to cast
     uint32_t light;    // SHADOW_LIGHT_*
     uint32_t keep;     // a bit per cascade whose demand bits stay this frame: one drawn whole, or gone, starts again
-    uint32_t padding;  // cachedLight starts on 16 bytes, as std430 places it
+    uint32_t forcedDue; // every cascade's bit the frame the casting light changes (asrShadowFitC.glsl); also puts cachedLight on 16 bytes
     float cachedLight[4]; // the light direction the cache was drawn for, stepped (ASRendererShadowSunStep)
     GpuShadowView views[MAX_SHADOW_VIEWS];
     uint32_t dirty[MAX_SHADOW_VIEWS][SHADOW_TILES]; // a word per tile row, a bit per tile: redraw this frame

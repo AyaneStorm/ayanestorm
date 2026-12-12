@@ -17,6 +17,7 @@ layout(location = 1) in vec3 vary_normal;
 layout(location = 2) in vec3 vary_fromProbe;
 layout(location = 3) flat in uint vary_material;
 layout(location = 4) in vec2 vary_region;
+layout(location = 5) flat in uint vary_masked;
 layout(location = 0) out vec4 frag_color;
 layout(location = 1) out vec4 frag_normal;
 layout(location = 2) out float frag_distance;
@@ -56,7 +57,8 @@ void main()
     {
         const vec4 texel = sampleBits(material.texture, vary_uv, uvDx, uvDy);
         color = tintBaseColor(texel, material.color, (material.flags & MATERIAL_FLAG_LINEAR_COLOR) != 0u);
-        if (color.a < material.alphaCutoff)
+        // Opaque faces keep unused or emissive texture alpha: only masked ones are cut out.
+        if (vary_masked != 0u && color.a < material.alphaCutoff)
         {
             discard;
         }

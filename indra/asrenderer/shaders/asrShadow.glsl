@@ -35,6 +35,7 @@ const float GOLDEN_ANGLE = 2.39996323;
 const float TWO_PI = 6.28318531;
 
 uint gShadowPath = 0u; // debug view 11: the last cascade read's path, 0 no blocker near, 1 the tent, 2 the disc
+float gShadowDisc = 0.0; // how much of the result came from the disc, across blended cascades
 float gShadowTexel = 0.0; // that cascade's metres per texel: the disc's grain, which the screen blur hides (asrSunShadowBlurC.glsl)
 
 vec4 shadowGather(vec2 corner, float layer, float resolution)
@@ -111,7 +112,8 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, float resolution)
     }
     const float height = (blockerDepth / blockers - depth) * shadow.depthRange; // metres above the receiver
     const float radius = clamp(height * SHADOW_LIGHT_RADIUS / texel, minRadius, search);
-    if (radius <= tentRadius + 0.5 * SHADOW_DISC_BLEND && minRadius <= SHADOW_TENT_RADIUS)
+    const float tentEnd = tentRadius + 0.5 * SHADOW_DISC_BLEND; // the disc starts blending in here, from 0
+    if (radius <= tentEnd && minRadius <= SHADOW_TENT_RADIUS)
     {
         gShadowPath = 1u;
         return tent;
@@ -135,7 +137,7 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, float resolution)
     {
         return disc; // the tent was narrower than this cascade's narrowest edge: search only
     }
-    return mix(tent, disc, clamp((radius - tentRadius) / SHADOW_DISC_BLEND, 0.0, 1.0));
+    return mix(tent, disc, clamp((radius - tentEnd) / SHADOW_DISC_BLEND, 0.0, 1.0));
 }
 
 // Where a point falls in cascade i: x, y in texels; z its biased depth; w how far inside the
@@ -191,6 +193,7 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
             continue;
         }
         float lit = shadowCascade(shadow, place.xy, place.z, resolution);
+        gShadowDisc = gShadowPath == 2u ? 1.0 : 0.0;
         const float start = i == 0u ? 0.0 : shadows.splits[i - 1u];
         const float blendFrom = mix(shadows.splits[i], start, SHADOW_SPLIT_BLEND);
         if (depth > blendFrom && i + 1u < count)
@@ -199,8 +202,15 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
             const vec4 outer = shadowPlace(next, relative, normal, resolution);
             if (outer.w >= 0.0)
             {
+                // Blur information blends with visibility: the last read alone must not decide it.
+                const uint path = gShadowPath;
+                const float texel = gShadowTexel;
                 const float nextLit = shadowCascade(next, outer.xy, outer.z, resolution);
-                lit = mix(lit, nextLit, smoothstep(blendFrom, shadows.splits[i], depth));
+                const float w = smoothstep(blendFrom, shadows.splits[i], depth);
+                lit = mix(lit, nextLit, w);
+                gShadowDisc = mix(gShadowDisc, gShadowPath == 2u ? 1.0 : 0.0, w);
+                gShadowTexel = mix(texel, gShadowTexel, w);
+                gShadowPath = w < 0.5 ? path : gShadowPath;
             }
         }
         return mix(lit, 1.0, smoothstep(reach * (1.0 - SHADOW_FADE), reach, depth));

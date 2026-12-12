@@ -370,7 +370,7 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
     uint count;
     uint light;
     uint keep;            // GpuShadowViews::keep: a bit per cascade whose demand bits stay
-    uint padding;         // GpuShadowViews::padding: cachedLight starts on 16 bytes
+    uint forcedDue;       // GpuShadowViews::forcedDue: every cascade, the frame the casting light changes
     vec4 cachedLight;
     ShadowView views[MAX_SHADOW_VIEWS];
     uint dirty[MAX_SHADOW_VIEWS * SHADOW_TILES]; // [view * SHADOW_TILES + tile row], a bit per tile
@@ -383,6 +383,13 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
     uint layoutPad;
     uint demand[];        // GpuShadowViews::demand, [slot * 2 + word]: words, as Metal has no atomics on a vector's element
 };
+// The cascades redrawn this frame: by their rates (view.shadowDue), and all of them when the
+// casting light changes (sun, moon or none), so no cascade keeps the other light's map.
+uint shadowDueOf(ViewRef view)
+{
+    return view.shadowDue | ShadowViewsRef(view.shadowViews).forcedDue;
+}
+
 layout(buffer_reference, std430) readonly buffer SpheresRef { vec4 items[]; };
 
 // The dirty tiles a texel range [low, high) of a shadow map's window covers, as row bits.
