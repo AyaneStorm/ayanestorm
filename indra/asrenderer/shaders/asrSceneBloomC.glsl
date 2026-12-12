@@ -4,9 +4,7 @@
  * (SIGGRAPH 2014): the scene colour halved BLOOM_LEVELS times with a 13-tap filter, then
  * each level added back up into the one above through a 3x3 tent. The composite takes
  * bloomStrength of all light from the scene and puts the chain's mean back, so bloom moves
- * light and adds none. SL glow joins at the first level: glowStrength times the glow (the
- * scene colour's alpha) of each pixel's colour, which the composite adds on top, as
- * OpenGL's glow does.
+ * light and adds none. SL glow uses the spent levels separately, in display space.
  *
  * push.phase: the level written. Below BLOOM_UP, it is made from the level above it (level
  * 0 from the scene colour, with Karis's average against fireflies); with BLOOM_UP, the level
@@ -34,7 +32,7 @@ vec3 source(ivec2 texel)
     {
         const vec4 color = imageLoad(sceneColor, clamp(texel, ivec2(0), sSceneSize - 1));
         ViewRef view = ViewRef(push.view);
-        return max(color.rgb, vec3(0.0)) * (view.bloomStrength + view.glowStrength * clamp(color.a, 0.0, 1.0));
+        return max(color.rgb, vec3(0.0)) * view.bloomStrength;
     }
     return bloomTexel(bloomLevelOrigin(sSceneSize, sLevel - 1u), bloomLevelSize(sSceneSize, sLevel - 1u), texel);
 }
@@ -98,6 +96,60 @@ vec3 downsample(ivec2 texel)
     return sum / total;
 }
 
+// Extract after OIT, weighting the displayed colour by the visible glow mask once.
+// Average all covered pixels so thin glowing faces survive downsampling.
+vec3 extractGlow(ViewRef view, ivec2 texel)
+{
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < 4; ++y)
+    {
+        for (int x = 0; x < 4; ++x)
+        {
+            const ivec2 pixel = min(texel * 4 + ivec2(x, y), sSceneSize - 1);
+            const vec4 sourceColor = imageLoad(sceneColor, pixel);
+            if (sourceColor.a > 0.0)
+            {
+                sum += clamp(displayColor(view, sourceColor.rgb), 0.0, 1.0) * min(sourceColor.a, 1.0);
+            }
+        }
+    }
+    return sum * (1.0 / 16.0);
+}
+
+// OpenGL glowV/glowF use eight taps at half-step offsets. Their weights sum to
+// 5.1 and RenderGlowStrength multiplies every pass, including the vertical pass.
+void writeGlow(ViewRef view, ivec2 texel)
+{
+    const ivec2 size = bloomLevelSize(sSceneSize, 1u);
+    if (any(greaterThanEqual(texel, size)))
+    {
+        return;
+    }
+    const ivec2 first = bloomLevelOrigin(sSceneSize, 1u);
+    if ((push.phase & GLOW_EXTRACT) != 0u)
+    {
+        imageStore(bloom, first + texel, vec4(extractGlow(view, texel), 0.0));
+        return;
+    }
+    const ivec2 second = first + ivec2(0, size.y);
+    const bool across = (push.phase & GLOW_HORIZONTAL) != 0u;
+    const ivec2 origin = across ? first : second;
+    const ivec2 axis = across ? ivec2(1, 0) : ivec2(0, 1);
+    const float stepSize = view.glowDelta * float(across ? size.x : size.y);
+    const float weights[4] = float[4](1.0, 0.8, 0.5, 0.25);
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 4; ++i)
+    {
+        const float d = (float(i) + 0.5) * stepSize;
+        const ivec2 offset = axis * int(floor(d));
+        const vec3 inner = bloomTexel(origin, size, texel + offset) + bloomTexel(origin, size, texel - offset);
+        const vec3 outer = bloomTexel(origin, size, texel + offset + axis) + bloomTexel(origin, size, texel - offset - axis);
+        sum += mix(inner, outer, fract(d)) * weights[i];
+    }
+    const float ceiling = (push.phase & GLOW_HDR) != 0u ? 65504.0 : 1.0;
+    imageStore(bloom, (across ? second : first) + texel, vec4(min(sum * view.glowStrength, vec3(ceiling)), 0.0));
+}
+
 void main()
 {
     ViewRef view = ViewRef(push.view);
@@ -105,6 +157,11 @@ void main()
     sLevel = push.phase & (BLOOM_UP - 1u);
     sExposure = view.userExposure; // scene colour is pre-exposed by the sky's exposure
     const ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    if ((push.phase & (GLOW_EXTRACT | GLOW_HORIZONTAL | GLOW_VERTICAL)) != 0u)
+    {
+        writeGlow(view, texel);
+        return;
+    }
     const ivec2 group = ivec2(gl_WorkGroupID.xy) * 8;
     const int local = int(gl_LocalInvocationIndex);
     const bool up = (push.phase & BLOOM_UP) != 0u;

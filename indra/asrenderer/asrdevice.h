@@ -104,9 +104,39 @@ struct ToneInput
     uint32_t mapper = TONE_MAPPER_ACES;   // RenderTonemapType: TONE_MAPPER_* in asrscene.h
     float bloom = 0.04f;                 // ASRendererBloomStrength
     float glow = 0.f;                     // RenderGlowStrength, 0 with RenderGlow off
+    float glowDelta = 1.3f / 512.f;       // sample spacing in screen UV, as LLPipeline::generateGlow
+    uint32_t glowIterations = 2;          // pairs of horizontal and vertical passes
+    bool glowHDR = false;                 // allow values above one in the blur
     float adaptation = 0.7f;              // ASRendererExposureAdaptation
     bool edgeAA = false;                 // ASRendererEdgeAA
 };
+
+// Both backends finish linear bloom before reusing its smaller levels for display-space glow.
+template<class Dispatch>
+void dispatchBloomPasses(const ToneInput& tone, Dispatch dispatch)
+{
+    if (tone.bloom > 0.f)
+    {
+        for (uint32_t level = 0; level < BLOOM_LEVELS; ++level)
+        {
+            dispatch(level, 0);
+        }
+        for (uint32_t level = BLOOM_LEVELS - 1; level-- > 0;)
+        {
+            dispatch(level, BLOOM_UP);
+        }
+    }
+    if (tone.glow > 0.f)
+    {
+        dispatch(1, GLOW_EXTRACT);
+        const uint32_t hdr = tone.glowHDR ? GLOW_HDR : 0u;
+        for (uint32_t i = 0; i < tone.glowIterations; ++i)
+        {
+            dispatch(1, GLOW_HORIZONTAL | hdr);
+            dispatch(1, GLOW_VERTICAL | hdr);
+        }
+    }
+}
 
 // Shadow preferences, as OpenGL reads them.
 struct ShadowInput

@@ -254,7 +254,13 @@ void main()
         surface.envIntensity = material.envIntensity * specularSample.a;
         surface.emissive = fullbright ? 1.0 : 0.0; // blended: alpha is cover, never a mask
         surface.shadow = shadow;
-        color.rgb = shadeLegacy(loadAtmosphere(ViewRef(push.view).atmosphere), surface, normalize(vary_toCamera));
+        // Emissive glass keeps its coverage. OIT applies the layer weight once below.
+        vec3 emission = material.emissive.rgb;
+        if (material.maps[MATERIAL_MAP_EMISSIVE].texture != 0u)
+        {
+            emission *= srgbToLinear(sampleMap(material.maps[MATERIAL_MAP_EMISSIVE], faceDx, faceDy).rgb);
+        }
+        color.rgb = shadeLegacy(loadAtmosphere(ViewRef(push.view).atmosphere), surface, normalize(vary_toCamera), emission);
         if (ViewRef(push.view).debugView == DEBUG_VIEW_ALPHA_MODE)
         {
             color.rgb = vec3(0.9, 0.1, 0.1) / max(ExposureRef(ViewRef(push.view).exposure).exposure, 1e-20); // blended, at its own alpha, shown as is

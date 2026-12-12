@@ -4765,8 +4765,10 @@ void LLVOVolume::parameterChanged(U16 param_type, LLNetworkData* data, bool in_u
     }
 
     updateReflectionProbePtr();
-    // <AS:Chanayane> The new renderer takes probes from objects' parameters
-    if (param_type == LLNetworkData::PARAMS_REFLECTION_PROBE)
+    // <AS:Chanayane> The new renderer takes probes and local lights from objects' parameters
+    // if (param_type == LLNetworkData::PARAMS_REFLECTION_PROBE)
+    if (param_type == LLNetworkData::PARAMS_REFLECTION_PROBE || param_type == LLNetworkData::PARAMS_LIGHT ||
+        param_type == LLNetworkData::PARAMS_LIGHT_IMAGE)
     {
         ASRWorld::objectChanged(mDrawable);
     }

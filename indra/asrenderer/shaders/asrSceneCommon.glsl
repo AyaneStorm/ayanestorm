@@ -200,6 +200,7 @@ struct Material
     float envIntensity;  // legacy
     float glow;          // GpuMaterial::glow
     float unused2[2];
+    vec4 emissive; // linear glTF emissive factor in RGB
 };
 
 const uint MATERIAL_MAP_NORMAL = 0u;
@@ -312,7 +313,7 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint retestEnd;      // GpuSceneView::retestEnd
     float shadowLodTexels; // GpuSceneView::shadowLodTexels
     uint shadowDue;        // GpuSceneView::shadowDue
-    uint viewPad;
+    float glowDelta;       // sample spacing for the SL glow kernel
     uint64_t probes;       // ProbesRef in asrProbes.glsl
     float aoRadius;        // GpuSceneView::aoRadius and the three after it
     float aoPower;
@@ -490,6 +491,7 @@ const uint DEBUG_VIEW_NO_PROBES = 13u;    // ambient and reflections from the sk
 const uint DEBUG_VIEW_NO_PROBE_AMBIENT = 14u;    // ambient from the sky alone
 const uint DEBUG_VIEW_NO_PROBE_REFLECTION = 15u; // reflections from the sky alone
 const uint DEBUG_VIEW_AMBIENT_OCCLUSION = 16u; // the ambient's share past what is near, white all of it
+const uint DEBUG_VIEW_LOCAL_LIGHTS = 17u; // red: lights listed for the pixel's cell, green: those reaching it, an eighth per light
 
 // The sphere touches the view frustum and is nearer than the far clip.
 bool insideView(ViewRef view, vec3 center, float radius)

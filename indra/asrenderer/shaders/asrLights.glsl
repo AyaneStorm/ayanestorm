@@ -231,6 +231,31 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
     return color;
 }
 
+// Debug view 17: the lights listed for the pixel's cell, and how many of them reach it.
+vec2 localLightCounts()
+{
+    if (!gLightsOn)
+    {
+        return vec2(0.0);
+    }
+    LightsRef lights = LightsRef(ViewRef(push.view).lights);
+    const uint range = lights.bins[gLightBin];
+    const uint begin = range & 0xFFFFu;
+    const uint end = range >> 16;
+    LightMasksRef masks = LightMasksRef(lights.masks);
+    vec2 counts = vec2(0.0);
+    for (uint index = begin; index < end; ++index)
+    {
+        if ((masks.words[gLightTile * LIGHT_WORDS + index / 32u] & (1u << (index & 31u))) != 0u)
+        {
+            counts.x += 1.0;
+            const vec4 sphere = lights.lights[index].position;
+            counts.y += distance(sphere.xyz, gLightPoint) <= sphere.w ? 1.0 : 0.0;
+        }
+    }
+    return counts;
+}
+
 // Every local light reaching the pixel, on a legacy surface: what to add to its lit colour,
 // in the sun's units before exposure.
 vec3 localLights(LegacySurface s, vec3 toCamera, bool highlights)

@@ -249,16 +249,16 @@ struct TrackedTexture
 // What makes two materials one. The slot is not part of it: it follows the image.
 struct MaterialKey
 {
-    F32 values[40];
+    F32 values[44];
     U32 planar;
-    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8 | glow (8 bits) << 16
+    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8
     const LLViewerTexture* image;
     const LLViewerTexture* maps[asr::MATERIAL_EXTRA_MAPS];
     asr::TextureAnimDesc anim;
 
     bool operator==(const MaterialKey& other) const { return memcmp(this, &other, sizeof(MaterialKey)) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 256, "compared and hashed as bytes, so it has no padding");
+static_assert(sizeof(MaterialKey) == 272, "compared and hashed as bytes, so it has no padding");
 
 } // namespace
 
@@ -1077,10 +1077,11 @@ MaterialKey materialKey(const asr::MaterialDesc& desc, const LLViewerTexture* im
     }
     add(desc.specular, 4);
     add(&desc.envIntensity, 1);
+    add(desc.emissive, 3);
+    add(&desc.glow, 1);
     llassert(value == key.values + LL_ARRAY_SIZE(key.values));
     key.planar = desc.planar ? 1 : 0;
-    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2) | (desc.linearColor ? 1u << 8 : 0) |
-                   (U32(llround(llclamp(desc.glow, 0.f, 1.f) * 255.f)) << 16); // glow as the viewer stores it, in 8 bits
+    key.lighting = (desc.fullbright ? 1 : 0) | (desc.emissiveAlpha ? 2 : 0) | (desc.legacyBump << 2) | (desc.linearColor ? 1u << 8 : 0);
     key.image = image;
     for (U32 i = 0; i < asr::MATERIAL_EXTRA_MAPS; ++i)
     {
@@ -1121,6 +1122,8 @@ void setTextureBits(SharedMaterial& material)
     {
         material.desc.maps[i].texture = mapBits(material.maps[i]);
     }
+    // A missing emission mask must not light the entire prim while it streams in.
+    material.desc.emissivePending = material.maps[asr::MATERIAL_MAP_EMISSIVE] && !material.desc.maps[asr::MATERIAL_MAP_EMISSIVE].texture;
 }
 
 void writeMaterials(const TrackedTexture& texture)
@@ -1323,10 +1326,13 @@ U32 sNextProbe = 0;
 // A projector holds its image as a texture user, so the image keeps its slot.
 struct LightObject
 {
+    LLVector3 position; // rendered prim origin, before the packed geometry's centre offset
+    bool usePrimPosition = false;
     LLViewerTexture* image = nullptr;
     TrackedTexture* texture = nullptr;
 };
 std::unordered_map<LLDrawable*, LightObject> sLightObjects;
+U32 sLightsSent[3] = {}; // world lights, projectors among them, My Lights: the last frame's, for the log
 void forgetLight(LLDrawable* drawable);
 
 void dropObject(LLDrawable* drawable)
@@ -1557,18 +1563,27 @@ bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& ima
             setBlended(flags, material);
         }
 
-        // Base colour UVs flip into glTF's space, transform there, and flip back.
-        const LLGLTFMaterial::TextureTransform& transform = gltf->mTextureTransform[LLGLTFMaterial::GLTF_TEXTURE_INFO_BASE_COLOR];
-        const F32 c = cosf(transform.mRotation);
-        const F32 s = sinf(transform.mRotation);
-        const F32 scaleS = transform.mScale.mV[VX];
-        const F32 scaleT = transform.mScale.mV[VY];
-        material.uvRow0[0] = c * scaleS;
-        material.uvRow0[1] = -s * scaleT;
-        material.uvRow0[2] = s * scaleT + transform.mOffset.mV[VX];
-        material.uvRow1[0] = s * scaleS;
-        material.uvRow1[1] = c * scaleT;
-        material.uvRow1[2] = 1.f - c * scaleT - transform.mOffset.mV[VY];
+        // Each map flips into glTF's UV space, transforms there, and flips back.
+        const auto setTransform = [](auto& target, const LLGLTFMaterial::TextureTransform& transform)
+        {
+            const F32 c = cosf(transform.mRotation);
+            const F32 s = sinf(transform.mRotation);
+            const F32 scaleS = transform.mScale.mV[VX];
+            const F32 scaleT = transform.mScale.mV[VY];
+            target.uvRow0[0] = c * scaleS;
+            target.uvRow0[1] = -s * scaleT;
+            target.uvRow0[2] = s * scaleT + transform.mOffset.mV[VX];
+            target.uvRow1[0] = s * scaleS;
+            target.uvRow1[1] = c * scaleT;
+            target.uvRow1[2] = 1.f - c * scaleT - transform.mOffset.mV[VY];
+        };
+        setTransform(material, gltf->mTextureTransform[LLGLTFMaterial::GLTF_TEXTURE_INFO_BASE_COLOR]);
+        memcpy(material.emissive, gltf->mEmissiveColor.mV, sizeof(material.emissive));
+        if (gltf->mEmissiveColor.magVecSquared() > 0.f && gltf->mEmissiveTexture.notNull())
+        {
+            maps[asr::MATERIAL_MAP_EMISSIVE] = gltf->mEmissiveTexture.get();
+            setTransform(material.maps[asr::MATERIAL_MAP_EMISSIVE], gltf->mTextureTransform[LLGLTFMaterial::GLTF_TEXTURE_INFO_EMISSIVE]);
+        }
     }
     else
     {
@@ -1724,14 +1739,26 @@ void sendProbes()
 }
 
 // An object that is a local light, or no longer is. HUD lights light nothing in the world.
-void followLight(LLDrawable* drawable, LLVOVolume* volume)
+void followLight(LLDrawable* drawable, LLVOVolume* volume, const asr::InstanceDesc* prim)
 {
     if (!volume->getIsLight() || volume->isHUDAttachment())
     {
         forgetLight(drawable);
         return;
     }
-    sLightObjects.try_emplace(drawable);
+    LightObject& light = sLightObjects[drawable];
+    light.usePrimPosition = prim != nullptr;
+    if (prim)
+    {
+        light.position = LLVector3(prim->objectToWorld[3], prim->objectToWorld[7], prim->objectToWorld[11]);
+    }
+}
+
+// Attachments follow the live skeleton. World prims use the same rendered transform
+// as their faces, including interpolated child motion and the local shift tool.
+LLVector3 lightPosition(LLDrawable* drawable, const LightObject& entry)
+{
+    return entry.usePrimPosition ? entry.position : drawable->getPositionAgent() + sRenderOrigin;
 }
 
 void forgetLight(LLDrawable* drawable)
@@ -1762,7 +1789,7 @@ void sendLights()
             continue;
         }
         asr::LightDesc light;
-        const LLVector3 position = drawable->getPositionAgent() + sRenderOrigin;
+        const LLVector3 position = lightPosition(drawable, entry);
         const LLColor3 color = volume->getLightLinearColor();
         for (U32 i = 0; i < 3; ++i)
         {
@@ -1804,6 +1831,13 @@ void sendLights()
         set.lights.push_back(light);
     }
 
+    sLightsSent[0] = U32(set.lights.size());
+    sLightsSent[1] = 0;
+    for (const asr::LightDesc& light : set.lights)
+    {
+        sLightsSent[1] += (light.flags & asr::LIGHT_PROJECTOR) != 0 ? 1 : 0;
+    }
+    sLightsSent[2] = U32(ASLightRigRenderer::lights().size());
     static LLCachedControl<bool> no_eye_specular(gSavedSettings, "ASLightRigNoEyeSpecular", false);
     for (const ASLightRigRenderer::Light& mine : ASLightRigRenderer::lights())
     {
@@ -3002,10 +3036,10 @@ void applyObject(LLDrawable* drawable)
     }
 
     followProbe(drawable, volume, *object.shape);
-    followLight(drawable, volume);
     wantMeshLods(object, volume);
     if (!object.shape->ready)
     {
+        followLight(drawable, volume, nullptr);
         return;
     }
     refreshGltfMaterials(volume);
@@ -3030,6 +3064,7 @@ void applyObject(LLDrawable* drawable)
     bool rigged = false;
     if (boundAvatar(volume, rigged))
     {
+        followLight(drawable, volume, nullptr);
         leaveStack(drawable, object); // a place in a joint's space is no place in the world
         if (!bindToAvatar(drawable, volume, object, desc))
         {
@@ -3045,6 +3080,7 @@ void applyObject(LLDrawable* drawable)
     {
         releaseBinding(drawable, object);
         fillTransform(desc, drawable, volume, shape);
+        followLight(drawable, volume, &desc);
     }
     sAwaitingAvatar.erase(drawable);
     object.skinnedLod = desc.skin != 0 ? volume->getLOD() : -1;
@@ -3120,7 +3156,7 @@ void moveObject(LLDrawable* drawable)
         fillTransform(desc, drawable, volume, *object.shape);
         placeInStack(drawable, object, desc);
         followProbe(drawable, volume, *object.shape);
-        followLight(drawable, volume);
+        followLight(drawable, volume, &desc);
     }
     for (size_t i = 0; i < object.faces.size(); ++i)
     {
@@ -3315,12 +3351,12 @@ void visitTexture(TrackedTexture& texture)
 // that only want to get sharper wait in sSharper for what is left of the sweep's time.
 void visitTextures(const WorldObject& object)
 {
-    for (const ObjectFace& face : object.faces)
+    // An emissive map can be the only image on an otherwise solid-colour face.
+    const auto visit = [](TrackedTexture* texture)
     {
-        TrackedTexture* texture = face.material && !face.hidden ? face.material->texture : nullptr;
         if (!texture || gFrameTimeSeconds - texture->visited < LOD_SWEEP_SECONDS)
         {
-            continue;
+            return;
         }
         texture->visited = gFrameTimeSeconds;
         if (texture->slot == 0)
@@ -3330,6 +3366,14 @@ void visitTextures(const WorldObject& object)
         else
         {
             sSharper.push_back(texture);
+        }
+    };
+    for (const ObjectFace& face : object.faces)
+    {
+        if (face.material && !face.hidden)
+        {
+            visit(face.material->texture);
+            visit(face.material->maps[asr::MATERIAL_MAP_EMISSIVE]);
         }
     }
 }
@@ -4212,6 +4256,12 @@ void logObjectFaces(const char* what, LLDrawable* drawable, const WorldObject& o
                                 << (shape ? shape->skinJoints[3] : 0) << " skin joints " << (skin ? skin->joints : 0)
                                 << " flags " << face.flags << " alpha " << (face.material ? face.material->desc.color[3] : -1.f)
                                 << " cutoff " << (face.material ? face.material->desc.alphaCutoff : -1.f)
+                                << " glTF " << (face.material && face.material->desc.linearColor)
+                                << " fullbright " << (face.material && face.material->desc.fullbright)
+                                << " emissive alpha " << (face.material && face.material->desc.emissiveAlpha)
+                                << " emission " << (face.material ? LLVector3(face.material->desc.emissive) : LLVector3::zero)
+                                << " emission pending " << (face.material && face.material->desc.emissivePending)
+                                << " glow " << (face.material ? face.material->desc.glow : 0.f)
                                 << " entry " << (i < size_t(volume->getNumTEs()) ? volume->getTE(S32(i))->getID() : LLUUID::null)
                                 << (i < size_t(volume->getNumTEs()) && LLAvatarAppearanceDefines::LLAvatarAppearanceDictionary::isBakedImageId(volume->getTE(S32(i))->getID()) ? " (bake on mesh)" : "")
                                 << " components " << (i < size_t(volume->getNumTEs()) && volume->getTEImage(S32(i)) ? volume->getTEImage(S32(i))->getComponents() : -1)
@@ -4306,6 +4356,18 @@ void logShifted()
     }
     constexpr F32 SAME_PLACE = 0.01f; // metres
     const LLVector3 at = sShifted->getPositionAgent();
+    // Builders often place a separate invisible light prim beside the visible fixture.
+    for (const auto& [drawable, entry] : sLightObjects)
+    {
+        LLVOVolume* source = drawable->getVOVolume();
+        const LLVector3 position = lightPosition(drawable, entry) - sRenderOrigin;
+        if (source && (drawable == sShifted || (position - at).lengthSquared() <= 9.f))
+        {
+            LL_INFOS("ASRenderer") << "nearby light " << source->getID() << " at " << position
+                                   << " offset from clicked prim " << (position - at) << " radius " << source->getLightRadius()
+                                   << " projector " << source->isLightSpotlight() << " linear colour " << source->getLightLinearColor() << LL_ENDL;
+        }
+    }
     U32 twins = 0;
     for (const auto& entry : sObjects)
     {
@@ -4764,6 +4826,8 @@ void logShapes(LogLines& out)
                  << " built and " << sTerrainReboxed << " regions reboxed since the last log";
     sTerrainBuilt = 0;
     sTerrainReboxed = 0;
+    LogLine(out) << "local lights: " << sLightObjects.size() << " light objects followed, last frame sent " << sLightsSent[0] << " world lights ("
+                 << sLightsSent[1] << " projectors) and " << sLightsSent[2] << " of My Lights";
 }
 
 // Temporary: what fills texture memory, and whether anything still wants to change.

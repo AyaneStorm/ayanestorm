@@ -127,6 +127,11 @@ constexpr uint32_t RESOLVE_GROUP_SIZE = 8;
 // pass adds the level below back into it.
 constexpr uint32_t BLOOM_LEVELS = 6;
 constexpr uint32_t BLOOM_UP = 0x100;
+// After bloom only level zero is live. Reuse the column on its right for SL glow.
+constexpr uint32_t GLOW_EXTRACT = 0x200;
+constexpr uint32_t GLOW_HORIZONTAL = 0x400;
+constexpr uint32_t GLOW_VERTICAL = 0x800;
+constexpr uint32_t GLOW_HDR = 0x1000;
 
 constexpr uint32_t bloomLevelSize(uint32_t scene, uint32_t level)
 {
@@ -148,8 +153,9 @@ constexpr uint32_t bloomAtlasHeight(uint32_t sceneHeight)
     {
         column += bloomLevelSize(sceneHeight, level);
     }
-    const uint32_t left = bloomLevelSize(sceneHeight, 0);
-    return left > column ? left : column;
+    // Two quarter-size images, rounded up separately for odd viewport sizes.
+    const uint32_t glow = 2 * bloomLevelSize(sceneHeight, 1);
+    return glow > column ? glow : column;
 }
 
 // Texture feedback: the resolve pass records, for each texture slot, the sharpest size a
@@ -505,8 +511,9 @@ struct GpuMaterial
     float envIntensity; // legacy: environment reflection, 0 to 1
     float glow;         // MaterialDesc::glow
     float unused2[2];
+    float emissive[4];  // linear glTF emission RGB, padded for std430
 };
-static_assert(sizeof(GpuMaterial) == 208, "shaders read this layout");
+static_assert(sizeof(GpuMaterial) == 224, "shaders read this layout");
 
 constexpr uint32_t MATERIAL_MAP_NORMAL = 0;
 constexpr uint32_t MATERIAL_MAP_SPECULAR = 1; // legacy specular; PBR's ORM
@@ -933,7 +940,7 @@ struct GpuSceneView
     uint32_t retestEnd;       // entries the retest list holds
     float shadowLodTexels;    // ASRendererShadowLodTexels: a shadow twin's widest mean triangle, in texels of its finest cascade
     uint32_t shadowDue;       // a bit per cascade redrawn this frame (static and moving casters); 0 with shadowUpdate 0
-    uint32_t viewPad;
+    float glowDelta;         // ToneInput::glowDelta
     uint64_t probes;          // GpuProbes (asrprobes.h)
     float aoRadius;           // SkyInput's ambient occlusion settings
     float aoPower;
@@ -1154,8 +1161,10 @@ struct MaterialDesc
     } maps[MATERIAL_EXTRA_MAPS];
     float specular[4] = { 0.f, 0.f, 0.f, 0.f }; // legacy: sRGB colour and glossiness, 0 to 1
     float envIntensity = 0.f;
+    float emissive[3] = {};     // glTF emissive factor, independent of base colour and glow
     float glow = 0.f;           // the face's glow, 0 to 1 (LLTextureEntry::getGlow()): into the image's alpha for bloom
     bool fullbright = false;
+    bool emissivePending = false; // authored map not yet resident
     bool emissiveAlpha = false; // legacy DIFFUSE_ALPHA_MODE_EMISSIVE
     bool linearColor = false;   // glTF: color is linear, applied to the decoded texture (MATERIAL_FLAG_LINEAR_COLOR)
     uint32_t legacyBump = LEGACY_BUMP_NONE;

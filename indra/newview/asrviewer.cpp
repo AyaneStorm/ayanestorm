@@ -350,8 +350,17 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     static LLCachedControl<F32> bloomStrength(gSavedSettings, "ASRendererBloomStrength", 0.04f);
     static LLCachedControl<bool> renderGlow(gSavedSettings, "RenderGlow", true);
     static LLCachedControl<F32> glowStrength(gSavedSettings, "RenderGlowStrength", 0.325f);
+    static LLCachedControl<S32> glowIterations(gSavedSettings, "RenderGlowIterations", 2);
+    static LLCachedControl<S32> glowResolution(gSavedSettings, "RenderGlowResolutionPow", 9);
+    static LLCachedControl<F32> glowWidth(gSavedSettings, "RenderGlowWidth", 1.3f);
+    static LLCachedControl<bool> glowHDR(gSavedSettings, "RenderGlowHDR", false);
     tone.bloom = llclamp(F32(bloomStrength()), 0.f, 1.f);
     tone.glow = renderGlow() ? llmax(F32(glowStrength()), 0.f) : 0.f;
+    // Keep the GL kernel's screen extent even though the native atlas scales with the viewport.
+    const S32 power = llclamp(S32(glowResolution()), 0, 10);
+    tone.glowDelta = F32(glowWidth()) * (power < 9 ? 0.5f : 1.f) / F32(1 << power);
+    tone.glowIterations = U32(llclamp(S32(glowIterations()), 1, 20));
+    tone.glowHDR = glowHDR();
     static LLCachedControl<F32> adaptation(gSavedSettings, "ASRendererExposureAdaptation", 0.7f);
     tone.adaptation = llclamp(F32(adaptation()), 0.f, 1.f);
     static LLCachedControl<bool> edgeAA(gSavedSettings, "ASRendererEdgeAA", false);
@@ -397,8 +406,8 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     static LLCachedControl<S32> probeDetail(gSavedSettings, "RenderReflectionProbeDetail", 1);
     static LLCachedControl<U32> probeCount(gSavedSettings, "RenderReflectionProbeCount", 256);
     sky.probeCount = probeLevel() > 0 && probeDetail() >= 0 ? probeCount() : 0;
-    static LLCachedControl<U32> lightCount(gSavedSettings, "RenderLocalLightCount", 256);
-    sky.lightCount = lightCount();
+    static LLCachedControl<S32> lightCount(gSavedSettings, "RenderLocalLightCount", 256); // an S32 setting
+    sky.lightCount = U32(llmax(lightCount(), 0));
     sky.probeAutomatic = probeLevel() > 2;
     // Ambient occlusion: the visibility bitmask for every technique. 0, the default, is cheap
     // and leaves RenderGTAOQuality alone: the preferences hide that one then, at its highest.

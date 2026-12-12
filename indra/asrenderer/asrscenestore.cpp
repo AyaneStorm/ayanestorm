@@ -437,6 +437,10 @@ void SceneStore::applyMaterial(const MaterialCommand& command)
                      (command.desc.legacyBump == LEGACY_BUMP_DARKNESS ? MATERIAL_FLAG_BUMP_DARKNESS : 0);
     memcpy(material.specular, command.desc.specular, sizeof(material.specular));
     material.envIntensity = command.desc.envIntensity;
+    if (!command.desc.emissivePending)
+    {
+        memcpy(material.emissive, command.desc.emissive, sizeof(command.desc.emissive));
+    }
     material.glow = command.desc.glow;
     const bool animated = (command.desc.anim.mode & TEXTURE_ANIM_ON) != 0 && command.desc.terrain == 0;
     // In the hash below: turning animation on or off redraws the cached casters once.

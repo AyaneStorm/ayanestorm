@@ -86,7 +86,7 @@ vec3 lightSurface(vec3 srgbColor, vec3 normal, vec2 shadow)
 }
 
 // A legacy surface lit, in the sun's units before exposure.
-vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
+vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera, vec3 emission)
 {
     ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
     const uint debugView = ViewRef(push.view).debugView;
@@ -138,7 +138,8 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
         fresnel = min(fresnel * fresnel + s.envIntensity, 1.0);
         color = mix(color, probeReflection(reflected, 1.0, sky) * (s.envIntensity * fresnel) * 0.5, s.envIntensity);
     }
-    return color;
+    // glTF emission adds light independently of albedo, shadows and the legacy emissive mask.
+    return color + emission / max(e.exposure, 1e-20);
 }
 
 // LL's brightness and darkness bumps: OpenGL makes a mipmapped normal map from the colour

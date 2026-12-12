@@ -1664,28 +1664,21 @@ private:
         [encoder setTexture:mSceneColorTarget atIndex:9];
         [encoder setTexture:mBloomTarget atIndex:19];
         ScenePush push = mScenePush;
-        auto dispatch = [&](uint32_t level, uint32_t up)
+        bool first = true;
+        dispatchBloomPasses(mRecordTone, [&](uint32_t level, uint32_t operation)
         {
-            push.phase = level | up;
+            if (!first)
+            {
+                [encoder memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            first = false;
+            push.phase = level | operation;
             [encoder setBytes:&push length:sizeof(push) atIndex:PUSH_CONSTANT_BUFFER];
             const NSUInteger width = bloomLevelSize(mSceneWidth, level);
             const NSUInteger height = bloomLevelSize(mSceneHeight, level);
             [encoder dispatchThreadgroups:MTLSizeMake((width + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE, (height + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE, 1)
                     threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
-        };
-        for (uint32_t level = 0; level < BLOOM_LEVELS; ++level)
-        {
-            if (level > 0)
-            {
-                [encoder memoryBarrierWithScope:MTLBarrierScopeTextures];
-            }
-            dispatch(level, 0);
-        }
-        for (uint32_t level = BLOOM_LEVELS - 1; level-- > 0;)
-        {
-            [encoder memoryBarrierWithScope:MTLBarrierScopeTextures];
-            dispatch(level, BLOOM_UP);
-        }
+        });
         [encoder updateFence:mSceneFence];
         [encoder endEncoding];
         return true;
@@ -2286,6 +2279,7 @@ private:
         view.toneMapper = mRecordTone.mapper;
         view.bloomStrength = mRecordTone.bloom;
         view.glowStrength = mRecordTone.glow;
+        view.glowDelta = mRecordTone.glowDelta;
         view.exposureAdaptation = mRecordTone.adaptation;
         if (!prepareOverlay(view, slot))
         {

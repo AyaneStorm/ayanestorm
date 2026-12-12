@@ -769,6 +769,7 @@ void main()
     vec4 color;
     vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0); // a flat normal map, glossiness kept
     vec4 specularSample = vec4(1.0);            // no specular map: white
+    vec3 emission = material.emissive.rgb;
 #ifdef RESOLVE_SHADOW
     color = vec4(1.0); // the shadow pass reads no texture
 #elif RESOLVE_KIND == 2 // RESOLVE_KIND_TERRAIN
@@ -813,6 +814,10 @@ void main()
         if ((material.flags & MATERIAL_FLAG_SPECULAR_MAP) != 0u)
         {
             specularSample = sampleMap(pixel, material.maps[MATERIAL_MAP_SPECULAR], faceUV, faceDx, faceDy);
+        }
+        if (material.maps[MATERIAL_MAP_EMISSIVE].texture != 0u)
+        {
+            emission *= srgbToLinear(sampleMap(pixel, material.maps[MATERIAL_MAP_EMISSIVE], faceUV, faceDx, faceDy).rgb);
         }
     }
 #endif
@@ -912,7 +917,7 @@ void main()
     surface.emissive = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u ? 1.0
                      : (material.flags & MATERIAL_FLAG_EMISSIVE_ALPHA) != 0u ? color.a : 0.0;
     surface.shadow = shadow;
-    vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint)), material.glow); // the face's glow, for bloom (audit M6)
+    vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint), emission), material.glow);
 #endif
     shown.rgb = applyAerial(atmosphere, shown.rgb, (vec2(pixel) + 0.5) * view.pixelSize.zw, distance(surfacePoint, view.camera.xyz));
     if (view.debugView == DEBUG_VIEW_NORMALS)
@@ -927,6 +932,10 @@ void main()
     {
         const vec3 mode = (instance.flags & INSTANCE_MASKED) != 0u ? vec3(0.1, 0.8, 0.1) : vec3(0.5);
         shown = vec4(mode / max(ExposureRef(view.exposure).exposure, 1e-20), 1.0); // shown as is: the exposure turned it white
+    }
+    else if (view.debugView == DEBUG_VIEW_LOCAL_LIGHTS)
+    {
+        shown = vec4(vec3(localLightCounts() / 8.0, 0.0) / max(ExposureRef(view.exposure).exposure, 1e-20), 1.0);
     }
     else if (view.debugView == DEBUG_VIEW_AMBIENT_OCCLUSION)
     {

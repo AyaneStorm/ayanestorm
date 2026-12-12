@@ -3078,29 +3078,21 @@ private:
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mBloomPipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         const uint32_t phase = mScenePush.phase;
-        auto dispatch = [&](uint32_t level, uint32_t up)
+        bool first = true;
+        dispatchBloomPasses(mRecordTone, [&](uint32_t level, uint32_t operation)
         {
-            mScenePush.phase = level | up;
+            if (!first)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            }
+            first = false;
+            mScenePush.phase = level | operation;
             pushScene(commands);
             const uint32_t width = bloomLevelSize(mSceneExtent.width, level);
             const uint32_t height = bloomLevelSize(mSceneExtent.height, level);
             vkCmdDispatch(commands, (width + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE, (height + RESOLVE_GROUP_SIZE - 1) / RESOLVE_GROUP_SIZE, 1);
-        };
-        for (uint32_t level = 0; level < BLOOM_LEVELS; ++level)
-        {
-            if (level > 0)
-            {
-                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-            }
-            dispatch(level, 0);
-        }
-        for (uint32_t level = BLOOM_LEVELS - 1; level-- > 0;)
-        {
-            memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-            dispatch(level, BLOOM_UP);
-        }
+        });
         mScenePush.phase = phase;
         return true;
     }
@@ -4715,6 +4707,7 @@ private:
         view.toneMapper = mRecordTone.mapper;
         view.bloomStrength = mRecordTone.bloom;
         view.glowStrength = mRecordTone.glow;
+        view.glowDelta = mRecordTone.glowDelta;
         view.exposureAdaptation = mRecordTone.adaptation;
         if (!prepareOverlay(view, slot))
         {
