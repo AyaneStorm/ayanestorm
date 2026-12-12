@@ -37,7 +37,7 @@ layout(buffer_reference, std430) buffer CountsRef
     uint shadowViewTriangles[2][SHADOW_CASCADES]; // see drawShadow()
     uint shadowRepeatTriangles[2];
     uint droppedFirst[5]; // see GpuSceneCounts
-    uint shadowDemand[2 * SHADOW_CASCADES * LISTS]; // [(moving * SHADOW_CASCADES + view) * LISTS + list]: see reachShadows()
+    uint shadowDemand[2 * MAX_SHADOW_VIEWS * LISTS]; // [(moving * MAX_SHADOW_VIEWS + view) * LISTS + list]: see reachShadows()
     uint shadowWanted[2];
     uint shadowDrawn[2];
     uint shadowPlaced[2];

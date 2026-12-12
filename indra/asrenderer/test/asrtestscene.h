@@ -1149,6 +1149,17 @@ public:
         }
     }
 
+    // Local shadow casters at the platform's centre (--contact-test, batch B): a sphere, a
+    // wall slab and a moving sphere, to light with --projector from above.
+    void addProjectorChecks()
+    {
+        const float top = 200.1f;
+        place(mSphere, mMaterials[1], -0.8f, 0.f, top + 0.6f, 0.25f, 0.25f, 0.25f, false);
+        place(mSphere, mMaterials[2], 0.6f, 0.f, top + 0.5f, 0.05f, 0.8f, 0.5f, false);
+        const uint32_t instance = place(mSphere, mMaterials[3], 0.f, 0.9f, top + 0.4f, 0.15f, 0.15f, 0.15f, true);
+        mMoving.push_back({ instance, mSphere, mMaterials[3], 0.f, 0.9f, top + 0.4f, 0.15f, 0.f });
+    }
+
     void addShadowChecks(asr::TextureQueue& textures, const float sun[3], float tubeSpot[3], float cardSpot[3], float canopySpot[3])
     {
         const float top = 200.1f;

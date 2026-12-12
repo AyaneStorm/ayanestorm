@@ -291,13 +291,13 @@ uint32_t SceneStore::listCapacity(uint32_t list) const
 void SceneStore::noteShadowDemand(uint64_t staticNeed, uint64_t movingNeed)
 {
     // Every entry the reach passes allowed for, in every view, fits in the most clusters
-    // every list could hold in every cascade: the pool never needs more.
+    // every list could hold in every view, cascades and local maps: the pool never needs more.
     uint64_t most = 0;
     for (uint32_t list = 0; list < SCENE_LISTS; ++list)
     {
         most += listCapacity(list);
     }
-    const uint64_t need = std::min(std::max(staticNeed, movingNeed), most * SHADOW_CASCADES);
+    const uint64_t need = std::min(std::max(staticNeed, movingNeed), most * MAX_SHADOW_VIEWS);
     mShadowWindowPeak = std::max(mShadowWindowPeak, need);
     if (need > mShadowPool)
     {

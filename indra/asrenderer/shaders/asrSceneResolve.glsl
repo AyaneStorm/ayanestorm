@@ -20,8 +20,8 @@ layout(set = 1, binding = 9, rgba16f) uniform writeonly image2D sceneColor;
 #include "asrAtmosphere.glsl"
 #include "asrSkyClouds.glsl"
 #define ASR_LOCAL_LIGHTS
+#include "asrShadow.glsl" // before the lighting: local lights read asr_shadow_local()
 #include "asrSceneLighting.glsl"
-#include "asrShadow.glsl"
 
 // Contact shadows, made by asrContactShadowsC.glsl: 1 lit, 0 shadowed; written only for
 // pixels within its range, which is read from the same depth texel here.

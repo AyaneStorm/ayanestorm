@@ -31,9 +31,10 @@ struct Light // GpuLight
     vec4 frustum;  // tan(fov / 2), aspect, range
     uint texture;
     uint flags;
-    uint pad0;
-    uint pad1;
+    uint shadowView;  // GpuLight::shadowView: 0 for none
+    uint shadowPlace; // GpuLight::shadowPlace
 };
+const uint LIGHT_SHADOW_RESET = 1u << 31;
 
 layout(buffer_reference, std430) readonly buffer LightsRef // GpuLights
 {
@@ -42,7 +43,8 @@ layout(buffer_reference, std430) readonly buffer LightsRef // GpuLights
     uint tilesY;
     uint eyeCount;
     uint64_t masks;
-    uint64_t pad;
+    uint shadowCount;
+    uint pad;
     vec4 eyes[LIGHT_EYES];
     uint bins[LIGHT_BINS];
     Light lights[];
@@ -179,6 +181,9 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
     const float ambiance = light.origin.w;
     const float focus = light.forward.w;
     const float range = max(light.frustum.z, 1e-4);
+    // Its map (batch B), as spotLightF.glsl: the direct light, highlight and reflection are
+    // shadowed, the ambiance is not.
+    const float shadow = light.shadowView != 0u ? asr_shadow_local(light.shadowView, gLightPoint - ViewRef(push.view).camera.xyz, s.normal, l) : 1.0;
 
     vec3 color = vec3(0.0);
     vec3 dlit = vec3(0.0);
@@ -192,7 +197,7 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
             // getProjectedLightDiffuseColor(): blurred away from the focus.
             const float lod = clamp((dot(fromCentre, forward) - focus) / range, 0.0, 1.0) * lods;
             const vec4 texel = projectorEdged(light.texture, uv, lod, lods, false);
-            dlit = light.color.rgb * texel.rgb * texel.a;
+            dlit = light.color.rgb * texel.rgb * texel.a * shadow;
             color = dlit * lit * base;
             ambient += (nl * 0.5 + 0.5) * ambiance;
         }
@@ -225,7 +230,7 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
                 const vec2 st = vec2(dot(hitApex, right) / (hitDepth * tanHalf * light.frustum.y), dot(hitApex, up) / (hitDepth * tanHalf)) * 0.5 + 0.5;
                 if (all(greaterThan(st, vec2(0.0))) && all(lessThan(st, vec2(1.0))))
                 {
-                    color += light.color.rgb * projectorEdged(light.texture, st, (1.0 - s.glossiness) * (lods * 0.6), lods, true).rgb * s.envIntensity;
+                    color += light.color.rgb * projectorEdged(light.texture, st, (1.0 - s.glossiness) * (lods * 0.6), lods, true).rgb * shadow * s.envIntensity;
                 }
             }
         }

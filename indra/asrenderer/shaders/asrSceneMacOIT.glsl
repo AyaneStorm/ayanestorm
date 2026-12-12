@@ -32,8 +32,8 @@ layout(set = 0, binding = 1) uniform sampler samplers[4];
 #if MACOIT_PASS == 2
 #include "asrAtmosphere.glsl" // the air in front of each layer
 #define ASR_LOCAL_LIGHTS
+#include "asrShadow.glsl" // before the lighting: local lights read asr_shadow_local()
 #include "asrSceneLighting.glsl"
-#include "asrShadow.glsl"
 #endif
 
 layout(location = 0) in vec2 vary_uv;

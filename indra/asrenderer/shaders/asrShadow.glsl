@@ -43,6 +43,58 @@ vec4 shadowGather(vec2 corner, float layer, float resolution)
     return textureGather(sampler2DArray(sunShadow, samplers[SHADOW_GATHER_SAMPLER]), vec3(corner / resolution, layer));
 }
 
+// A local light's share of light at a camera-relative point (batch B): view v's map, `l`
+// towards the light, `normal` the surface's. The point moves a texel and a half off the surface
+// across the light and one texel towards it, then a 3 by 3 texel box with bilinear edges
+// (4 gathers) is read, kept inside the map's square. Depth is near / distance (fitLocal()).
+float asr_shadow_local(uint v, vec3 relative, vec3 normal, vec3 l)
+{
+    ViewRef view = ViewRef(push.view);
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    if (v < SHADOW_CASCADES || v >= SHADOW_CASCADES + min(shadows.localCount, MAX_LOCAL_SHADOWS) || view.shadowCascades == 0u)
+    {
+        return 1.0;
+    }
+    const ShadowView shadow = shadows.views[v];
+    const float w = (shadow.viewProjection * vec4(relative, 1.0)).w;
+    const float texel = shadow.lightDirection.w * max(w, 1e-3);
+    const float nl = clamp(dot(normal, l), 0.0, 1.0);
+    const vec3 moved = relative + normal * (texel * 1.5 * sqrt(1.0 - nl * nl)) + l * texel;
+    const vec4 clip = shadow.viewProjection * vec4(moved, 1.0);
+    if (clip.w <= 0.0)
+    {
+        return 1.0;
+    }
+    const float size = float(shadow.rect[2]);
+    const vec2 corner = vec2(shadow.rect[0], shadow.rect[1]);
+    const vec2 at = clamp((clip.xy / clip.w * 0.5 + 0.5) * size, vec2(2.0), vec2(size - 2.0)) + corner;
+    const float depth = clip.z / clip.w;
+    const vec2 p = at - 0.5;
+    const vec2 base = floor(p);
+    const vec2 f = p - base;
+    const float layer = float(shadow.layer);
+    const float resolution = view.shadowResolution;
+    // Columns and rows base - 1 to base + 2, weighted 1 - f, 1, 1, f: three texels wide.
+    const vec4 wx = vec4(1.0 - f.x, 1.0, 1.0, f.x);
+    const vec4 wy = vec4(1.0 - f.y, 1.0, 1.0, f.y);
+    float lit = 0.0;
+    for (int by = 0; by < 2; ++by)
+    {
+        for (int bx = 0; bx < 2; ++bx)
+        {
+            // textureGather's order: (0, 1), (1, 1), (1, 0), (0, 0).
+            const vec4 stored = shadowGather(base + vec2(bx * 2, by * 2), layer, resolution);
+            const vec4 pass = vec4(greaterThanEqual(vec4(depth), stored));
+            const float x0 = wx[bx * 2];
+            const float x1 = wx[bx * 2 + 1];
+            const float y0 = wy[by * 2];
+            const float y1 = wy[by * 2 + 1];
+            lit += pass.w * x0 * y0 + pass.z * x1 * y0 + pass.x * x0 * y1 + pass.y * x1 * y1;
+        }
+    }
+    return lit / 9.0;
+}
+
 // The narrowest filter's radius in this cascade's texels: SHADOW_MIN_RADIUS, at least
 // SHADOW_MIN_RADIUS_FLOOR texels.
 float shadowMinRadius(float texel)

@@ -1807,6 +1807,7 @@ void sendLights()
             continue;
         }
         asr::LightDesc light;
+        light.id = U64(volume->getLocalID()) | (U64(1) << 32); // keeps its shadow map's square from frame to frame
         const LLVector3 position = lightPosition(drawable, entry);
         const LLColor3 color = volume->getLightLinearColor();
         for (U32 i = 0; i < 3; ++i)

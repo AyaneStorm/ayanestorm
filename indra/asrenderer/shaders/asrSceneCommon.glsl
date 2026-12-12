@@ -346,9 +346,30 @@ struct ShadowView
     float depthOrigin;
     float lodScale;
     uint valid;
-    float pad[3];
+    uint rect[3];         // GpuShadowView::rect: a local map's corner and size in its layer; size 0: a cascade
 };
 const uint MAX_SHADOW_VIEWS = 32u;
+const uint SHADOW_LOCAL_LAYERS = 4u;
+const uint SHADOW_LAYERS = SHADOW_CASCADES + SHADOW_LOCAL_LAYERS;
+const uint MAX_LOCAL_SHADOWS = MAX_SHADOW_VIEWS - SHADOW_CASCADES;
+const uint SHADOW_LOCAL_CELLS = 8u;   // asrscene.h
+const float SHADOW_LOCAL_NEAR = 0.1;
+
+// Texels across a view's map: its square's, or a whole layer for a cascade.
+float shadowViewSize(ShadowView shadow, float layerSize)
+{
+    return shadow.rect[2] != 0u ? float(shadow.rect[2]) : layerSize;
+}
+
+// A camera-relative point in a shadow view: xy in texels of its own map (0 to its size), z
+// the metres a texel covers there, w its clip w (> 0 in front of a local light). Cascades are
+// orthographic (w 1, so z is lightDirection.w), local views perspective.
+vec4 shadowViewPoint(ShadowView shadow, vec3 relative, float size)
+{
+    const vec4 clip = shadow.viewProjection * vec4(relative, 1.0);
+    const float w = max(clip.w, 1e-4);
+    return vec4((clip.xy / w * 0.5 + 0.5) * size, shadow.lightDirection.w * w, clip.w);
+}
 const uint SHADOW_TILES = 32u;
 const uint SHADOW_DEMAND_SLOTS = 65536u; // GpuShadowViews::demand
 const float SHADOW_FILTER_TEXELS = 24.0;  // asr_shadow_sun()'s widest search and filter radius, texels
@@ -384,7 +405,9 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
     uint listRoom[2 * LISTS];
     uint drawn[2];        // GpuShadowViews::drawn: static views updated, moving views drawn
     uint redraw;          // GpuShadowViews::redraw
-    uint layoutPad;
+    uint localCount;      // GpuShadowViews::localCount: local maps, views SHADOW_CASCADES on
+    uint movingViews;     // GpuShadowViews::movingViews: views with moving casters drawn last
+    uint movingPad[3];
     uint demand[];        // GpuShadowViews::demand, [slot * 2 + word]: words, as Metal has no atomics on a vector's element
 };
 // The cascades redrawn this frame: by their rates (view.shadowDue), and all of them when the
@@ -392,6 +415,18 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
 uint shadowDueOf(ViewRef view)
 {
     return view.shadowDue | ShadowViewsRef(view.shadowViews).forcedDue;
+}
+
+// A bit for each of the first `count` views: the cascades, then the local maps.
+uint shadowViewsMask(uint count)
+{
+    return count >= 32u ? 0xFFFFFFFFu : (1u << count) - 1u;
+}
+
+// Every view filled this frame: the cascades (none without a sun or moon) and the local maps.
+uint shadowViewSet(ShadowViewsRef shadows)
+{
+    return shadowViewsMask(min(shadows.count, SHADOW_CASCADES)) | (shadowViewsMask(min(shadows.localCount, MAX_LOCAL_SHADOWS)) << SHADOW_CASCADES);
 }
 
 layout(buffer_reference, std430) readonly buffer SpheresRef { vec4 items[]; };

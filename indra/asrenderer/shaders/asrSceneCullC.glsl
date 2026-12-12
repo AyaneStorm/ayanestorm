@@ -300,6 +300,40 @@ void markTiles(ShadowViewsRef shadows, uint v, vec2 at, float reach, float tile)
     }
 }
 
+bool insideShadowView(ShadowView shadow, vec3 relative, float radius)
+{
+    for (int i = 0; i < 6; ++i)
+    {
+        if (dot(shadow.planes[i], vec4(relative, 1.0)) < -radius)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The local maps' tiles a sphere's surfaces read, with the filter's reach.
+void markLocalReceivers(ViewRef view, vec3 relative, float radius)
+{
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    for (uint v = SHADOW_CASCADES; v < SHADOW_CASCADES + min(shadows.localCount, MAX_LOCAL_SHADOWS); ++v)
+    {
+        const ShadowView shadow = shadows.views[v];
+        if (shadow.rect[2] == 0u || !insideShadowView(shadow, relative, radius))
+        {
+            continue;
+        }
+        const float size = float(shadow.rect[2]);
+        const vec4 at = shadowViewPoint(shadow, relative, size);
+        if (at.w <= radius)
+        {
+            markTiles(shadows, v, vec2(size * 0.5), size, size / float(SHADOW_TILES));
+            continue;
+        }
+        markTiles(shadows, v, at.xy, radius / (shadow.lightDirection.w * (at.w - radius)) + SHADOW_RECEIVER_REACH, size / float(SHADOW_TILES));
+    }
+}
+
 void markBlendedReceivers(ViewRef view, vec3 relative, float radius)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
@@ -330,6 +364,7 @@ void markBlendedReceivers(ViewRef view, vec3 relative, float radius)
         markTiles(shadows, i, at, extent + SHADOW_RECEIVER_REACH, tile);
         spill = inside - extent < 0.0;
     }
+    markLocalReceivers(view, relative, radius);
 }
 
 void testCluster(ViewRef view, Instance instance, uint instanceIndex, uint clusterId, vec3 camera, float scaleBound)
@@ -450,21 +485,48 @@ bool movingCaster(Instance instance)
            (MaterialsRef(push.materials).items[instance.material].flags & MATERIAL_FLAG_ANIMATED_UV) != 0u;
 }
 
+// The dirty tiles a sphere covers in view v, `extra` texels wider, as row bits and a row
+// range. Any view: a local view's texels grow with the distance from its light, and a sphere
+// around the light's apex covers its whole map.
+struct ShadowTiles
+{
+    uint columns;
+    int first;
+    int last;
+};
+
+ShadowTiles shadowTilesOf(ViewRef view, uint v, vec3 relative, float radius, float extra)
+{
+    const ShadowView shadow = ShadowViewsRef(view.shadowViews).views[v];
+    const float size = shadowViewSize(shadow, view.shadowResolution);
+    const float tile = size / float(SHADOW_TILES);
+    const vec4 at = shadowViewPoint(shadow, relative, size);
+    if (at.w <= radius)
+    {
+        return ShadowTiles(0xFFFFFFFFu, 0, int(SHADOW_TILES) - 1);
+    }
+    // A local view's texel is wider on the sphere's far side: measured at its near side.
+    const float texel = shadow.rect[2] != 0u ? shadow.lightDirection.w * (at.w - radius) : at.z;
+    const float reach = radius / texel + extra;
+    ShadowTiles tiles;
+    tiles.columns = shadowTileBits(at.x - reach, at.x + reach, tile);
+    tiles.first = max(int(floor((at.y - reach) / tile)), 0);
+    tiles.last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
+    return tiles;
+}
+
 // The views of `candidates` where the sphere touches a dirty tile.
 uint dirtyViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const float size = view.shadowResolution;
-    const float tile = size / float(SHADOW_TILES);
     uint passed = 0u;
     for (uint bits = candidates; bits != 0u; bits &= bits - 1u)
     {
         const uint v = uint(findLSB(bits));
-        const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
-        const float reach = radius / shadows.views[v].lightDirection.w;
-        const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
-        const int first = max(int(floor((at.y - reach) / tile)), 0);
-        const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
+        const ShadowTiles tiles = shadowTilesOf(view, v, relative, radius, 0.0);
+        const uint columns = tiles.columns;
+        const int first = tiles.first;
+        const int last = tiles.last;
         for (int row = first; row <= last && columns != 0u; ++row)
         {
             if ((shadows.dirty[v * SHADOW_TILES + uint(row)] & columns) != 0u)
@@ -571,22 +633,20 @@ void addShadowGroup(ViewRef view, uint instanceIndex, uint groupId, uint views, 
 uint receiverViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const float size = view.shadowResolution;
-    const float tile = size / float(SHADOW_TILES);
     uint passed = 0u;
     for (uint bits = candidates; bits != 0u; bits &= bits - 1u)
     {
         const uint v = uint(findLSB(bits));
-        const float texel = shadows.views[v].lightDirection.w;
+        const ShadowView shadow = shadows.views[v];
+        const float texel = shadowViewPoint(shadow, relative, 1.0).z;
         if (radius * 2.0 < texel)
         {
             continue;
         }
-        const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
-        const float reach = radius / texel;
-        const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
-        const int first = max(int(floor((at.y - reach) / tile)), 0);
-        const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
+        const ShadowTiles tiles = shadowTilesOf(view, v, relative, radius, 0.0);
+        const uint columns = tiles.columns;
+        const int first = tiles.first;
+        const int last = tiles.last;
         for (int row = first; row <= last && columns != 0u; ++row)
         {
             if ((shadows.receivers[v * SHADOW_TILES + uint(row)] & columns) != 0u)
@@ -661,7 +721,7 @@ void selectLod(ViewRef view, uint instanceIndex)
     LodsRef lods = LodsRef(view.instanceLods);
     const uint old = lods.items[instanceIndex];
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    if (old == id || view.shadowCascades == 0u || movingCaster(instance) || shadows.count == 0u)
+    if (old == id || view.shadowCascades == 0u || movingCaster(instance) || shadowViewSet(shadows) == 0u)
     {
         lods.items[instanceIndex] = id;
         return;
@@ -704,18 +764,17 @@ void selectLod(ViewRef view, uint instanceIndex)
     radius = old != LOD_UNKNOWN ? max(radius, geometries.items[old].radius) : radius;
     const vec3 relative = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - view.camera.xyz;
     radius *= scaleBound;
-    const float size = view.shadowResolution;
-    const float tile = size / float(SHADOW_TILES);
-    for (uint v = 0u; v < shadows.count; ++v)
+    for (uint set = shadowViewSet(shadows); set != 0u; set &= set - 1u)
     {
-        const vec2 at = ((shadows.views[v].viewProjection * vec4(relative, 1.0)).xy * 0.5 + 0.5) * size;
-        const float reach = radius / shadows.views[v].lightDirection.w;
-        const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
-        const int first = max(int(floor((at.y - reach) / tile)), 0);
-        const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
-        for (int row = first; row <= last && columns != 0u; ++row)
+        const uint v = uint(findLSB(set));
+        if (shadows.views[v].rect[2] != 0u && shadowViewsOf(view, relative, radius, 1u << v) == 0u)
         {
-            atomicOr(shadows.dirty[v * SHADOW_TILES + uint(row)], columns);
+            continue; // out of a local light's reach: a sphere behind it would mark its whole map
+        }
+        const ShadowTiles tiles = shadowTilesOf(view, v, relative, radius, 0.0);
+        for (int row = tiles.first; row <= tiles.last && tiles.columns != 0u; ++row)
+        {
+            atomicOr(shadows.dirty[v * SHADOW_TILES + uint(row)], tiles.columns);
         }
     }
 }
@@ -761,13 +820,13 @@ void cullMoving(ViewRef view, uint instanceIndex)
 // after the LOD job's dirty marks; moving ones every frame, from the receiver tiles. The
 // bound: each view the instance's sphere reaches takes at most every cluster of the LOD it is
 // drawn with, and a static caster with a proposed LOD counts the larger of both per bucket.
-shared uint sDemand[SHADOW_CASCADES * LISTS];
+shared uint sDemand[MAX_SHADOW_VIEWS * LISTS];
 
 uint reachOf(ViewRef view, Instance instance, uint instanceIndex, bool moving)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const uint count = min(shadows.count, SHADOW_CASCADES);
-    if (view.shadowCascades == 0u || count == 0u)
+    const uint set = shadowViewSet(shadows);
+    if (view.shadowCascades == 0u || set == 0u)
     {
         return 0u;
     }
@@ -801,7 +860,7 @@ uint reachOf(ViewRef view, Instance instance, uint instanceIndex, bool moving)
         radius = max(radius, proposed.radius);
     }
     const vec3 offset = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - view.camera.xyz;
-    const uint views = castingViewsOf(view, instance, moving, offset, radius * scaleBoundOf(instance), (1u << count) - 1u);
+    const uint views = castingViewsOf(view, instance, moving, offset, radius * scaleBoundOf(instance), set);
     const uint kind = kindOf(instance.flags);
     for (uint bits = views; bits != 0u; bits &= bits - 1u)
     {
@@ -819,7 +878,7 @@ uint reachOf(ViewRef view, Instance instance, uint instanceIndex, bool moving)
 
 void reachShadows(ViewRef view, uint instanceIndex, bool moving)
 {
-    for (uint i = gl_LocalInvocationID.x; i < SHADOW_CASCADES * LISTS; i += gl_WorkGroupSize.x)
+    for (uint i = gl_LocalInvocationID.x; i < MAX_SHADOW_VIEWS * LISTS; i += gl_WorkGroupSize.x)
     {
         sDemand[i] = 0u;
     }
@@ -834,8 +893,8 @@ void reachShadows(ViewRef view, uint instanceIndex, bool moving)
     }
     barrier();
     CountsRef counts = CountsRef(push.output_counts);
-    const uint side = moving ? SHADOW_CASCADES * LISTS : 0u;
-    for (uint i = gl_LocalInvocationID.x; i < SHADOW_CASCADES * LISTS; i += gl_WorkGroupSize.x)
+    const uint side = moving ? MAX_SHADOW_VIEWS * LISTS : 0u;
+    for (uint i = gl_LocalInvocationID.x; i < MAX_SHADOW_VIEWS * LISTS; i += gl_WorkGroupSize.x)
     {
         if (sDemand[i] != 0u)
         {
@@ -858,18 +917,20 @@ void layoutShadows(ViewRef view, bool moving)
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
     const uint side = moving ? 1u : 0u;
     const uint count = min(shadows.count, SHADOW_CASCADES);
+    const uint set = shadowViewSet(shadows); // the cascades first, then the local maps
     const uint t = gl_LocalInvocationID.x;
     if (t == 0u)
     {
         uint placed = 0u;
         uint drawn = 0u;
         uint wanted = 0u;
-        for (uint v = 0u; v < count; ++v)
+        for (uint bits = set; bits != 0u; bits &= bits - 1u)
         {
+            const uint v = uint(findLSB(bits));
             uint need = 0u;
             for (uint list = 0u; list < LISTS; ++list)
             {
-                need += counts.shadowDemand[(side * SHADOW_CASCADES + v) * LISTS + list];
+                need += counts.shadowDemand[(side * MAX_SHADOW_VIEWS + v) * LISTS + list];
             }
             wanted |= need != 0u ? 1u << v : 0u;
             if (placed + need <= view.shadowListEnd)
@@ -884,7 +945,7 @@ void layoutShadows(ViewRef view, bool moving)
             uint room = 0u;
             for (uint bits = drawn; bits != 0u; bits &= bits - 1u)
             {
-                room += counts.shadowDemand[(side * SHADOW_CASCADES + uint(findLSB(bits))) * LISTS + list];
+                room += counts.shadowDemand[(side * MAX_SHADOW_VIEWS + uint(findLSB(bits))) * LISTS + list];
             }
             shadows.listStart[side * LISTS + list] = start;
             shadows.listRoom[side * LISTS + list] = room;
@@ -896,12 +957,18 @@ void layoutShadows(ViewRef view, bool moving)
         counts.shadowPlaced[side] = placed;
         if (!moving)
         {
-            shadows.redraw = ((1u << count) - 1u) & ~drawn;
+            shadows.redraw = set & ~drawn;
             shadows.keep |= ~drawn & 0xFu; // asrShadowDemandC.glsl: what it showed is still shown
+        }
+        else
+        {
+            shadows.movingViews = wanted & drawn; // read by the next shift pass
         }
         sDrawn = drawn;
     }
     barrier();
+    // A local map left out keeps its cache as drawn: its light did not move (a moved light's
+    // map is drawn whole, and its view is redrawn at the next update through `redraw`).
     if (!moving && t < count && (sDrawn & (1u << t)) == 0u)
     {
         ShadowView shadow = shadows.previous[t];
@@ -956,7 +1023,7 @@ void takeLod(ViewRef view, uint instanceIndex)
     }
     proposals.items[instanceIndex] = LOD_UNKNOWN;
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const uint all = (1u << min(shadows.count, SHADOW_CASCADES)) - 1u;
+    const uint all = shadowViewSet(shadows);
     if ((shadows.drawn[0] & shadowDueOf(view) & all) == all) // every view due: once a second at least
     {
         LodsRef(view.instanceLods).items[instanceIndex] = next;

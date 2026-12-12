@@ -120,7 +120,7 @@ bool hasRequiredFeatures(VkPhysicalDevice gpu)
     // Mac OIT writes storage from fragments and reads its RG32F weights in the resolve.
     if (!features.features.shaderInt64 || !features.features.drawIndirectFirstInstance ||
         !features.features.fragmentStoresAndAtomics || !features.features.shaderStorageImageExtendedFormats ||
-        !features.features.depthClamp)
+        !features.features.depthClamp || !features.features.shaderClipDistance)
     {
         return false;
     }
@@ -374,6 +374,7 @@ public:
         }
         // RenderShadowDetail 0 keeps a 1 texel map: the set always names one.
         mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
+        mShadowDetail = input.shadow.detail;
         mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
         mShadowLodTexels = input.shadow.lodTexels;
         mShadowDistance = input.shadow.distance;
@@ -791,6 +792,7 @@ private:
         v12.shaderOutputLayer = VK_TRUE; // the shadow draw sends each cluster to its view's layer
         VkPhysicalDeviceFeatures2 features{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12 };
         features.features.depthClamp = VK_TRUE; // shadow casters beyond a cascade's light side
+        features.features.shaderClipDistance = VK_TRUE; // local shadow maps clip to their frustum (asrSceneVisibilityVertex.glsl)
         features.features.shaderInt64 = VK_TRUE;
         features.features.drawIndirectFirstInstance = VK_TRUE; // the cull's draws start at their list's place
         features.features.fragmentStoresAndAtomics = VK_TRUE; // Mac OIT keys, tail flag and texture feedback
@@ -2004,19 +2006,19 @@ private:
         return true;
     }
 
-    // `size` square, a layer per cascade.
+    // `size` square, a layer per cascade, then the local maps' layers (SHADOW_LAYERS).
     bool createShadowArray(TargetImage& target, uint32_t size, VkFormat format, VkImageUsageFlags usage, const char* what)
     {
         const uint32_t width = size;
         const uint32_t height = size;
-        const uint64_t bytes = uint64_t(width) * height * SHADOW_CASCADES * 2;
+        const uint64_t bytes = uint64_t(width) * height * SHADOW_LAYERS * 2;
         mMemoryBudget.reserveAnyway(MemoryCategory::Shadows, bytes);
         VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
         image.imageType = VK_IMAGE_TYPE_2D;
         image.format = format;
         image.extent = { width, height, 1 };
         image.mipLevels = 1;
-        image.arrayLayers = SHADOW_CASCADES;
+        image.arrayLayers = SHADOW_LAYERS;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
         image.usage = usage;
@@ -2033,7 +2035,7 @@ private:
         view.image = target.image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         view.format = format;
-        view.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, SHADOW_CASCADES };
+        view.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, SHADOW_LAYERS };
         return check(vkCreateImageView(mDevice, &view, nullptr, &target.view), what);
     }
 
@@ -4663,8 +4665,12 @@ private:
         vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
         address.buffer = mProbeViews[slot].buffer;
         view.probes = vkGetBufferDeviceAddress(mDevice, &address);
+        // Projector shadows from RenderShadowDetail 2, as OpenGL's.
+        const bool localShadows = mShadowCascades != 0 && mShadowDetail >= 2;
         mLightCount = prepareLights(mSceneStore.lights(),*mRecordCamera, mRecordSky.lightCount, mSceneExtent.width, mSceneExtent.height, mLightMasks.address,
-                                    *static_cast<GpuLights*>(mLightViews[slot].mapped));
+                                    *static_cast<GpuLights*>(mLightViews[slot].mapped), &mLightAtlas, localShadows ? mSunShadowSize : 0);
+        const uint32_t localViews = static_cast<GpuLights*>(mLightViews[slot].mapped)->shadowCount;
+        const uint32_t localDue = localViews == 0 ? 0u : (((1u << localViews) - 1u) << SHADOW_CASCADES);
         vmaFlushAllocation(mAllocator, mLightViews[slot].allocation, 0, sizeof(GpuLights));
         address.buffer = mLightViews[slot].buffer;
         view.lights = vkGetBufferDeviceAddress(mDevice, &address);
@@ -4685,6 +4691,9 @@ private:
         {
             mCascadeDrawn[c] = (mShadowDue & (1u << c)) != 0 ? mRecordTime : mCascadeDrawn[c];
         }
+        // Local maps every frame: their static part redraws only dirty tiles, and their moving
+        // casters (avatars under a stage light) must not lag.
+        mShadowDue |= localDue;
         mShadowUpdate = mShadowDue != 0;
         if (mShadowUpdate)
         {
@@ -4861,7 +4870,7 @@ private:
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo rendering{ VK_STRUCTURE_TYPE_RENDERING_INFO };
         rendering.renderArea = { { 0, 0 }, { mSunShadowSize, mSunShadowSize } };
-        rendering.layerCount = SHADOW_CASCADES;
+        rendering.layerCount = SHADOW_LAYERS;
         rendering.pDepthAttachment = &depth;
         vkCmdBeginRendering(commands, &rendering);
 
@@ -4883,10 +4892,12 @@ private:
             return true;
         }
         VkCommandBuffer commands = mRecordCommands;
+        // Loaded unless every layer is covered whole: every cascade due and no local map,
+        // whose squares leave the rest of their layers as they were.
         beginShadowRendering(commands, mShadowDue != all);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mShadowShiftPipeline);
         pushScene(commands);
-        vkCmdDraw(commands, 3, SHADOW_CASCADES, 0, 0); // asrShadowShiftV.glsl leaves out the cascades not due
+        vkCmdDraw(commands, 6, MAX_SHADOW_VIEWS, 0, 0); // a quad per view: asrShadowShiftV.glsl leaves out those not due
         vkCmdEndRendering(commands);
         return true;
     }
@@ -4901,22 +4912,37 @@ private:
         // The due cascades' dirty tiles are drawn: their marks start from none. The others'
         // marks wait for their own update, and their working maps, which hold moving casters
         // too, never reach the cache.
-        VkImageCopy regions[SHADOW_CASCADES]{};
+        VkImageCopy regions[MAX_SHADOW_VIEWS]{};
         uint32_t count = 0;
+        constexpr uint64_t viewBytes = sizeof(GpuShadowViews::dirty[0]); // a view's SHADOW_TILES rows
         for (uint32_t c = 0; c < SHADOW_CASCADES; ++c)
         {
             if ((mShadowDue & (1u << c)) == 0)
             {
                 continue;
             }
-            constexpr uint64_t cascadeBytes = sizeof(GpuShadowViews::dirty[0]); // its SHADOW_TILES rows
-            vkCmdFillBuffer(mRecordCommands, mShadowViews.buffer, offsetof(GpuShadowViews, dirty) + c * cascadeBytes, cascadeBytes, 0);
+            vkCmdFillBuffer(mRecordCommands, mShadowViews.buffer, offsetof(GpuShadowViews, dirty) + c * viewBytes, viewBytes, 0);
             VkImageCopy& region = regions[count++];
             region.srcSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, c, 1 };
             region.dstSubresource = region.srcSubresource;
             region.extent = { mSunShadowSize, mSunShadowSize, 1 };
         }
-        vkCmdCopyImage(mRecordCommands, mSunShadow.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mShadowCache.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions);
+        // Local maps: their squares only (prepareLights() placed them this frame).
+        const uint32_t cell = mSunShadowSize / SHADOW_LOCAL_CELLS;
+        for (const LightShadowAtlas::Slot& slot : mLightAtlas.slots)
+        {
+            vkCmdFillBuffer(mRecordCommands, mShadowViews.buffer, offsetof(GpuShadowViews, dirty) + slot.view * viewBytes, viewBytes, 0);
+            VkImageCopy& region = regions[count++];
+            region.srcSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, SHADOW_CASCADES + slot.layer, 1 };
+            region.dstSubresource = region.srcSubresource;
+            region.srcOffset = { int32_t(slot.cellX * cell), int32_t(slot.cellY * cell), 0 };
+            region.dstOffset = region.srcOffset;
+            region.extent = { slot.cells * cell, slot.cells * cell, 1 };
+        }
+        if (count != 0)
+        {
+            vkCmdCopyImage(mRecordCommands, mSunShadow.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mShadowCache.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions);
+        }
         return true;
     }
 
@@ -5934,6 +5960,8 @@ private:
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update
     uint32_t mShadowDue = (1u << SHADOW_CASCADES) - 1u; // GpuSceneView::shadowDue, this frame
+    uint32_t mShadowDetail = 0;  // RenderShadowDetail: 2 and up casts projector shadows
+    LightShadowAtlas mLightAtlas; // the local maps' squares, kept between frames
     std::vector<float> mShadowGathered; // stale spheres since the last update
     bool mShadowGatheredRebake = false;
     VkPipeline mShadowFitPipeline = VK_NULL_HANDLE;

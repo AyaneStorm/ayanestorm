@@ -128,6 +128,7 @@ bool sFixedCamera = false; // --camera EX EY EZ TX TY TZ: a still camera, eye th
 float sFixedCameraValues[6]{};
 int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera starts
 uint32_t sLightCrowd = 0;  // --light-crowd N: N local lights around the start (TestCity)
+std::vector<float> sProjectors; // --projector X Y Z, repeatable: downward projectors there
 bool sContactTest = false; // --contact-test: small things on a platform 200 m up (TestCity)
 bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
 std::string sCloseupBody;  // the body OBJ (MakeHuman base mesh, e.g. anny/src/anny/data/mpfb2/3dobjs/base.obj)
@@ -3665,7 +3666,35 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             }
             device->scene().setProbes({ probe });
         }
-        if (sLightCrowd != 0)
+        if (!sProjectors.empty())
+        {
+            // --projector X Y Z: white projectors shining straight down, 20 m of radius, at
+            // the given points, beside nothing else: their shadows alone (batch B).
+            asr::LightSet set;
+            for (size_t i = 0; i + 2 < sProjectors.size(); i += 3)
+            {
+                asr::LightDesc light;
+                light.id = 1000 + i;
+                light.position[0] = sProjectors[i];
+                light.position[1] = sProjectors[i + 1];
+                light.position[2] = sProjectors[i + 2];
+                light.radius = 20.f;
+                light.color[0] = light.color[1] = light.color[2] = 1.f;
+                light.falloff = 0.5f;
+                light.flags = asr::LIGHT_PROJECTOR;
+                const float x[3] = { 1.f, 0.f, 0.f }, y[3] = { 0.f, 1.f, 0.f }, z[3] = { 0.f, 0.f, 1.f };
+                std::memcpy(light.axisX, x, sizeof(x));
+                std::memcpy(light.axisY, y, sizeof(y));
+                std::memcpy(light.axisZ, z, sizeof(z));
+                light.scale[0] = light.scale[1] = light.scale[2] = 0.3f;
+                light.fov = 1.4f;
+                light.focus = 0.f;
+                light.ambiance = 0.f;
+                set.lights.push_back(light);
+            }
+            device->scene().setLights(std::move(set));
+        }
+        else if (sLightCrowd != 0)
         {
             // A grid of coloured point lights around the start, every eighth a projector
             // shining down, the first two My Lights: see them at night (--sun-elevation -10).
@@ -3704,7 +3733,8 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                 set.lights.push_back(light);
             }
             device->scene().setLights(std::move(set));
-            std::printf("light crowd: %u lights\n", sLightCrowd);
+            std::printf("light crowd: %u lights around %.1f %.1f, 30 m up\n", sLightCrowd, from.position[0] + ahead[0] / flat * 150.f,
+                        from.position[1] + ahead[1] / flat * 150.f);
         }
         city->skyView = sSkyView;
         city->calm = sCalm;
@@ -3712,6 +3742,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         {
             float tubeSpot[3], cardSpot[3], canopySpot[3];
             city->addShadowChecks(device->textures(), sSky.sunDirection, tubeSpot, cardSpot, canopySpot);
+            city->addProjectorChecks();
             std::printf("shadow checks: tubes --camera %.2f %.2f %.2f %.2f %.2f %.2f, cards --camera %.2f %.2f %.2f %.2f %.2f %.2f, "
                         "canopy --camera %.2f %.2f %.2f %.2f %.2f %.2f\n",
                         tubeSpot[0] + 0.01f, tubeSpot[1], tubeSpot[2] + 2.5f, tubeSpot[0], tubeSpot[1], tubeSpot[2],
@@ -4170,6 +4201,13 @@ int main(int argc, char** argv)
         else if (arg == "--light-crowd" && i + 1 < argc)
         {
             sLightCrowd = uint32_t(std::stoul(argv[++i]));
+        }
+        else if (arg == "--projector" && i + 3 < argc)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                sProjectors.push_back(std::stof(argv[++i]));
+            }
         }
         else if (arg == "--contact-test")
         {

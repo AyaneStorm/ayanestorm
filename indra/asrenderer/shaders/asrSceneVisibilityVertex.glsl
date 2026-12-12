@@ -19,6 +19,9 @@ invariant gl_Position; // see scenePosition()
 
 #ifndef SHADOW
 layout(location = 0) flat out uint vary_visibility;
+#else
+const int SHADOW_CLIP_PLANES = 5; // a local map's frustum sides and near plane
+out float gl_ClipDistance[SHADOW_CLIP_PLANES];
 #endif
 #ifdef MASKED
 layout(location = 1) out vec2 vary_uv;
@@ -41,6 +44,10 @@ void main()
     const uint instanceIndex = visible.instance & SHADOW_INSTANCE_MASK;
     const ShadowView shadow = shadows.views[visible.instance >> SHADOW_VIEW_SHIFT];
     gl_Layer = int(shadow.layer);
+    for (int i = 0; i < SHADOW_CLIP_PLANES; ++i)
+    {
+        gl_ClipDistance[i] = 1.0;
+    }
 #else
     const uint entry = view.listBase[push.list] + uint(gl_InstanceIndex);
     const ListEntry visible = ListRef(push.visible).items[entry];
@@ -72,6 +79,22 @@ void main()
     const vec3 packed = packedPosition(cluster.positions, vertex);
 #ifdef SHADOW
     gl_Position = shadowPosition(view, shadow.viewProjection, instance, packed);
+    if (shadow.rect[2] != 0u)
+    {
+        // A local map: clipped to its frustum's sides and its near plane (depth clamp would
+        // flatten what lies between the light and that plane, the light's own prim, onto it),
+        // then moved into its square of the layer.
+        const vec4 clip = gl_Position;
+        gl_ClipDistance[0] = clip.w - clip.x;
+        gl_ClipDistance[1] = clip.w + clip.x;
+        gl_ClipDistance[2] = clip.w - clip.y;
+        gl_ClipDistance[3] = clip.w + clip.y;
+        gl_ClipDistance[4] = clip.w - clip.z;
+        const float layer = view.shadowResolution;
+        const float share = float(shadow.rect[2]) / layer;
+        const vec2 centre = (2.0 * vec2(shadow.rect[0], shadow.rect[1]) + float(shadow.rect[2])) / layer - 1.0;
+        gl_Position.xy = clip.xy * share + centre * clip.w;
+    }
 #else
     gl_Position = scenePosition(view, instance, packed);
 #endif

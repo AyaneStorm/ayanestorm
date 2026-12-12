@@ -71,6 +71,107 @@ float splitAt(uint k, uint cascades, float near, float far)
 }
 
 #include "asrShadowPlace.glsl"
+#include "asrLights.glsl"
+
+// Local maps (batch B): a projector's view, placed from its light record every frame. Its
+// matrix is camera-relative like every view's, so the cache holds while the light stays put:
+// drawn whole when the light is new, moved or resized (LIGHT_SHADOW_RESET, set by
+// prepareLights()), or when an update left it out.
+shared bool sLocalFull[MAX_LOCAL_SHADOWS];
+
+void fitLocal(ViewRef view, ShadowViewsRef shadows, Light light)
+{
+    const uint v = light.shadowView;
+    const uint place = light.shadowPlace;
+    const float cell = view.shadowResolution / float(SHADOW_LOCAL_CELLS);
+    const ShadowView old = shadows.views[v];
+    ShadowView shadow;
+    shadow.rect[0] = uint(float(place & 15u) * cell);
+    shadow.rect[1] = uint(float((place >> 4) & 15u) * cell);
+    shadow.rect[2] = uint(float((place >> 8) & 15u) * cell);
+    shadow.layer = SHADOW_CASCADES + ((place >> 12) & 3u);
+
+    // Reversed depth from the near plane, near / distance: 1 on it, towards 0 far away. The
+    // near plane stands a centimetre past the projector's face, so the light's own prim, which
+    // ends there, never casts (the draw clips at it).
+    const vec3 apex = light.origin.xyz - view.camera.xyz;
+    const vec3 f = normalize(light.forward.xyz);
+    const vec3 r = normalize(cross(f, light.up.xyz));
+    const vec3 u = cross(r, f);
+    const float tanY = max(light.frustum.x, 1e-3);
+    const float tanX = tanY * max(light.frustum.y, 1e-3);
+    const float near = max(light.up.w + 0.01, SHADOW_LOCAL_NEAR);
+    const float far = light.up.w + max(light.frustum.z, 0.01);
+    const vec4 rowX = vec4(r / tanX, -dot(r, apex) / tanX);
+    const vec4 rowY = vec4(u / tanY, -dot(u, apex) / tanY);
+    const vec4 rowW = vec4(f, -dot(f, apex));
+    shadow.viewProjection = transpose(mat4(rowX, rowY, vec4(0.0, 0.0, 0.0, near), rowW));
+    const vec3 sideX = normalize(f * tanX - r);
+    const vec3 sideX2 = normalize(f * tanX + r);
+    const vec3 sideY = normalize(f * tanY - u);
+    const vec3 sideY2 = normalize(f * tanY + u);
+    shadow.planes[0] = vec4(sideX, -dot(sideX, apex));
+    shadow.planes[1] = vec4(sideX2, -dot(sideX2, apex));
+    shadow.planes[2] = vec4(sideY, -dot(sideY, apex));
+    shadow.planes[3] = vec4(sideY2, -dot(sideY2, apex));
+    shadow.planes[4] = vec4(f, -dot(f, apex) - near);
+    shadow.planes[5] = vec4(-f, dot(f, apex) + far);
+    shadow.lightDirection = vec4(f, 2.0 * max(tanX, tanY) / float(max(shadow.rect[2], 1u)));
+    shadow.depthRange = far;
+    shadow.origin = ivec2(0);
+    shadow.previousOrigin = ivec2(0);
+    shadow.depthOrigin = near;
+    shadow.lodScale = view.projection.w;
+    shadow.valid = 1u;
+    sLocalFull[v - SHADOW_CASCADES] = (place & LIGHT_SHADOW_RESET) != 0u || old.valid == 0u || old.lodScale != view.projection.w ||
+                                      old.rect[0] != shadow.rect[0] || old.rect[1] != shadow.rect[1] || old.rect[2] != shadow.rect[2] ||
+                                      old.layer != shadow.layer || (shadows.redraw & (1u << v)) != 0u;
+    shadows.views[v] = shadow;
+}
+
+// The dirty tiles of local map v's row: all of them drawn whole, else the store's spheres.
+uint localDirtyRow(ViewRef view, ShadowView shadow, bool full, uint row)
+{
+    if (full)
+    {
+        return 0xFFFFFFFFu;
+    }
+    const float size = float(shadow.rect[2]);
+    const float tile = size / float(SHADOW_TILES);
+    const float rowLow = float(row) * tile;
+    const float rowHigh = rowLow + tile;
+    SpheresRef spheres = SpheresRef(view.shadowDirty);
+    uint mask = 0u;
+    for (uint i = 0u; i < view.shadowDirtyCount && mask != 0xFFFFFFFFu; ++i)
+    {
+        const vec4 sphere = spheres.items[i];
+        if (sphere.w < 0.0)
+        {
+            return 0xFFFFFFFFu;
+        }
+        const vec3 relative = sphere.xyz - view.camera.xyz;
+        bool inside = true;
+        for (int p = 0; p < 6 && inside; ++p)
+        {
+            inside = dot(shadow.planes[p], vec4(relative, 1.0)) >= -sphere.w;
+        }
+        if (!inside)
+        {
+            continue;
+        }
+        const vec4 at = shadowViewPoint(shadow, relative, size);
+        if (at.w <= sphere.w)
+        {
+            return 0xFFFFFFFFu; // around the apex: everything
+        }
+        const float reach = sphere.w / (shadow.lightDirection.w * (at.w - sphere.w));
+        if (at.y + reach > rowLow && at.y - reach < rowHigh)
+        {
+            mask |= shadowTileBits(at.x - reach, at.x + reach, tile);
+        }
+    }
+    return mask;
+}
 
 void main()
 {
@@ -142,6 +243,25 @@ void main()
     barrier();
     const bool lit = sLightKind != SHADOW_LIGHT_NONE;
 
+    // The local maps, whatever the sun does. prepareLights() numbers them from SHADOW_CASCADES.
+    const uint locals = cascades == 0u || view.lights == 0ul ? 0u : min(LightsRef(view.lights).shadowCount, MAX_LOCAL_SHADOWS);
+    if (t == 0u)
+    {
+        shadows.localCount = locals;
+    }
+    if (locals != 0u)
+    {
+        LightsRef lights = LightsRef(view.lights);
+        for (uint i = t; i < lights.count; i += gl_WorkGroupSize.x)
+        {
+            const uint v = lights.lights[i].shadowView;
+            if (v >= SHADOW_CASCADES && v < SHADOW_CASCADES + locals)
+            {
+                fitLocal(view, shadows, lights.lights[i]);
+            }
+        }
+    }
+
     if (lit && t < cascades && shadows.views[t].valid != 0u && (shadowDueOf(view) & (1u << t)) == 0u)
     {
         // Not due this frame (each cascade has its own rate: view.shadowDue): as between
@@ -200,9 +320,9 @@ void main()
         shadow.previousOrigin = full ? origin : old.origin;
         shadow.lodScale = view.projection.w;
         shadow.valid = 1u;
-        shadow.pad[0] = 0.0;
-        shadow.pad[1] = 0.0;
-        shadow.pad[2] = 0.0;
+        shadow.rect[0] = 0u;
+        shadow.rect[1] = 0u;
+        shadow.rect[2] = 0u;
         shadows.views[t] = shadow;
         sSplit[t] = to; // where readers leave it, along the view
 
@@ -213,6 +333,7 @@ void main()
         sShift[t] = full ? ivec2(0) : shift;
         sFull[t] = full;
     }
+    memoryBarrierBuffer(); // fitLocal()'s views, read by other threads below
     barrier();
     if (t == 0u && lit)
     {
@@ -229,6 +350,13 @@ void main()
             keep |= lit && k < cascades && !sFull[k] ? 1u << k : 0u;
         }
         shadows.keep = keep;
+    }
+
+    for (uint i = t; i < locals * SHADOW_TILES; i += gl_WorkGroupSize.x)
+    {
+        const uint v = SHADOW_CASCADES + i / SHADOW_TILES;
+        const uint row = i % SHADOW_TILES;
+        shadows.dirty[v * SHADOW_TILES + row] |= localDirtyRow(view, shadows.views[v], sLocalFull[v - SHADOW_CASCADES], row);
     }
 
     if (!lit || t >= cascades * SHADOW_TILES)

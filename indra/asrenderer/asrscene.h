@@ -201,6 +201,13 @@ constexpr uint32_t CULL_GROUPS_PER_WORKGROUP = CULL_GROUP_SIZE / CLUSTER_GROUP_S
 // view's layer.
 constexpr uint32_t SHADOW_CASCADES = 4;
 constexpr uint32_t MAX_SHADOW_VIEWS = 32;
+// Local light maps (doc/ayanestorm-new-renderer-local-lights.md, batch B): views from
+// SHADOW_CASCADES up, each in a square of the local layers that follow the cascades' (the atlas).
+constexpr uint32_t SHADOW_LOCAL_LAYERS = 4;
+constexpr uint32_t SHADOW_LAYERS = SHADOW_CASCADES + SHADOW_LOCAL_LAYERS;
+constexpr uint32_t MAX_LOCAL_SHADOWS = MAX_SHADOW_VIEWS - SHADOW_CASCADES;
+constexpr uint32_t SHADOW_LOCAL_CELLS = 8; // a local layer's squares, across: rectangles are 1, 2 or 4 cells wide
+constexpr float SHADOW_LOCAL_NEAR = 0.1f;  // metres: a projector's near plane at least (reversed depth, near / distance)
 constexpr uint32_t SHADOW_VIEW_SHIFT = 26; // instances stay below 1 << 26
 // The static cache (doc/ayanestorm-new-renderer-shadows.md, The design, item 2).
 constexpr uint32_t SHADOW_DEMAND_SLOTS = 65536; // MAX_TEXTURES (asruilist.h): GpuShadowViews::demand
@@ -630,12 +637,12 @@ struct GpuSceneCounts
     uint32_t droppedFirst[5];
     // The shadow reach passes' bound on each list's entries, static [0] (update frames) and
     // moving [1], per view: the layout passes place the lists from it (asrShadowFitC.glsl).
-    uint32_t shadowDemand[2][SHADOW_CASCADES][SCENE_LISTS];
+    uint32_t shadowDemand[2][MAX_SHADOW_VIEWS][SCENE_LISTS];
     uint32_t shadowWanted[2]; // views with any demand
     uint32_t shadowDrawn[2];  // views the pool took: static ones updated, moving ones drawn
     uint32_t shadowPlaced[2]; // pool entries the layout placed
 };
-static_assert(sizeof(GpuSceneCounts) == 2772, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2772 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4, "shaders read this layout");
 
 // One shadow view, written by the shadow fit pass. Positions are relative to the camera, as
 // scenePosition() places vertices, so a far region keeps its precision.
@@ -651,7 +658,10 @@ struct GpuShadowView
     float depthOrigin;        // metres along the light the depth is measured from, stepped
     float lodScale;           // the camera's LOD scale the cache was drawn with
     uint32_t valid;           // 0: nothing cached yet
-    float pad[3];
+    // A local map's square in its layer: corner and texels across. 0 across: the whole layer
+    // (a cascade). A local view's viewProjection is a perspective one (w: distance along the
+    // light), lightDirection its forward and w the metres per texel one metre away.
+    uint32_t rect[3];
 };
 static_assert(sizeof(GpuShadowView) == 224, "shaders read this layout");
 
@@ -676,7 +686,11 @@ struct GpuShadowViews
     uint32_t listRoom[2][SCENE_LISTS];
     uint32_t drawn[2];  // views placed: static ones updated this frame, moving ones drawn
     uint32_t redraw;    // views left out of an update: drawn whole at the next one
-    uint32_t layoutPad;
+    uint32_t localCount; // local maps this frame, views SHADOW_CASCADES on (count stays the cascades')
+    // Views with moving casters drawn, from the moving layout: the next shift pass leaves a
+    // local map with none and no dirty tile alone, as its working map is its cache already.
+    uint32_t movingViews;
+    uint32_t movingPad[3];
     // What the cached maps hold of each texture slot, as texture feedback (asrShadowFitC.glsl
     // adds it every frame): a bit per level (1 << level, FEEDBACK_MAX_LEVEL + 1 levels) per
     // cascade, cascades 0-1 in the first word and 2-3 in the second. Drawn by asrShadowMaskedF,
@@ -685,7 +699,7 @@ struct GpuShadowViews
     uint32_t demand[SHADOW_DEMAND_SLOTS][2];
 };
 static_assert(sizeof(GpuShadowViews) == 48 + MAX_SHADOW_VIEWS * 224 + 2 * MAX_SHADOW_VIEWS * SHADOW_TILES * 4 + SHADOW_CASCADES * 224 +
-                                         4 * SCENE_LISTS * 4 + 16 + SHADOW_DEMAND_SLOTS * 8,
+                                         4 * SCENE_LISTS * 4 + 32 + SHADOW_DEMAND_SLOTS * 8,
               "shaders read this layout");
 static_assert(offsetof(GpuSceneCounts, guardBits) == 816, "asrSceneResolve.glsl's GUARD_OFFSET");
 static_assert(offsetof(GpuSceneCounts, macoitTailSeen) == 832, "asrSceneMacOIT.glsl's MACOIT_TAIL_SEEN_OFFSET");

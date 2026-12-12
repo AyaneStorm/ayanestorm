@@ -319,6 +319,7 @@ public:
             mRecordTone = input.tone;
             // RenderShadowDetail 0 keeps a 1 texel map: the shaders always name one.
             mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
+            mShadowDetail = input.shadow.detail;
             mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
             mShadowLodTexels = input.shadow.lodTexels;
             mShadowDistance = input.shadow.distance;
@@ -979,7 +980,7 @@ private:
             return true;
         }
         // Depth (2 bytes), working and cached.
-        const auto shadowBytes = [](uint32_t size) { return uint64_t(size) * size * SHADOW_CASCADES * 2 * 2; };
+        const auto shadowBytes = [](uint32_t size) { return uint64_t(size) * size * SHADOW_LAYERS * 2 * 2; };
         if (mSunShadow)
         {
             mMemoryBudget.release(MemoryCategory::Shadows, shadowBytes(mShadowSize));
@@ -989,7 +990,7 @@ private:
         MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth16Unorm
                                                                                               width:mShadowSize height:mShadowSize mipmapped:NO];
         descriptor.textureType = MTLTextureType2DArray;
-        descriptor.arrayLength = SHADOW_CASCADES;
+        descriptor.arrayLength = SHADOW_LAYERS; // the cascades, then the local maps' layers
         descriptor.storageMode = MTLStorageModePrivate;
         descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         mSunShadow = [mDevice newTextureWithDescriptor:descriptor];
@@ -2240,8 +2241,12 @@ private:
         mSceneStore.probes().setLimits(mRecordSky.probeCount, mRecordSky.probeAutomatic);
         mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, addressOf(mProbeWork), *static_cast<GpuProbes*>(mProbeViews[slot].contents));
         view.probes = addressOf(mProbeViews[slot]);
+        // Projector shadows from RenderShadowDetail 2, as OpenGL's.
+        const bool localShadows = mShadowCascades != 0 && mShadowDetail >= 2;
         mLightCount = prepareLights(mSceneStore.lights(), *mRecordCamera, mRecordSky.lightCount, mSceneWidth, mSceneHeight, addressOf(mLightMasks),
-                                    *static_cast<GpuLights*>(mLightViews[slot].contents));
+                                    *static_cast<GpuLights*>(mLightViews[slot].contents), &mLightAtlas, localShadows ? mShadowSize : 0);
+        const uint32_t localViews = static_cast<GpuLights*>(mLightViews[slot].contents)->shadowCount;
+        const uint32_t localDue = localViews == 0 ? 0u : (((1u << localViews) - 1u) << SHADOW_CASCADES);
         view.lights = addressOf(mLightViews[slot]);
         fillShadowView(view, mShadowCascades, mShadowSize, mShadowDistance, addressOf(mShadowViews), addressOf(mShadowLists));
         view.shadowLightStep = mShadowLightStep;
@@ -2260,6 +2265,9 @@ private:
         {
             mCascadeDrawn[c] = (mShadowDue & (1u << c)) != 0 ? mRecordTime : mCascadeDrawn[c];
         }
+        // Local maps every frame: their static part redraws only dirty tiles, and their moving
+        // casters (avatars under a stage light) must not lag.
+        mShadowDue |= localDue;
         mShadowUpdate = mShadowDue != 0;
         if (mShadowUpdate)
         {
@@ -2433,7 +2441,7 @@ private:
         pass.depthAttachment.texture = mSunShadow;
         pass.depthAttachment.loadAction = load ? MTLLoadActionLoad : MTLLoadActionDontCare;
         pass.depthAttachment.storeAction = MTLStoreActionStore;
-        pass.renderTargetArrayLength = SHADOW_CASCADES;
+        pass.renderTargetArrayLength = SHADOW_LAYERS;
         attachPassSamples(pass);
         id<MTLRenderCommandEncoder> draw = [mRecordCommands renderCommandEncoderWithDescriptor:pass];
         draw.label = passLabel();
@@ -2459,7 +2467,7 @@ private:
         [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
         [draw setFragmentBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
         [draw setFragmentTexture:mShadowCache atIndex:8];
-        [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3 instanceCount:SHADOW_CASCADES];
+        [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:MAX_SHADOW_VIEWS]; // a quad per view
         [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
         [draw endEncoding];
         return true;
@@ -2521,6 +2529,17 @@ private:
             [copy fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, dirty) + c * cascadeBytes, cascadeBytes) value:0];
             [copy copyFromTexture:mSunShadow sourceSlice:c sourceLevel:0 toTexture:mShadowCache destinationSlice:c destinationLevel:0
                        sliceCount:1 levelCount:1];
+        }
+        // Local maps: their squares only (prepareLights() placed them this frame).
+        const uint32_t cell = mShadowSize / SHADOW_LOCAL_CELLS;
+        for (const LightShadowAtlas::Slot& slot : mLightAtlas.slots)
+        {
+            constexpr uint64_t viewBytes = sizeof(GpuShadowViews::dirty[0]);
+            [copy fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, dirty) + slot.view * viewBytes, viewBytes) value:0];
+            const MTLOrigin origin = MTLOriginMake(slot.cellX * cell, slot.cellY * cell, 0);
+            [copy copyFromTexture:mSunShadow sourceSlice:SHADOW_CASCADES + slot.layer sourceLevel:0 sourceOrigin:origin
+                       sourceSize:MTLSizeMake(slot.cells * cell, slot.cells * cell, 1) toTexture:mShadowCache
+                 destinationSlice:SHADOW_CASCADES + slot.layer destinationLevel:0 destinationOrigin:origin];
         }
         [copy updateFence:mSceneFence];
         [copy endEncoding];
@@ -4125,6 +4144,8 @@ private:
     bool mShadowRetry = false;      // a completed update left a cascade out: update next frame
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update
     uint32_t mShadowDue = (1u << SHADOW_CASCADES) - 1u; // GpuSceneView::shadowDue, this frame
+    uint32_t mShadowDetail = 0;  // RenderShadowDetail: 2 and up casts projector shadows
+    LightShadowAtlas mLightAtlas; // the local maps' squares, kept between frames
     std::vector<float> mShadowGathered; // stale spheres since the last update
     bool mShadowGatheredRebake = false;
     id<MTLBuffer> mSceneCountsTemplate = nil;

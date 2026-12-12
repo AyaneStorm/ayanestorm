@@ -157,7 +157,7 @@ check of the rebuild is its step 6.
 | PCSS with an 8-gather blocker search, min mips | Wrong: replaced by the tent and disc filter |
 | Hair opacity maps (proposal A) | Wrong: a layer patching coarse texels and razor edges (about 150 MB at 2048); removed, alpha test at the cutoff with the 1 cm filter instead |
 | Depth reuse across cascades (`finestReader`, `shadowGather()` redirect) | Wrong since cascades are chosen by depth: a moving caster's shadow went missing in coarser cascades; removed |
-| Projectors and point lights, shared atlas | Open, not built |
+| Projectors and point lights, shared atlas | Projectors written and tested 12 December 2026 ([local lights, batch B](ayanestorm-new-renderer-local-lights.md#batch-b-plan-agreed-12-december-2026)); point lights open |
 | Distance-weighted blocker search | Open |
 | Casters smaller than a texel skipped; stand-in shadows for distant avatars | Open |
 | Striped rectangle on flat paving | Open, not reproduced since the rebuild |

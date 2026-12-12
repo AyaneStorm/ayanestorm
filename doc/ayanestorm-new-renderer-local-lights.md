@@ -11,6 +11,22 @@ Written: `asrlights.h/.cpp` (selection, depth sort, 64 depth bins on the CPU), `
 
 Until batch B, local lights shine through walls in the viewer.
 
+### Batch B plan (agreed 12 December 2026)
+
+- Local maps are shadow views 4 to 31 of the existing view array: same cull, LOD, static-plus-moving cache and alpha casters as the cascades.
+- They draw into one separate atlas, 4096² D16 (32 MB; 2048² under `SHADOW_LOW_TIER_BUDGET`), each view in its own rectangle sized by the light's size on screen, kept there by clip distances (Vulkan and Metal).
+- Projectors first: one perspective view each. Then point lights: 6 cube-face views, a face drawn only when it sees something on screen.
+- `asr_shadow_local()` multiplies batch A's light term, in the resolve and Mac OIT. Selection reuses batch A's order; LL's 2 projectors always kept.
+- Tests: projectors and point lights behind walls in `asrenderer_test`, Vulkan and Metal, timed, validation clean.
+
+**Projectors written and tested, 12 December 2026** (viewer build pending; point lights next):
+- The atlas is 4 more layers of the cascades' depth array (`SHADOW_LOCAL_LAYERS`, same 32 MB as one 4096² texture), so the one shadow draw sends each cluster to its view's layer as before. Squares of 1, 2 or 4 eighths of a layer (`SHADOW_LOCAL_CELLS`), sized by the light's size on screen, kept from frame to frame by `LightShadowAtlas` (`asrlights.cpp`, keyed by `LightDesc::id`, the object's local id in the viewer); a moved, resized or renumbered light is drawn whole (`LIGHT_SHADOW_RESET`).
+- `GpuShadowViews::count` stays the cascades'; `localCount` counts the local views (from `SHADOW_CASCADES`), and every view loop walks `shadowViewSet()`. `shadowViewPoint()` projects into any view (perspective: texel size grows with distance), so tiles, dirty marks, receivers and the reach bound work unchanged.
+- A local view is reversed depth near / distance from a near plane 1 cm past the projector's face; the draw clips to the frustum and that plane (`gl_ClipDistance`, Vulkan `shaderClipDistance`) and moves the vertex into its square. `asr_shadow_local()`: normal and light offsets of a texel, a 3 by 3 texel box from 4 gathers. Shadowed as `spotLightF.glsl`: direct, highlight and reflection, not the ambiance.
+- From RenderShadowDetail 2, as OpenGL. Local views are due every frame; the shift pass leaves a square alone when it has no dirty tile and had no moving caster (`movingViews`); the receivers pass tests only the frustums its 16 by 16 group's box reaches. The pool counts every view's demand (`asrcullstats.cpp` counted only the cascades, so it never grew: 2014 frames with views left out).
+- Test: `asrenderer_test --scene --contact-test --sun-elevation -10 --shadow-detail 2 --projector 0.3 -1.5 203.1 --camera 1.5 -4.5 202.0 0 0.3 200.3` (a sphere, a slab and a moving sphere, `addProjectorChecks()`): shadows at detail 2, none at 1, same on Vulkan and Metal, validation clean. 28 maps (`--light-crowd 400 --camera -26.6 -40 70 -26.6 31.8 10`), against detail 1: 3080 Ti receivers +0.02, shift +0.07, store +0.19 ms; M4 receivers +0.19, shift +0.51 ms. Still cached: 0 static entries redrawn with a still camera.
+- Open: the store copies every square each frame (the CPU cannot see which were drawn); the shift copies a whole square where moving casters touched a corner; a moving camera redraws squares as LODs change and sizes step; point lights.
+
 ## Batch A
 
 ### 1. Lights in the scene

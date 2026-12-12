@@ -38,7 +38,7 @@ void record(CullListPeak& peak, uint32_t capacity, uint32_t first, uint32_t seco
 uint32_t demandOf(const GpuSceneCounts& counts, uint32_t side, uint32_t views, uint32_t list)
 {
     uint32_t total = 0;
-    for (uint32_t view = 0; view < SHADOW_CASCADES; ++view)
+    for (uint32_t view = 0; view < MAX_SHADOW_VIEWS; ++view) // the cascades and the local maps
     {
         total += (views & (1u << view)) != 0 ? counts.shadowDemand[side][view][list] : 0;
     }
@@ -52,7 +52,7 @@ uint64_t shadowNeed(const GpuSceneCounts& counts, uint32_t moving)
     uint64_t total = 0;
     for (uint32_t list = 0; list < SCENE_LISTS; ++list)
     {
-        total += demandOf(counts, moving, 0xFu, list);
+        total += demandOf(counts, moving, 0xFFFFFFFFu, list); // every view: cascades and local maps
     }
     return total;
 }
