@@ -42,6 +42,7 @@
  *                   [--memory-cap-mb N]  lower the video memory budget
  *                   [--deny-selection]  --overlay with the budget full for 3 s
  *                   [--capture-linear FILE] with --screenshot: scene colour before tone mapping, as a PFM
+ *                   [--pbr-grid]         material spheres under a point light and a projector: use its --camera, at night
  *                   [--validate]         turn on the Vulkan validation layers
  *                   [--vsync]            wait for the display
  *                   [--shaders DIR]      compiled shader folder
@@ -132,6 +133,7 @@ float sFixedCameraValues[6]{};
 int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera starts
 uint32_t sLightCrowd = 0;  // --light-crowd N: N local lights around the start (TestCity)
 std::vector<float> sProjectors; // --projector X Y Z, repeatable: downward projectors there
+bool sPbrGrid = false;          // --pbr-grid: material spheres under a point light and a projector (PBR audit)
 bool sContactTest = false; // --contact-test: small things on a platform 200 m up (TestCity)
 bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
 std::string sCloseupBody;  // the body OBJ (MakeHuman base mesh, e.g. anny/src/anny/data/mpfb2/3dobjs/base.obj)
@@ -3739,7 +3741,13 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             }
             device->scene().setProbes({ probe });
         }
-        if (!sProjectors.empty())
+        if (sPbrGrid)
+        {
+            asr::LightSet set;
+            city->addPbrGrid(set);
+            device->scene().setLights(std::move(set));
+        }
+        else if (!sProjectors.empty())
         {
             // --projector X Y Z: white projectors shining straight down, 20 m of radius, at
             // the given points, beside nothing else: their shadows alone (batch B).
@@ -4469,6 +4477,10 @@ int main(int argc, char** argv)
         else if (arg == "--overlay")
         {
             sOverlays = true; // selections and HUDs, see TestCity::showOverlays()
+        }
+        else if (arg == "--pbr-grid")
+        {
+            sPbrGrid = true;
         }
         else if (arg == "--capture-linear" && i + 1 < argc)
         {

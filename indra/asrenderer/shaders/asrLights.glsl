@@ -122,8 +122,32 @@ vec4 projectorEdged(uint bits, vec2 uv, float lod, float lods, bool specular)
     {
         d *= min(1.0, d * (lods - lod));
     }
-    const float edge = 0.25 * min(lod / (lods * 0.5), 1.0);
+    const float edge = lods > 0.0 ? 0.25 * min(lod / (lods * 0.5), 1.0) : 0.0; // a 1x1 image has no blur
     return texel * (edge > 0.0 ? clamp(d / edge, 0.0, 1.0) : 1.0);
+}
+
+// A local light on a PBR surface, per unit of intensity, as OpenGL's pbrPunctual() in
+// multiPointLightF.glsl and spotLightF.glsl: diffuse (1 - F) * 0.96 base (1 - metallic) / pi
+// and the highlight, eye-masked, their sum times n.l clamped to 10 before the intensity. 0 on
+// faces turned away. A projector's direct light and ambiance share it.
+// base is surfaceAlbedo(): base colour * (1 - metallic).
+vec3 pbrLocalResponse(LegacySurface s, vec3 base, vec3 toCamera, vec3 l, bool highlights, float eyeScale)
+{
+    const float nl = dot(s.normal, l);
+    if (nl <= 0.0)
+    {
+        return vec3(0.0);
+    }
+    const vec3 diffuseColor = base * 0.96;
+    const float vh = clamp(dot(toCamera, normalize(l + toCamera)), 0.0, 1.0);
+    const vec3 f0 = pbrF0(s);
+    const vec3 fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - vh, 5.0);
+    vec3 response = (vec3(1.0) - fresnel) * diffuseColor * (nl / ATMOSPHERE_PI);
+    if (highlights)
+    {
+        response += pbrHighlight(s, toCamera, l, vec3(eyeScale)); // n.l included
+    }
+    return clamp(response, vec3(0.0), vec3(10.0));
 }
 
 // One point light on a legacy surface, in display values.
@@ -142,15 +166,18 @@ vec3 pointLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool hig
         return vec3(0.0);
     }
     const float atten = legacyAttenuation(dist, light.color.w);
+    if (s.pbr)
+    {
+        // multiPointLightF.glsl: intensity 3.25 times the colour.
+        return light.color.rgb * (atten * 3.25) * pbrLocalResponse(s, base, toCamera, l, highlights, eyeScale);
+    }
     vec3 color = light.color.rgb * (nl * atten) * base;
-    if ((s.pbr || s.glossiness > 0.0) && highlights)
+    if (s.glossiness > 0.0 && highlights)
     {
         // legacyHighlight() divides by pi, its light being our irradiance: OpenGL's is not.
         color += surfaceHighlight(s, toCamera, l, light.color.rgb * (atten * ATMOSPHERE_PI)) * eyeScale;
     }
-    // pointLightF.glsl lights PBR through pbrPunctual() at 3.25 times the colour, its diffuse
-    // over pi: 3.25 / pi of what the legacy terms above give.
-    return s.pbr ? color * (3.25 / ATMOSPHERE_PI) : color;
+    return color;
 }
 
 // One projector on a legacy surface, in display values (spotLightF.glsl).
@@ -175,19 +202,48 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
     }
     const float tanHalf = light.frustum.x;
     const vec2 uv = vec2(dot(fromApex, right) / (depth * tanHalf * light.frustum.y), dot(fromApex, up) / (depth * tanHalf)) * 0.5 + 0.5;
-    const float lods = log2(float(max(textureSize(projectorImage(light.texture), 0).x, 1)));
+    const bool inside = all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
+    const bool reflects = !s.pbr && s.envIntensity > 0.0; // the legacy reflection ray can hit the image from outside it
     const vec3 l = normalize(-fromApex);
     const float nl = dot(s.normal, l);
+    // Nothing to light: no image size, no shadow lookup.
+    if (!reflects && (!inside || (s.pbr && nl <= 0.0)))
+    {
+        return vec3(0.0);
+    }
+    const float lods = log2(float(max(textureSize(projectorImage(light.texture), 0).x, 1)));
     const float ambiance = light.origin.w;
     const float focus = light.forward.w;
     const float range = max(light.frustum.z, 1e-4);
     // Its map (batch B), as spotLightF.glsl: the direct light, highlight and reflection are
-    // shadowed, the ambiance is not.
-    const float shadow = light.shadowView != 0u ? asr_shadow_local(light.shadowView, gLightPoint - ViewRef(push.view).camera.xyz, s.normal, l) : 1.0;
+    // shadowed, the ambiance is not, so ambiance alone needs no lookup.
+    const bool needsShadow = light.shadowView != 0u && ((inside && nl > 0.0) || reflects);
+    const float shadow = needsShadow ? asr_shadow_local(light.shadowView, gLightPoint - ViewRef(push.view).camera.xyz, s.normal, l) : 1.0;
+
+    if (s.pbr)
+    {
+        // spotLightF.glsl: one pbrPunctual() response for the direct light and the ambiance,
+        // both at 3.25 times their colour.
+        const vec3 response = pbrLocalResponse(s, base, toCamera, l, highlights, eyeScale);
+        const float lod = clamp((dot(fromCentre, forward) - focus) / range, 0.0, 1.0) * lods;
+        const vec4 texel = projectorEdged(light.texture, uv, lod, lods, false);
+        vec3 lit = light.color.rgb * texel.rgb * (texel.a * shadow * atten);
+        if (ambiance > 0.0)
+        {
+            // getProjectedLightAmbiance(), nothing lit (spotLightF.glsl passes 0), at the
+            // image's smallest level, faded in a circle.
+            vec4 smallest = projectorTexel(light.texture, uv, lods);
+            const vec2 centred = uv - vec2(0.5);
+            smallest *= clamp((0.25 - dot(centred, centred)) / 0.25, 0.0, 1.0);
+            const float ambient = min(((nl * 0.5 + 0.5) + 1.0 + (nl * nl * 0.5 + 0.5)) * ambiance * atten, 1.0);
+            lit += light.color.rgb * smallest.rgb * (smallest.a * ambient);
+        }
+        return lit * 3.25 * response;
+    }
 
     vec3 color = vec3(0.0);
     vec3 dlit = vec3(0.0);
-    if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))))
+    if (inside)
     {
         float ambient = 0.0;
         float lit = 0.0;
@@ -209,10 +265,10 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
         ambient = min(ambient * atten, 1.0 - lit);
         color += base * (ambient * light.color.rgb * texel.rgb * texel.a) * max(dot(-l, s.normal), 0.0); // OpenGL's sign, as it is
     }
-    if ((s.pbr || s.glossiness > 0.0) && highlights)
+    if (s.glossiness > 0.0 && highlights)
     {
-        // Clamped to 1, as OpenGL's speccol; PBR's sum is clamped to 10 instead (spotLightF.glsl).
-        color += clamp(surfaceHighlight(s, toCamera, l, dlit * (atten * ATMOSPHERE_PI)) * eyeScale, vec3(0.0), vec3(s.pbr ? 10.0 : 1.0));
+        // Clamped to 1, as OpenGL's speccol.
+        color += clamp(surfaceHighlight(s, toCamera, l, dlit * (atten * ATMOSPHERE_PI)) * eyeScale, vec3(0.0), vec3(1.0));
     }
     if (s.envIntensity > 0.0)
     {
@@ -235,7 +291,7 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
             }
         }
     }
-    return s.pbr ? color * (3.25 / ATMOSPHERE_PI) : color; // as pointLight()
+    return color;
 }
 
 // Debug view 17: the lights listed for the pixel's cell, and how many of them reach it.

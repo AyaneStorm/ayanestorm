@@ -1091,6 +1091,80 @@ public:
         return true;
     }
 
+    // --pbr-grid (PBR audit): white spheres 1 m across, 300 m up in empty air, in two blocks
+    // 12 m apart along x, the first lit by a point light beside the camera, the second by a
+    // projector shining along +y with ambiance. Each block: rows metallic 0, 0.5, 1 (top to
+    // bottom) by columns roughness 0.02, 0.2, 0.6, 1, then a row of legacy matte, legacy
+    // glossy, masked PBR and blended PBR (metallic 0, roughness 0.2, alpha 0.5). Fills lights;
+    // prints the camera to pass with --camera. Use at night: --sun-elevation -10.
+    void addPbrGrid(asr::LightSet& lights)
+    {
+        const float roughness[4] = { 0.02f, 0.2f, 0.6f, 1.f };
+        const float metallic[3] = { 0.f, 0.5f, 1.f };
+        const float gap = 1.3f;
+        for (uint32_t block = 0; block < 2; ++block)
+        {
+            const float x0 = PBR_GRID[0] + float(block) * 12.f - 1.5f * gap;
+            for (uint32_t row = 0; row < 4; ++row)
+            {
+                const float z = PBR_GRID[2] + (1.5f - float(row)) * gap;
+                for (uint32_t column = 0; column < 4; ++column)
+                {
+                    asr::MaterialDesc material;
+                    uint32_t flags = 0;
+                    if (row < 3)
+                    {
+                        material.pbr = true;
+                        material.linearColor = true;
+                        material.metallic = metallic[row];
+                        material.roughness = roughness[column];
+                    }
+                    else if (column < 2)
+                    {
+                        material.specular[0] = material.specular[1] = material.specular[2] = 1.f;
+                        material.specular[3] = column == 0 ? 0.f : 0.8f; // matte, glossy
+                    }
+                    else
+                    {
+                        material.pbr = true;
+                        material.linearColor = true;
+                        material.roughness = 0.2f;
+                        material.color[3] = column == 2 ? 1.f : 0.5f;
+                        flags = column == 2 ? asr::INSTANCE_MASKED : asr::INSTANCE_BLENDED;
+                    }
+                    place(mSphere, mScene.addMaterial(material), x0 + float(column) * gap, PBR_GRID[1], z, 0.5f, 0.5f, 0.5f, false, flags);
+                }
+            }
+        }
+        const float x[3] = { 1.f, 0.f, 0.f }, y[3] = { 0.f, 0.f, 1.f }, z[3] = { 0.f, -1.f, 0.f }; // shines along -z: +y
+        for (uint32_t block = 0; block < 2; ++block)
+        {
+            asr::LightDesc light;
+            light.id = 2000 + block;
+            light.position[0] = PBR_GRID[0] + float(block) * 12.f;
+            light.position[1] = PBR_GRID[1] - 3.f;
+            light.position[2] = PBR_GRID[2] + 0.5f;
+            light.radius = 6.f;
+            light.color[0] = light.color[1] = light.color[2] = 1.f;
+            light.falloff = 0.f;
+            if (block == 1)
+            {
+                light.flags = asr::LIGHT_PROJECTOR;
+                std::memcpy(light.axisX, x, sizeof(x));
+                std::memcpy(light.axisY, y, sizeof(y));
+                std::memcpy(light.axisZ, z, sizeof(z));
+                light.scale[0] = light.scale[1] = light.scale[2] = 0.5f;
+                light.fov = 2.2f; // the whole block well inside the image's round fade
+                light.focus = 0.f;
+                light.ambiance = 0.5f;
+            }
+            lights.lights.push_back(light);
+        }
+        printf("pbr grid --camera %.1f %.1f %.1f %.1f %.1f %.1f\n", PBR_GRID[0] + 6.f, PBR_GRID[1] - 16.f, PBR_GRID[2], PBR_GRID[0] + 6.f, PBR_GRID[1],
+               PBR_GRID[2]);
+    }
+    static constexpr float PBR_GRID[3] = { 20.f, 20.f, 300.f }; // the first block's centre
+
     static inline std::string sBladePath; // --blade OBJ DIR
     static inline std::string sBladeDir;
 
