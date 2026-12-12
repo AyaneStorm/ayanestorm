@@ -4190,6 +4190,10 @@ int main(int argc, char** argv)
             sCloseupHair = argv[++i];
             sCloseupHairTexture = argv[++i];
         }
+        else if (arg == "--closeup-hair-blended")
+        {
+            asrtest::TestCity::sCloseHairAlpha = asr::INSTANCE_BLENDED;
+        }
         else if (arg == "--step" && i + 1 < argc)
         {
             sSceneStep = std::stof(argv[++i]);

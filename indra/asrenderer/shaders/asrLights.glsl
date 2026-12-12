@@ -146,7 +146,9 @@ vec3 pointLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool hig
         // legacyHighlight() divides by pi, its light being our irradiance: OpenGL's is not.
         color += surfaceHighlight(s, toCamera, l, light.color.rgb * (atten * ATMOSPHERE_PI)) * eyeScale;
     }
-    return color;
+    // pointLightF.glsl lights PBR through pbrPunctual() at 3.25 times the colour, its diffuse
+    // over pi: 3.25 / pi of what the legacy terms above give.
+    return s.pbr ? color * (3.25 / ATMOSPHERE_PI) : color;
 }
 
 // One projector on a legacy surface, in display values (spotLightF.glsl).
@@ -204,8 +206,8 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
     }
     if ((s.pbr || s.glossiness > 0.0) && highlights)
     {
-        // Clamped to 1, as OpenGL's speccol.
-        color += clamp(surfaceHighlight(s, toCamera, l, dlit * (atten * ATMOSPHERE_PI)) * eyeScale, vec3(0.0), vec3(1.0));
+        // Clamped to 1, as OpenGL's speccol; PBR's sum is clamped to 10 instead (spotLightF.glsl).
+        color += clamp(surfaceHighlight(s, toCamera, l, dlit * (atten * ATMOSPHERE_PI)) * eyeScale, vec3(0.0), vec3(s.pbr ? 10.0 : 1.0));
     }
     if (s.envIntensity > 0.0)
     {
@@ -228,7 +230,7 @@ vec3 projectorLight(Light light, LegacySurface s, vec3 base, vec3 toCamera, bool
             }
         }
     }
-    return color;
+    return s.pbr ? color * (3.25 / ATMOSPHERE_PI) : color; // as pointLight()
 }
 
 // Debug view 17: the lights listed for the pixel's cell, and how many of them reach it.

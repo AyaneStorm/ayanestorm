@@ -913,23 +913,40 @@ public:
             const size_t crown = std::min(heights.size() - 1, size_t(double(heights.size()) * 0.995));
             std::nth_element(heights.begin(), heights.begin() + crown, heights.end());
             const float hairTop = heights[crown];
-            double sum[2] = { 0.0, 0.0 };
-            uint32_t count = 0;
-            for (const Mesh& mesh : hairMeshes)
+            // Fitted as a cap: the head and the hair measured across the same band, 5 to 10 cm
+            // below their tops, by their boxes (strands hanging on one side move no box centre),
+            // and the hair scaled so that band is the head's plus 1 cm each side.
+            const auto boxOf = [](const auto& vertices, float from, float to, float low[2], float high[2])
             {
-                for (const asr::SceneVertex& vertex : mesh.vertices)
+                for (const asr::SceneVertex& vertex : vertices)
                 {
-                    if (vertex.position[2] >= hairTop - 0.15f && vertex.position[2] <= hairTop + 0.02f)
+                    if (vertex.position[2] >= from && vertex.position[2] <= to)
                     {
-                        sum[0] += vertex.position[0];
-                        sum[1] += vertex.position[1];
-                        ++count;
+                        for (int i = 0; i < 2; ++i)
+                        {
+                            low[i] = std::min(low[i], vertex.position[i]);
+                            high[i] = std::max(high[i], vertex.position[i]);
+                        }
                     }
                 }
+            };
+            float headLow[2] = { 1e30f, 1e30f }, headHigh[2] = { -1e30f, -1e30f };
+            boxOf(body.vertices, mCloseHeight - 0.015f, mCloseHeight, headLow, headHigh);
+            float hairLow[2] = { 1e30f, 1e30f }, hairHigh[2] = { -1e30f, -1e30f };
+            for (const Mesh& mesh : hairMeshes)
+            {
+                boxOf(mesh.vertices, hairTop - 0.015f, hairTop, hairLow, hairHigh);
             }
-            mCloseHairOffset[0] = mCloseHead[0] - float(sum[0] / std::max(count, 1u));
-            mCloseHairOffset[1] = mCloseHead[1] - float(sum[1] / std::max(count, 1u));
-            mCloseHairOffset[2] = mCloseHeight + 0.01f - hairTop;
+            // Authored at human size: a width fit is fooled by volume swept to one side from the
+            // crown down (a 26 cm band 1 to 4 cm under it), so the scale stays as made.
+            mCloseHairScale = 1.f;
+            for (int i = 0; i < 2; ++i)
+            {
+                mCloseHairOffset[i] = 0.5f * (headLow[i] + headHigh[i]) - mCloseHairScale * 0.5f * (hairLow[i] + hairHigh[i]);
+            }
+            mCloseHairOffset[2] = mCloseHeight + 0.01f - mCloseHairScale * hairTop;
+            printf("closeup hair: scale %.3f, head band %.3f x %.3f m, hair band %.3f x %.3f m\n", mCloseHairScale, headHigh[0] - headLow[0],
+                   headHigh[1] - headLow[1], hairHigh[0] - hairLow[0], hairHigh[1] - hairLow[1]);
             asr::MaterialDesc strands;
             strands.texture = filled(textures, side, [&pixels, side](uint32_t x, uint32_t y) { return pixels[size_t(y) * side + x]; });
             strands.alphaCutoff = 0.5f;
@@ -983,8 +1000,8 @@ public:
             // The hair moves with the head.
             mScene.setInstance(mCloseHairInstances[i],
                                instanceDesc(mCloseHairMeshes[i], mCloseHairMaterial, mCloseBase[0] + mCloseHairOffset[0] + f[0] * front + s[0] * side,
-                                            mCloseBase[1] + mCloseHairOffset[1] + f[1] * front + s[1] * side, mCloseBase[2] + mCloseHairOffset[2], 1.f,
-                                            1.f, 1.f, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_MASKED));
+                                            mCloseBase[1] + mCloseHairOffset[1] + f[1] * front + s[1] * side, mCloseBase[2] + mCloseHairOffset[2],
+                                            mCloseHairScale, mCloseHairScale, mCloseHairScale, asr::INSTANCE_DOUBLE_SIDED | sCloseHairAlpha));
         }
         const auto at = [&](float alongFront, float alongSide, float up, float out[3])
         {
@@ -1599,6 +1616,10 @@ private:
     std::vector<uint32_t> mCloseHairMeshes; // --closeup-hair: its geometries (16-bit pieces), material and instances
     uint32_t mCloseHairMaterial = 0;
     std::vector<uint32_t> mCloseHairInstances;
+    float mCloseHairScale = 1.f; // addCloseup(): the hair fitted to the head
+public:
+    static inline uint32_t sCloseHairAlpha = asr::INSTANCE_MASKED; // --closeup-hair-blended: INSTANCE_BLENDED, as alpha-blend SL hair (audit S5)
+private:
     float mCloseHairOffset[3]{};     // from the body's base, to sit on its head
     float mLastSwap = 0.f;
     uint32_t mTube = 0;

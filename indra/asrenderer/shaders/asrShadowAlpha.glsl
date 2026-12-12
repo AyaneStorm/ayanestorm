@@ -20,8 +20,10 @@ layout(location = 3) flat in vec2 vary_alpha;
 layout(location = 4) flat in uint vary_layer;
 
 // Blended casters, as OpenGL's shadowAlphaMaskF.glsl: nothing below 0.05, solid from 0.88. In
-// between OpenGL drops every other column (a half shadow at any alpha); here an ordered dither
-// keeps alpha's share of texels, which the shadow filter averages into a partial shadow (audit S5).
+// between OpenGL drops every other column (a half shadow at any alpha; its blotches crawled over
+// faces under the old filter); here a 4x4 ordered dither keeps alpha's share of texels, which the
+// filter averages into a partial shadow. Tested 12 December 2026 on blended hair over a swaying
+// body: no blotches, fewer pixels changing between frames than the hard 0.5 cut (audit S5).
 const float SHADOW_BLENDED_NONE = 0.05;
 const float SHADOW_BLENDED_SOLID = 0.88;
 
