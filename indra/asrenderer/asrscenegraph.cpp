@@ -109,6 +109,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("ambient occlusion", ResultScope::Frame);
     graph.addResult("ambient occlusion blur", ResultScope::Persistent); // scratch, written and read inside its pass
     graph.addResult("light tiles", ResultScope::Frame);
+    graph.addResult("linear capture", ResultScope::Frame);
 
     // The group passes read their dispatch size from the counts, so they take the draw
     // arguments as Indirect too.
@@ -367,6 +368,9 @@ void declareSceneGraph(FrameGraph& graph)
 
     // Only on the last frame of a feedback window, when its sink is on.
     graph.addPass("read feedback", { { ResultTextureFeedback, CopyRead }, { ResultFeedbackReadback, CopyWrite } });
+
+    // Only for a linear capture (asrenderer_test --capture-linear).
+    graph.addPass("read linear", { { ResultSceneColor, CopyRead }, { ResultLinearCapture, CopyWrite } });
 
     graph.setSink(ResultSceneColor, FragmentRead, true);
     graph.setSink(ResultExposure, FragmentRead, true); // the composite exposes scene colour by it

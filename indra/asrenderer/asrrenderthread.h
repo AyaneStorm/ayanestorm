@@ -159,6 +159,7 @@ struct FrameState
     uint32_t worldView[4]{}; // see FrameInput
     float maxFramesPerSecond = 0.f; // the user's frame limit, which paces this thread; 0 is none
     bool capture = false; // read the presented frame back (tests): see RenderThread::takeCapture()
+    bool captureLinear = false; // with capture: the scene colour before tone mapping too
 };
 
 // Makes the camera move on every frame, not only on those that follow a main-thread step.

@@ -431,6 +431,8 @@ public:
             input.capture->done = false;
             ensureCaptureBuffer();
         }
+        mLinearWanted = input.capture && input.capture->linear;
+        mLinearExtent = {};
         if (!recordCommands(slot, image, input))
         {
             return false;
@@ -2185,7 +2187,8 @@ private:
             !createTarget(mContactMask, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, "sun shadow mask") ||
             !createTarget(mSunShadowScreen, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "sun shadow screen") ||
             !createTarget(mSunShadowBlur, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "sun shadow blur") ||
-            !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
+            !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
                           { bloomAtlasWidth(mSceneExtent.width), bloomAtlasHeight(mSceneExtent.height) }) ||
             !createTarget(mSelectionMask, SELECTION_MASK_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "selection mask") ||
@@ -3092,6 +3095,16 @@ private:
             capture.rgba[i + 2] = source[i + (bgra ? 0 : 2)];
             capture.rgba[i + 3] = 255;
         }
+        capture.linearWidth = mLinearExtent.width;
+        capture.linearHeight = mLinearExtent.height;
+        capture.linearRgba.clear();
+        if (capture.linear && mLinearExtent.width != 0)
+        {
+            const size_t halves = size_t(mLinearExtent.width) * mLinearExtent.height * 4;
+            vmaInvalidateAllocation(mAllocator, mLinearReadback.allocation, 0, halves * sizeof(uint16_t));
+            const uint16_t* linear = static_cast<const uint16_t*>(mLinearReadback.mapped);
+            capture.linearRgba.assign(linear, linear + halves);
+        }
         capture.done = true;
     }
 
@@ -3171,6 +3184,10 @@ private:
             destroyBuffer(mSceneReadback[i], MemoryCategory::Staging);
             destroyBuffer(mFeedbackReadback[i], MemoryCategory::Staging);
             destroyBuffer(mAuditReadback[i], MemoryCategory::Staging);
+            if (i == 0)
+            {
+                destroyBuffer(mLinearReadback, MemoryCategory::Staging);
+            }
         }
         destroyTarget(mSurfaceNormals);
         destroyTarget(mAmbientOcclusion);
@@ -5181,6 +5198,20 @@ private:
         return true;
     }
 
+    bool passReadLinear()
+    {
+        if (mLinearReadback.size < uint64_t(mSceneExtent.width) * mSceneExtent.height * 8)
+        {
+            return true; // resized since the sink was set: no capture this frame
+        }
+        VkBufferImageCopy region{};
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { mSceneExtent.width, mSceneExtent.height, 1 };
+        vkCmdCopyImageToBuffer(mRecordCommands, mSceneColorImage.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mLinearReadback.buffer, 1, &region);
+        mLinearExtent = mSceneExtent;
+        return true;
+    }
+
     void setPassBodies()
     {
         mGraph.setBody(PassUpload, [this]() { return passUpload(); });
@@ -5288,6 +5319,7 @@ private:
         mGraph.setBody(PassAuditDraw, [this]() { return passDraw(mAuditImage.view, offsetof(GpuSceneCounts, early), false, true); });
         mGraph.setBody(PassAuditRead, [this]() { return passAuditRead(); });
         mGraph.setBody(PassReadFeedback, [this]() { return passReadFeedback(); });
+        mGraph.setBody(PassReadLinear, [this]() { return passReadLinear(); });
         setMacOITBodies();
         setSkyBodies();
     }
@@ -5421,6 +5453,10 @@ private:
         const bool readFeedback = mFeedbackCollector.frame(std::chrono::steady_clock::now(), mFeedbackValue, mFeedbackEnding);
         mGraph.setSink(ResultAuditPixels, GraphAccess::CopyRead, audit);
         mGraph.setSink(ResultFeedbackReadback, GraphAccess::CopyRead, readFeedback);
+        const bool readLinear = mLinearWanted &&
+                                growBuffer(mLinearReadback, uint64_t(mSceneExtent.width) * mSceneExtent.height * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                           MemoryCategory::Staging, "linear capture", true);
+        mGraph.setSink(ResultLinearCapture, GraphAccess::CopyRead, readLinear);
         // The mask only while something is selected and shown; the outline pass reads it.
         mGraph.setSink(ResultSelectionMask, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
         mGraph.setSink(ResultSelectionTiles, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
@@ -6003,6 +6039,10 @@ private:
     MappedBuffer mSceneReadback[FRAMES_IN_FLIGHT];
     MappedBuffer mAuditReadback[FRAMES_IN_FLIGHT];
     bool mAuditWritten[FRAMES_IN_FLIGHT]{};
+    // A test's linear capture: scene colour copied here, read once the frame's fence signals.
+    MappedBuffer mLinearReadback;
+    bool mLinearWanted = false;
+    VkExtent2D mLinearExtent{}; // what the copy holds; 0 wide when nothing was copied
     GpuBuffer mTextureFeedback;
     MappedBuffer mFeedbackReadback[FRAMES_IN_FLIGHT];
     TextureFeedback::Window mFeedbackRead[FRAMES_IN_FLIGHT]; // the window each slot's readback holds; 0 is none

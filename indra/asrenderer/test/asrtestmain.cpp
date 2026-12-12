@@ -41,6 +41,7 @@
  *                   [--keep-size]        skip the resize during the run, for speed readings
  *                   [--memory-cap-mb N]  lower the video memory budget
  *                   [--deny-selection]  --overlay with the budget full for 3 s
+ *                   [--capture-linear FILE] with --screenshot: scene colour before tone mapping, as a PFM
  *                   [--validate]         turn on the Vulkan validation layers
  *                   [--vsync]            wait for the display
  *                   [--shaders DIR]      compiled shader folder
@@ -153,6 +154,7 @@ std::vector<uint8_t> readFile(const std::string& path); // below
 std::string sScreenshot;        // --screenshot FILE [SECONDS]: the presented frame as a PNG
 double sScreenshotAt = 3.0;     // seconds after the scene starts: the camera moves with time
 bool sScreenshotWanted = false; // set when that time comes, cleared once saved
+std::string sLinearCapture;     // --capture-linear FILE: with the screenshot, scene colour before tone mapping as a PFM
 // --sunrise FROM TO STEP DIR: one run, the sun from FROM to TO degrees, a screenshot every STEP
 float sSunriseFrom = 0.f, sSunriseTo = 0.f, sSunriseStep = 0.f, sSunriseNow = 0.f;
 std::string sSunriseDir;
@@ -168,6 +170,54 @@ void setSunElevation(float degrees)
     sSky.sunDirection[0] = std::cos(elevation) * std::cos(azimuth);
     sSky.sunDirection[1] = std::cos(elevation) * std::sin(azimuth);
     sSky.sunDirection[2] = std::sin(elevation);
+}
+
+float halfToFloat(uint16_t half)
+{
+    const uint32_t sign = uint32_t(half & 0x8000u) << 16;
+    const uint32_t exponent = (half >> 10) & 0x1Fu;
+    const uint32_t mantissa = half & 0x3FFu;
+    if (exponent == 0)
+    {
+        const float value = std::ldexp(float(mantissa), -24); // subnormal
+        return sign ? -value : value;
+    }
+    const uint32_t bits = sign | (exponent == 31 ? 0x7F800000u | (mantissa << 13) : ((exponent + 112u) << 23) | (mantissa << 13));
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// The linear capture as a PFM (portable float map): RGB floats, rows bottom first, little
+// endian. Alpha (glow) is left out.
+bool writeLinearPfm(const std::string& path, const asr::FrameCapture& shot)
+{
+    const size_t pixels = size_t(shot.linearWidth) * shot.linearHeight;
+    if (pixels == 0 || shot.linearRgba.size() < pixels * 4)
+    {
+        return false;
+    }
+    FILE* file = fopen(path.c_str(), "wb");
+    if (!file)
+    {
+        return false;
+    }
+    fprintf(file, "PF\n%u %u\n-1.0\n", shot.linearWidth, shot.linearHeight);
+    std::vector<float> row(size_t(shot.linearWidth) * 3);
+    bool written = true;
+    for (uint32_t y = shot.linearHeight; written && y-- > 0;)
+    {
+        const uint16_t* source = shot.linearRgba.data() + size_t(y) * shot.linearWidth * 4;
+        for (uint32_t x = 0; x < shot.linearWidth; ++x)
+        {
+            for (uint32_t c = 0; c < 3; ++c)
+            {
+                row[size_t(x) * 3 + c] = halfToFloat(source[size_t(x) * 4 + c]);
+            }
+        }
+        written = fwrite(row.data(), sizeof(float), row.size(), file) == row.size();
+    }
+    return fclose(file) == 0 && written;
 }
 
 } // namespace
@@ -3615,6 +3665,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             sScreenshotWanted = true;
         }
         state.capture = sScreenshotWanted;
+        state.captureLinear = !sLinearCapture.empty();
         if (drawScene)
         {
             state.hasCamera = true;
@@ -3926,6 +3977,11 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                 {
                     const bool saved = writePng(sScreenshot, shot.width, shot.height, shot.rgba);
                     printf("%s  screenshot %s (%u x %u)\n", saved ? "ok  " : "FAIL", sScreenshot.c_str(), shot.width, shot.height);
+                    if (!sLinearCapture.empty())
+                    {
+                        const bool linear = writeLinearPfm(sLinearCapture, shot);
+                        printf("%s  linear capture %s (%u x %u)\n", linear ? "ok  " : "FAIL", sLinearCapture.c_str(), shot.linearWidth, shot.linearHeight);
+                    }
                     sScreenshot.clear(); // once
                 }
             }
@@ -4413,6 +4469,10 @@ int main(int argc, char** argv)
         else if (arg == "--overlay")
         {
             sOverlays = true; // selections and HUDs, see TestCity::showOverlays()
+        }
+        else if (arg == "--capture-linear" && i + 1 < argc)
+        {
+            sLinearCapture = argv[++i]; // written with --screenshot's capture
         }
         else if (arg == "--deny-selection")
         {

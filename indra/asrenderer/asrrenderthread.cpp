@@ -626,6 +626,7 @@ void RenderThread::run()
         input.overlay = state.overlay;
         std::copy(std::begin(state.worldView), std::end(state.worldView), std::begin(input.worldView));
         input.capture = state.capture ? &mCapturing : nullptr;
+        mCapturing.linear = state.captureLinear;
         if (!mDevice.renderFrame(input))
         {
             mError = mDevice.lastError();

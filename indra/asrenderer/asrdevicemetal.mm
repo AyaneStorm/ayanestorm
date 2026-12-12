@@ -327,6 +327,8 @@ public:
             mShadowInterval = input.shadow.interval;
             mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
             useAnisotropy(slot, input.anisotropy);
+            mLinearWanted = input.capture && input.capture->linear;
+            mLinearWidth = 0;
             if (input.camera && !recordScene(commands, slot, *input.camera, worldWidth, worldHeight, input.audit, input.overlay))
             {
                 dispatch_semaphore_signal(mFrameSlots);
@@ -466,6 +468,14 @@ public:
                     capture.rgba[i + 1] = source[i + 1];
                     capture.rgba[i + 2] = source[i + (bgra ? 0 : 2)];
                     capture.rgba[i + 3] = 255;
+                }
+                capture.linearWidth = mLinearWidth;
+                capture.linearHeight = mLinearHeight;
+                capture.linearRgba.clear();
+                if (capture.linear && mLinearWidth != 0)
+                {
+                    const uint16_t* linear = static_cast<const uint16_t*>(mLinearReadback.contents);
+                    capture.linearRgba.assign(linear, linear + size_t(mLinearWidth) * mLinearHeight * 4);
                 }
                 capture.done = true;
             }
@@ -2784,6 +2794,23 @@ private:
         return true;
     }
 
+    bool passReadLinear()
+    {
+        const uint64_t bytes = uint64_t(mSceneWidth) * mSceneHeight * 8;
+        if (mLinearReadback.length < bytes)
+        {
+            return true; // resized since the sink was set: no capture this frame
+        }
+        id<MTLBlitCommandEncoder> blit = beginBlit();
+        [blit copyFromTexture:mSceneColorTarget sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(mSceneWidth, mSceneHeight, 1)
+                     toBuffer:mLinearReadback destinationOffset:0 destinationBytesPerRow:mSceneWidth * 8 destinationBytesPerImage:bytes];
+        [blit updateFence:mSceneFence];
+        [blit endEncoding];
+        mLinearWidth = mSceneWidth;
+        mLinearHeight = mSceneHeight;
+        return true;
+    }
+
     bool passAuditRead()
     {
         id<MTLBlitCommandEncoder> blit = beginBlit();
@@ -2915,6 +2942,7 @@ private:
         mGraph.setBody(PassAuditDraw, [this]() { return passDraw(mAuditTarget, offsetof(GpuSceneCounts, early), false, true); });
         mGraph.setBody(PassAuditRead, [this]() { return passAuditRead(); });
         mGraph.setBody(PassReadFeedback, [this]() { return passReadFeedback(); });
+        mGraph.setBody(PassReadLinear, [this]() { return passReadLinear(); });
         mGraph.setBody(PassSelectionMask, [this]() { return passSelectionMask(); });
         // PassUIDepth stays off: the window pass copies the scene depth itself, into its
         // memoryless UI depth (writeUIDepth()).
@@ -3067,6 +3095,16 @@ private:
         const bool readFeedback = mFeedbackCollector.frame(std::chrono::steady_clock::now(), mFeedbackValue, mFeedbackEnding);
         mGraph.setSink(ResultAuditPixels, GraphAccess::CopyRead, audit);
         mGraph.setSink(ResultFeedbackReadback, GraphAccess::CopyRead, readFeedback);
+        const uint64_t linearBytes = uint64_t(mSceneWidth) * mSceneHeight * 8;
+        if (mLinearWanted && mLinearReadback.length < linearBytes)
+        {
+            if (mLinearReadback)
+            {
+                releaseSceneBuffer(mLinearReadback, MemoryCategory::Staging);
+            }
+            mLinearReadback = createSceneBuffer(linearBytes, MemoryCategory::Staging, "linear capture", true);
+        }
+        mGraph.setSink(ResultLinearCapture, GraphAccess::CopyRead, mLinearWanted && mLinearReadback);
         // The mask only while something is selected and shown; the outline pass reads it.
         mGraph.setSink(ResultSelectionMask, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
         mGraph.setSink(ResultSelectionTiles, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
@@ -4194,6 +4232,11 @@ private:
     id<MTLBuffer> mSceneStaging[FRAMES_IN_FLIGHT];
     id<MTLBuffer> mSceneOverflow[FRAMES_IN_FLIGHT]; // a frame's writes past its slot, kept until the slot comes back
     id<MTLBuffer> mAuditReadback[FRAMES_IN_FLIGHT];
+    // A test's linear capture: scene colour copied here, read after waitUntilCompleted.
+    id<MTLBuffer> mLinearReadback = nil;
+    bool mLinearWanted = false;
+    uint32_t mLinearWidth = 0; // what the copy holds; 0 when nothing was copied
+    uint32_t mLinearHeight = 0;
     bool mAuditWritten[FRAMES_IN_FLIGHT]{};
     id<MTLBuffer> mTextureFeedback = nil;
     id<MTLBuffer> mFeedbackReadback[FRAMES_IN_FLIGHT];

@@ -93,6 +93,7 @@ enum SceneResult : ResultId
     ResultAmbientOcclusion, // the ambient's share reaching each opaque pixel, read by the resolve
     ResultAmbientOcclusionBlur, // its blur's pass along x
     ResultLightTiles,       // a bit per local light for each screen tile (asrlights.h), read by all surface shading
+    ResultLinearCapture,    // scene colour before tone mapping, read back for tests
     ResultCount
 };
 
@@ -161,6 +162,7 @@ enum ScenePass : PassId
     PassAuditDraw,
     PassAuditRead,
     PassReadFeedback,
+    PassReadLinear,    // only when a capture asks for linear scene colour
     PassCount
 };
 

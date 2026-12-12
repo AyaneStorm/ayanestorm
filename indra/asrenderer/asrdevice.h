@@ -159,6 +159,13 @@ struct FrameCapture
     uint32_t width = 0;
     uint32_t height = 0;
     bool done = false;
+    // Also asked: the scene colour before tone mapping, pre-exposed, RGBA at the
+    // scene's size, top row first (alpha is glow), as IEEE half floats. Empty when the
+    // frame drew no scene.
+    bool linear = false;
+    std::vector<uint16_t> linearRgba;
+    uint32_t linearWidth = 0;
+    uint32_t linearHeight = 0;
 };
 
 struct FrameInput
