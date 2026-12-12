@@ -44,9 +44,9 @@ void markLocal(ShadowViewsRef shadows, uint v, vec3 relative)
     const float size = float(shadow.rect[2]);
     const vec2 texel = shadowViewPoint(shadow, relative, size).xy;
     const float tile = size / float(SHADOW_TILES);
-    const uint columns = shadowTileBits(texel.x - SHADOW_RECEIVER_REACH, texel.x + SHADOW_RECEIVER_REACH, tile);
-    const int first = max(int(floor((texel.y - SHADOW_RECEIVER_REACH) / tile)), 0);
-    const int last = min(int(ceil((texel.y + SHADOW_RECEIVER_REACH) / tile)) - 1, int(SHADOW_TILES) - 1);
+    const uint columns = shadowTileBits(texel.x - SHADOW_LOCAL_REACH, texel.x + SHADOW_LOCAL_REACH, tile);
+    const int first = max(int(floor((texel.y - SHADOW_LOCAL_REACH) / tile)), 0);
+    const int last = min(int(ceil((texel.y + SHADOW_LOCAL_REACH) / tile)) - 1, int(SHADOW_TILES) - 1);
     for (int row = first; row <= last; ++row)
     {
         atomicOr(sMask[v * SHADOW_TILES + uint(row)], columns);

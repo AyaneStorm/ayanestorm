@@ -330,7 +330,7 @@ void markLocalReceivers(ViewRef view, vec3 relative, float radius)
             markTiles(shadows, v, vec2(size * 0.5), size, size / float(SHADOW_TILES));
             continue;
         }
-        markTiles(shadows, v, at.xy, radius / (shadow.lightDirection.w * (at.w - radius)) + SHADOW_RECEIVER_REACH, size / float(SHADOW_TILES));
+        markTiles(shadows, v, at.xy, radius / (shadow.lightDirection.w * (at.w - radius)) + SHADOW_LOCAL_REACH, size / float(SHADOW_TILES));
     }
 }
 

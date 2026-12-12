@@ -354,6 +354,10 @@ const uint SHADOW_LAYERS = SHADOW_CASCADES + SHADOW_LOCAL_LAYERS;
 const uint MAX_LOCAL_SHADOWS = MAX_SHADOW_VIEWS - SHADOW_CASCADES;
 const uint SHADOW_LOCAL_CELLS = 8u;   // asrscene.h
 const float SHADOW_LOCAL_NEAR = 0.1;
+// Texels a local lookup reads around its point: asr_shadow_local()'s 2 texel box, its 1.5
+// texel normal offset, and one to spare. The sun's SHADOW_RECEIVER_REACH (39) marked nearly
+// a whole small square, so every avatar under a projector was drawn into it.
+const float SHADOW_LOCAL_REACH = 4.5;
 
 // Texels across a view's map: its square's, or a whole layer for a cascade.
 float shadowViewSize(ShadowView shadow, float layerSize)

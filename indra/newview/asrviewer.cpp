@@ -1020,6 +1020,8 @@ void ASRViewer::publishFrame(LLWindow* window)
     state.shadow.interval = llclamp(F32(shadowInterval()), 0.f, 1000.f);
     static LLCachedControl<F32> shadowDistance(gSavedSettings, "ASRendererShadowDistance", 128.f);
     state.shadow.distance = llclamp(F32(shadowDistance()), 4.f, 512.f);
+    static LLCachedControl<U32> projectorShadows(gSavedSettings, "ASRendererProjectorShadows", 4);
+    state.shadow.projectors = U32(projectorShadows()); // prepareLights() holds it to MAX_LOCAL_SHADOWS
     // Everything read from the viewer's world: see worldReady().
     if (worldReady())
     {

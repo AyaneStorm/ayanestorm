@@ -153,7 +153,7 @@ uint32_t wantedCells(const GpuLight& light, const SceneCamera3D& camera, uint32_
 // The projectors among `lights` (out.lights, sorted along the view) that get a map: by
 // importance, while the atlas has room. Sets their shadowView and shadowPlace.
 uint32_t placeShadows(LightShadowAtlas& atlas, uint32_t layerSize, const SceneCamera3D& camera, uint32_t height,
-                      const std::vector<Candidate>& candidates, const LightSet& set, GpuLights& out)
+                      const std::vector<Candidate>& candidates, const LightSet& set, GpuLights& out, uint32_t maxShadows)
 {
     if (atlas.layerSize != layerSize)
     {
@@ -171,9 +171,9 @@ uint32_t placeShadows(LightShadowAtlas& atlas, uint32_t layerSize, const SceneCa
     }
     std::sort(order.begin(), order.end(),
               [&candidates](uint32_t a, uint32_t b) { return candidates[a].importance > candidates[b].importance; });
-    if (order.size() > MAX_LOCAL_SHADOWS)
+    if (order.size() > maxShadows)
     {
-        order.resize(MAX_LOCAL_SHADOWS);
+        order.resize(maxShadows); // ASRendererProjectorShadows: each map redraws its avatars every frame
     }
 
     // Kept squares first, in their order, so their views keep their numbers; then new ones,
@@ -280,7 +280,7 @@ uint32_t placeShadows(LightShadowAtlas& atlas, uint32_t layerSize, const SceneCa
 } // namespace
 
 uint32_t prepareLights(const LightSet& set, const SceneCamera3D& camera, uint32_t limit, uint32_t width, uint32_t height,
-                       uint64_t masks, GpuLights& out, LightShadowAtlas* atlas, uint32_t layerSize)
+                       uint64_t masks, GpuLights& out, LightShadowAtlas* atlas, uint32_t layerSize, uint32_t maxShadows)
 {
     out.tilesX = lightTilesAcross(width);
     out.tilesY = lightTilesAcross(height);
@@ -356,9 +356,9 @@ uint32_t prepareLights(const LightSet& set, const SceneCamera3D& camera, uint32_
         }
     }
     out.count = kept;
-    if (atlas != nullptr && layerSize >= SHADOW_LOCAL_CELLS)
+    if (atlas != nullptr && layerSize >= SHADOW_LOCAL_CELLS && maxShadows != 0)
     {
-        out.shadowCount = placeShadows(*atlas, layerSize, camera, height, candidates, set, out);
+        out.shadowCount = placeShadows(*atlas, layerSize, camera, height, candidates, set, out, std::min(maxShadows, MAX_LOCAL_SHADOWS));
     }
     else if (atlas != nullptr)
     {

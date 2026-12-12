@@ -147,6 +147,7 @@ struct ShadowInput
     float interval = 30.f;        // ASRendererShadowInterval, milliseconds between shadow updates; 0 every frame
     float lodTexels = 2.f;        // ASRendererShadowLodTexels: GpuSceneView::shadowLodTexels
     float distance = 128.f;       // ASRendererShadowDistance, metres the cascades reach (at most the draw distance)
+    uint32_t projectors = 4;      // ASRendererProjectorShadows: shadowed projectors at most (detail 2), MAX_LOCAL_SHADOWS
 };
 
 // The presented frame, read back for tests (asrenderer_test --screenshot): 8-bit RGBA, top row

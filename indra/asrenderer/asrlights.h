@@ -132,6 +132,6 @@ struct LightShadowAtlas
 // the view and binned. Returns how many were kept. With `atlas` (shadows on, RenderShadowDetail
 // 2 and up) the most important projectors get a local shadow map, at most MAX_LOCAL_SHADOWS.
 uint32_t prepareLights(const LightSet& set, const SceneCamera3D& camera, uint32_t limit, uint32_t width, uint32_t height,
-                       uint64_t masks, GpuLights& out, LightShadowAtlas* atlas = nullptr, uint32_t layerSize = 0);
+                       uint64_t masks, GpuLights& out, LightShadowAtlas* atlas = nullptr, uint32_t layerSize = 0, uint32_t maxShadows = 4);
 
 } // namespace asr

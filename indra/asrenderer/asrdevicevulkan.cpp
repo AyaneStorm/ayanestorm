@@ -375,6 +375,7 @@ public:
         // RenderShadowDetail 0 keeps a 1 texel map: the set always names one.
         mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
         mShadowDetail = input.shadow.detail;
+        mProjectorShadows = input.shadow.projectors;
         mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
         mShadowLodTexels = input.shadow.lodTexels;
         mShadowDistance = input.shadow.distance;
@@ -4668,7 +4669,7 @@ private:
         // Projector shadows from RenderShadowDetail 2, as OpenGL's.
         const bool localShadows = mShadowCascades != 0 && mShadowDetail >= 2;
         mLightCount = prepareLights(mSceneStore.lights(),*mRecordCamera, mRecordSky.lightCount, mSceneExtent.width, mSceneExtent.height, mLightMasks.address,
-                                    *static_cast<GpuLights*>(mLightViews[slot].mapped), &mLightAtlas, localShadows ? mSunShadowSize : 0);
+                                    *static_cast<GpuLights*>(mLightViews[slot].mapped), &mLightAtlas, localShadows ? mSunShadowSize : 0, mProjectorShadows);
         const uint32_t localViews = static_cast<GpuLights*>(mLightViews[slot].mapped)->shadowCount;
         const uint32_t localDue = localViews == 0 ? 0u : (((1u << localViews) - 1u) << SHADOW_CASCADES);
         vmaFlushAllocation(mAllocator, mLightViews[slot].allocation, 0, sizeof(GpuLights));
@@ -5961,6 +5962,7 @@ private:
     std::chrono::steady_clock::time_point mCascadeDrawn[SHADOW_CASCADES]{}; // each cascade's last update
     uint32_t mShadowDue = (1u << SHADOW_CASCADES) - 1u; // GpuSceneView::shadowDue, this frame
     uint32_t mShadowDetail = 0;  // RenderShadowDetail: 2 and up casts projector shadows
+    uint32_t mProjectorShadows = 4; // ASRendererProjectorShadows
     LightShadowAtlas mLightAtlas; // the local maps' squares, kept between frames
     std::vector<float> mShadowGathered; // stale spheres since the last update
     bool mShadowGatheredRebake = false;
