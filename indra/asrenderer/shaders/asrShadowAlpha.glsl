@@ -19,7 +19,18 @@ layout(location = 2) flat in uint vary_texture;
 layout(location = 3) flat in vec2 vary_alpha;
 layout(location = 4) flat in uint vary_layer;
 
-const float SHADOW_BLENDED_CUTOFF = 0.5;
+// Blended casters, as OpenGL's shadowAlphaMaskF.glsl: nothing below 0.05, solid from 0.88. In
+// between OpenGL drops every other column (a half shadow at any alpha); here an ordered dither
+// keeps alpha's share of texels, which the shadow filter averages into a partial shadow (audit S5).
+const float SHADOW_BLENDED_NONE = 0.05;
+const float SHADOW_BLENDED_SOLID = 0.88;
+
+float shadowDither()
+{
+    const uvec2 p = uvec2(gl_FragCoord.xy) & 3u;
+    const uint bayer = ((p.x ^ p.y) & 1u) * 8u + (p.y & 1u) * 4u + (((p.x ^ p.y) >> 1) & 1u) * 2u + ((p.y >> 1) & 1u);
+    return (float(bayer) + 0.5) * (1.0 / 16.0);
+}
 
 void main()
 {
@@ -67,7 +78,7 @@ void main()
 
     // vary_alpha.y: masked, the texture alpha a shown texel reaches, as asrSceneMaskedF.glsl
     // tests it (past 1: never shown, 0: always); negative, blended, whose texture alpha times
-    // the colour's (vary_alpha.x) is cut at SHADOW_BLENDED_CUTOFF.
+    // the colour's (vary_alpha.x) is dithered between SHADOW_BLENDED_NONE and _SOLID.
     const float threshold = vary_alpha.y;
     if (threshold > 1.0)
     {
@@ -78,7 +89,16 @@ void main()
         return;
     }
     const float alpha = textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(sampler_index)]), vary_uv, uvDx * 0.5, uvDy * 0.5).a;
-    if (threshold < 0.0 ? alpha * vary_alpha.x < SHADOW_BLENDED_CUTOFF : alpha < threshold)
+    if (threshold < 0.0)
+    {
+        const float cover = alpha * vary_alpha.x;
+        if (cover < SHADOW_BLENDED_NONE ||
+            (cover < SHADOW_BLENDED_SOLID && cover < mix(SHADOW_BLENDED_NONE, SHADOW_BLENDED_SOLID, shadowDither())))
+        {
+            discard;
+        }
+    }
+    else if (alpha < threshold)
     {
         discard;
     }

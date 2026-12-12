@@ -6,6 +6,15 @@
 
 Fixed on 12 December 2026: R1, S3, S4 and the light-switch part of S2. asrenderer_test passes on Vulkan and Metal, and the viewer checks are pending. Each section says how its fix works.
 
+Later on 12 December 2026 (asrenderer_test passes on Vulkan and Metal, viewer checks pending):
+
+- **M1 fixed.** glTF faces carry `MATERIAL_FLAG_PBR`, metallic and roughness (the former `GpuMaterial::unused2`, same layout), the ORM map in `MATERIAL_MAP_SPECULAR` and the glTF normal map, each with its own transform. `LegacySurface` gains `pbr`, `metallic` and `roughness`. Lit glTF uses GGX with Smith visibility for the sun, moon and local lights (`surfaceHighlight()`), albedo times one minus metallic (`surfaceAlbedo()`), and the probe reflection at its roughness weighted by Karis' split-sum fit. ORM red scales the ambient occlusion. Resolve and Mac OIT share it. Probe captures still light glTF as diffuse (R4).
+- **S5 changed.** Blended casters follow OpenGL's thresholds (none below 0.05, solid from 0.88). In between, a 4×4 ordered dither keeps alpha's share of shadow texels in place of OpenGL's fixed half, and the filter averages it.
+- **M3 checked, no change.** OpenGL also reads the specular colour and environment only with a specular map (`llvovolume.cpp` registerFace), and draws alpha-pass faces with the blend shader mask, so alpha is coverage there, as in Mac OIT.
+- **S8 checked, no change.** Moving views are redrawn every frame, and the pool grows from the overflowing frame's demand, so a left-out moving view lasts one or two frames after an arrival. Near cascades are admitted first.
+- **S1, sun and moon:** no change. The moon casts once the sun's disc is below the horizon. While the sun is up, the moon's unshadowed light is far below what can be seen.
+- **M2 deferred.** Triplanar terrain in 64² probe faces would not show. Per-layer PBR terrain is a feature of its own.
+
 | Priority | Finding | First action |
 |---|---|---|
 | P1 | M1. glTF faces lose their PBR response in both opaque and blended lighting. | Carry the complete material through the viewer, scene store and both shading paths. |
