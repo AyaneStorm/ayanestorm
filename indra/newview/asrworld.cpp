@@ -251,14 +251,14 @@ struct MaterialKey
 {
     F32 values[46];
     U32 planar;
-    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8
+    U32 lighting; // fullbright | emissive alpha << 1 | legacy bump << 2 | linear colour << 8 | glTF PBR << 9
     const LLViewerTexture* image;
     const LLViewerTexture* maps[asr::MATERIAL_EXTRA_MAPS];
     asr::TextureAnimDesc anim;
 
     bool operator==(const MaterialKey& other) const { return memcmp(this, &other, sizeof(MaterialKey)) == 0; }
 };
-static_assert(sizeof(MaterialKey) == 272, "compared and hashed as bytes, so it has no padding");
+static_assert(sizeof(MaterialKey) == 280,"compared and hashed as bytes, so it has no padding");
 
 } // namespace
 
