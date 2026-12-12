@@ -2464,6 +2464,7 @@ private:
         VkPipeline outline = VK_NULL_HANDLE;    // fullscreen, from the mask
         VkPipeline depthCopy = VK_NULL_HANDLE;  // fullscreen: the scene depth into the UI depth
         GpuBuffer selectionList;                // written by the early cull
+        bool selectionRefused = false;          // the budget refused its growth: logged once
         MappedBuffer hudViews[FRAMES_IN_FLIGHT];
         MappedBuffer hudLists[FRAMES_IN_FLIGHT];
         std::vector<GpuListEntry> hudEntries;
@@ -2536,13 +2537,39 @@ private:
         {
             view.selectionEnd = 0; // the cull adds nothing
         }
-        if (view.selectionEnd != 0 && mOverlay.selectionList.size < uint64_t(view.selectionEnd) * sizeof(GpuListEntry))
+        const uint64_t needed = uint64_t(view.selectionEnd) * sizeof(GpuListEntry);
+        if (view.selectionEnd != 0 && mOverlay.selectionList.size < needed)
         {
-            destroyBufferObject(mOverlay.selectionList, MemoryCategory::RenderTargets);
-            const uint64_t bytes = uint64_t(view.selectionEnd) * 2 * sizeof(GpuListEntry); // room to grow
-            if (!createBufferObject(mOverlay.selectionList, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "selection list", MemoryCategory::RenderTargets))
+            // Optional: the selection never takes the viewer down. Room to grow when the
+            // budget has it, else the exact size, else no outlines this frame and a retry
+            // next frame. The old list stays until the new one exists.
+            uint64_t bytes = needed * 2;
+            if (!mMemoryBudget.reserve(MemoryCategory::RenderTargets, bytes))
             {
-                return false;
+                bytes = mMemoryBudget.reserve(MemoryCategory::RenderTargets, needed) ? needed : 0;
+            }
+            if (bytes != 0)
+            {
+                mMemoryBudget.release(MemoryCategory::RenderTargets, bytes); // createBufferObject reserves it
+                GpuBuffer grown;
+                if (!createBufferObject(grown, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "selection list", MemoryCategory::RenderTargets))
+                {
+                    return false; // a device error, not the budget
+                }
+                destroyBufferObject(mOverlay.selectionList, MemoryCategory::RenderTargets);
+                mOverlay.selectionList = grown;
+                mOverlay.selectionRefused = false;
+            }
+            else
+            {
+                if (!mOverlay.selectionRefused)
+                {
+                    fprintf(stderr, "asrenderer: selection list of %llu KB refused by the memory budget, outlines paused\n",
+                            (unsigned long long)(needed / 1024));
+                }
+                mOverlay.selectionRefused = true;
+                mOverlay.sceneMask = false;
+                view.selectionEnd = 0; // the cull adds nothing
             }
         }
         view.selection = mOverlay.selectionList.address;

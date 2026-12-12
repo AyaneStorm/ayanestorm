@@ -40,6 +40,7 @@
  *                   [--size W H]         window size (default 1280 720)
  *                   [--keep-size]        skip the resize during the run, for speed readings
  *                   [--memory-cap-mb N]  lower the video memory budget
+ *                   [--deny-selection]  --overlay with the budget full for 3 s
  *                   [--validate]         turn on the Vulkan validation layers
  *                   [--vsync]            wait for the display
  *                   [--shaders DIR]      compiled shader folder
@@ -112,6 +113,7 @@ namespace
 
 using Clock = std::chrono::steady_clock;
 bool sOverlays = false; // --overlay
+bool sDenySelection = false; // --deny-selection
 asr::SkyInput sSky = asr::earthSky(); // --sky
 float sFarClip = 0.f; // --far: the draw distance, metres; 0 is no limit
 bool sSkyView = false; // --sky-view
@@ -3628,6 +3630,26 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             state.tone = sTone;
             state.anisotropy = sAnisotropy;
             state.audit = audit;
+            if (sDenySelection)
+            {
+                // A whole budget held for 3 s: the selection list's growth is refused, the
+                // renderer goes on without outlines, and they return once it is released.
+                static uint64_t held = 0;
+                asr::MemoryBudget& budget = device->memoryBudget();
+                const bool deny = secondsSince(sceneStart) < 3.0;
+                if (deny && held == 0 && budget.budget() != 0)
+                {
+                    held = budget.budget();
+                    budget.reserveAnyway(asr::MemoryCategory::UI, held);
+                    printf("deny-selection: budget full\n");
+                }
+                else if (!deny && held != 0)
+                {
+                    budget.release(asr::MemoryCategory::UI, held);
+                    held = 0;
+                    printf("deny-selection: budget released\n");
+                }
+            }
             if (sOverlays)
             {
                 // SELECTION_COLOR_* order: face tint, highlight child and root, child, root,
@@ -4391,6 +4413,11 @@ int main(int argc, char** argv)
         else if (arg == "--overlay")
         {
             sOverlays = true; // selections and HUDs, see TestCity::showOverlays()
+        }
+        else if (arg == "--deny-selection")
+        {
+            sOverlays = true;
+            sDenySelection = true; // the selection list refused by the budget for 3 s
         }
         else if (arg == "--audit")
         {

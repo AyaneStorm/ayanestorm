@@ -1730,6 +1730,7 @@ private:
         id<MTLDepthStencilState> hudOpaqueDepth = nil;
         id<MTLDepthStencilState> hudBlendedDepth = nil;
         id<MTLBuffer> selectionList = nil;           // written by the early cull
+        bool selectionRefused = false;               // the budget refused its growth: logged once
         id<MTLBuffer> hudViews[FRAMES_IN_FLIGHT] = {};
         id<MTLBuffer> hudLists[FRAMES_IN_FLIGHT] = {};
         std::vector<GpuListEntry> hudEntries;
@@ -1812,9 +1813,43 @@ private:
         {
             view.selectionEnd = 0; // the cull adds nothing
         }
-        else if (!growList(mOverlay.selectionList, uint64_t(view.selectionEnd) * 2 * sizeof(GpuListEntry), "selection list")) // room to grow
+        else if (!mOverlay.selectionList || mOverlay.selectionList.length < uint64_t(view.selectionEnd) * sizeof(GpuListEntry))
         {
-            return false;
+            // Optional: the selection never takes the viewer down. Room to grow when the
+            // budget has it, else the exact size, else no outlines this frame and a retry
+            // next frame. The old list stays until the new one exists.
+            const uint64_t needed = uint64_t(view.selectionEnd) * sizeof(GpuListEntry);
+            uint64_t bytes = needed * 2;
+            if (!mMemoryBudget.reserve(MemoryCategory::RenderTargets, bytes))
+            {
+                bytes = mMemoryBudget.reserve(MemoryCategory::RenderTargets, needed) ? needed : 0;
+            }
+            if (bytes != 0)
+            {
+                mMemoryBudget.release(MemoryCategory::RenderTargets, bytes); // createSceneBuffer reserves it
+                id<MTLBuffer> grown = createSceneBuffer(bytes, MemoryCategory::RenderTargets, "selection list");
+                if (!grown)
+                {
+                    return false; // a device error, not the budget
+                }
+                if (mOverlay.selectionList)
+                {
+                    mRetiredBuffers.push_back({ mOverlay.selectionList, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
+                }
+                mOverlay.selectionList = grown;
+                mOverlay.selectionRefused = false;
+            }
+            else
+            {
+                if (!mOverlay.selectionRefused)
+                {
+                    fprintf(stderr, "asrenderer: selection list of %llu KB refused by the memory budget, outlines paused\n",
+                            (unsigned long long)(needed / 1024));
+                }
+                mOverlay.selectionRefused = true;
+                mOverlay.sceneMask = false;
+                view.selectionEnd = 0; // the cull adds nothing
+            }
         }
         view.selection = mOverlay.sceneMask ? addressOf(mOverlay.selectionList) : 0;
         view.hiddenSelections = input.hiddenSelections ? 1 : 0;
