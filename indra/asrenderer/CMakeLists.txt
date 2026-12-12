@@ -18,7 +18,7 @@ set(ASR_SHADER_OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 
 # --- Portable code, built on every platform. ---------------------------------
 find_package(Threads REQUIRED)
-add_library(asrenderer STATIC asratmosphere.cpp asrcullstats.cpp asrframegraph.cpp asrmemorybudget.cpp asrprobes.cpp asrrenderthread.cpp asrscene.cpp asrscenefile.cpp
+add_library(asrenderer STATIC asratmosphere.cpp asrcullstats.cpp asrframegraph.cpp asrlights.cpp asrmemorybudget.cpp asrprobes.cpp asrrenderthread.cpp asrscene.cpp asrscenefile.cpp
     asrscenegraph.cpp asrscenestore.cpp asrscenestorememory.cpp asrjointpose.cpp asrtexturefeedback.cpp asrtexturequeue.cpp asruilist.cpp)
 target_include_directories(asrenderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(asrenderer PUBLIC Threads::Threads)
@@ -103,7 +103,7 @@ foreach(shader asrTestTriangleV asrTestTriangleF asrUIV asrUIF asrSceneCullC asr
         asrSkyStarsV asrSkyStarsF asrSceneBloomC
         asrShadowFitC asrShadowV asrShadowMaskedV asrShadowMaskedF asrShadowShiftV asrShadowShiftF asrShadowReceiversC asrShadowDemandC
         asrContactSetupC asrContactShadowsC asrSunShadowBlurC asrAmbientOcclusionC
-        asrProbeCullC asrProbeV asrProbeF asrProbeLightC)
+        asrProbeCullC asrProbeV asrProbeF asrProbeLightC asrLightTilesC)
     asr_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl ASR_SHADER_OUTPUTS)
 endforeach()
 # The contact shadow pass's two programs share its work list; the resolve, its range.
@@ -115,6 +115,11 @@ endforeach()
 foreach(shader asrProbeCullC asrProbeV asrProbeLightC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSceneMacOITColorF)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrProbes.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrProbeLighting.glsl)
+endforeach()
+# Local lights: binned by their pass, read by all surface shading.
+foreach(shader asrLightTilesC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSceneMacOITColorF)
+    add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrLights.glsl)
 endforeach()
 add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrProbeLightC.spv APPEND
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneLighting.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrAtmosphere.glsl)

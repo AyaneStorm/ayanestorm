@@ -72,7 +72,6 @@ ASFloaterMyLights::ASFloaterMyLights(const LLSD& key)
     mFalloffSlider(nullptr),
     mColorSwatch(nullptr),
     mMasterEnabledCheck(nullptr),
-    mRenderBackendCombo(nullptr),
     mBackgroundCombo(nullptr),
     mBackgroundColorSwatch(nullptr),
     mShowOtherAvatarsCheck(nullptr),
@@ -101,7 +100,6 @@ bool ASFloaterMyLights::postBuild()
     mFalloffSlider = getChild<LLUICtrl>("as_light_falloff");
     mColorSwatch = getChild<LLColorSwatchCtrl>("as_light_color");
     mMasterEnabledCheck = getChild<LLCheckBoxCtrl>("as_light_master_enabled");
-    mRenderBackendCombo = getChild<LLComboBox>("as_light_render_backend");
     mBackgroundCombo = getChild<LLComboBox>("as_light_background");
     mBackgroundColorSwatch = getChild<LLColorSwatchCtrl>("as_light_background_color");
     mShowOtherAvatarsCheck = getChild<LLCheckBoxCtrl>("as_light_show_other_avatars");
@@ -129,7 +127,6 @@ bool ASFloaterMyLights::postBuild()
     getChild<LLUICtrl>("as_light_preset_back")->setCommitCallback([this](LLUICtrl*, const LLSD&) { onPresetBack(); });
 
     mMasterEnabledCheck->setCommitCallback([this](LLUICtrl*, const LLSD&) { onMasterEnabledChanged(); });
-    mRenderBackendCombo->setCommitCallback([this](LLUICtrl*, const LLSD&) { onRenderBackendChanged(); });
     mBackgroundCombo->setCommitCallback([this](LLUICtrl*, const LLSD&) { onBackgroundModeChanged(); });
     mBackgroundColorSwatch->setCommitCallback([this](LLUICtrl*, const LLSD&) { onBackgroundColorChanged(); });
     mShowOtherAvatarsCheck->setCommitCallback([this](LLUICtrl*, const LLSD&) { onShowOtherAvatarsChanged(); });
@@ -144,9 +141,6 @@ bool ASFloaterMyLights::postBuild()
     mBeaconCheck->setValue(gSavedSettings.getBOOL("ASRenderLightBeacon"));
     mMasterEnabled = gSavedSettings.getBOOL("ASLightRigMasterEnabled");
     mMasterEnabledCheck->setValue(mMasterEnabled);
-    mRenderBackendCombo->setValue(gSavedSettings.getString("ASLightRigRenderBackend"));
-    // Eye-specular masking lives in the direct shader path only.
-    getChild<LLUICtrl>("as_light_no_eye_specular")->setEnabled(ASLightRigRenderer::usesShaderBackend());
     mShowOtherAvatarsCheck->setValue(gSavedSettings.getBOOL("ASLightRigShowOtherAvatars"));
 
     setControlsEnabled(false);
@@ -170,10 +164,6 @@ void ASFloaterMyLights::onClose(bool app_quitting)
     {
         saveLightsToFile(getAutosaveFilename());
 
-        for (auto& rig : mLights)
-        {
-            rig->destroy();
-        }
         mLights.clear();
         mSelectedLightId.setNull();
         rebuildList();
@@ -220,8 +210,7 @@ void ASFloaterMyLights::renderAllLightBeacons()
     gGL.begin(LLRender::LINES);
     for (const auto& rig : self->mLights)
     {
-        if ((!rig->isCreated() && !ASLightRigRenderer::usesShaderBackend()) ||
-            !rig->isEnabled())
+        if (!rig->isEnabled())
         {
             continue;
         }
@@ -277,25 +266,6 @@ void ASFloaterMyLights::updateLights()
         }
     }
     ASLightRigRenderer::setLights(shader_lights);
-
-    // Keep ASBackgroundIsolate's exempt-object set current -- cheap (a
-    // small set copy) and simplest way to handle lights being added/
-    // removed/enabled while isolate mode is active, without a separate
-    // change-notification path.
-    ASBackgroundIsolate::setLightRigIds(getLightRigObjectIds());
-}
-
-std::set<LLUUID> ASFloaterMyLights::getLightRigObjectIds() const
-{
-    std::set<LLUUID> ids;
-    for (const auto& rig : mLights)
-    {
-        if (rig->isCreated())
-        {
-            ids.insert(rig->getObjectId());
-        }
-    }
-    return ids;
 }
 
 //
@@ -307,7 +277,6 @@ void ASFloaterMyLights::onAddLight()
     auto rig = std::make_unique<ASLightRig>();
     rig->mName = llformat("Light %d", (int)mLights.size() + 1);
     rig->setEnabled(mMasterEnabled);
-    rig->create();
 
     LLSD row;
     row["columns"][0]["column"] = "name";
@@ -336,7 +305,6 @@ void ASFloaterMyLights::onDeleteLight()
         [&id](const std::unique_ptr<ASLightRig>& rig) { return rig->mId == id; });
     if (it != mLights.end())
     {
-        (*it)->destroy();
         mLights.erase(it);
     }
 
@@ -492,7 +460,6 @@ void ASFloaterMyLights::onIntensityChanged()
     ASLightRig* rig = getSelectedLight();
     if (!rig) return;
     rig->mIntensity = (F32)mIntensitySlider->getValue().asReal();
-    rig->applyParams();
 }
 
 void ASFloaterMyLights::onRadiusChanged()
@@ -501,7 +468,6 @@ void ASFloaterMyLights::onRadiusChanged()
     ASLightRig* rig = getSelectedLight();
     if (!rig) return;
     rig->mRadius = (F32)mRadiusSlider->getValue().asReal();
-    rig->applyParams();
 }
 
 void ASFloaterMyLights::onFalloffChanged()
@@ -510,7 +476,6 @@ void ASFloaterMyLights::onFalloffChanged()
     ASLightRig* rig = getSelectedLight();
     if (!rig) return;
     rig->mFalloff = (F32)mFalloffSlider->getValue().asReal();
-    rig->applyParams();
 }
 
 void ASFloaterMyLights::onColorChanged()
@@ -519,7 +484,6 @@ void ASFloaterMyLights::onColorChanged()
     ASLightRig* rig = getSelectedLight();
     if (!rig) return;
     rig->mColor = LLColor3(mColorSwatch->get());
-    rig->applyParams();
 }
 
 void ASFloaterMyLights::onPresetHead()
@@ -572,13 +536,6 @@ void ASFloaterMyLights::onMasterEnabledChanged()
     }
 }
 
-void ASFloaterMyLights::onRenderBackendChanged()
-{
-    gSavedSettings.setString("ASLightRigRenderBackend", mRenderBackendCombo->getValue().asString());
-    getChild<LLUICtrl>("as_light_no_eye_specular")->setEnabled(ASLightRigRenderer::usesShaderBackend());
-    updateLights();
-}
-
 void ASFloaterMyLights::onBackgroundModeChanged()
 {
     const std::string mode = mBackgroundCombo->getSelectedItemLabel();
@@ -589,8 +546,6 @@ void ASFloaterMyLights::onBackgroundModeChanged()
         ASBackgroundIsolate::restoreAllHiddenDrawables();
         return;
     }
-
-    ASBackgroundIsolate::setLightRigIds(getLightRigObjectIds());
 
     LLColor4 color(0.f, 0.f, 0.f, 1.f);
     if (mode == "All White")
@@ -610,7 +565,6 @@ void ASFloaterMyLights::onBackgroundColorChanged()
     {
         return;
     }
-    ASBackgroundIsolate::setLightRigIds(getLightRigObjectIds());
     ASBackgroundIsolate::setActive(true, mBackgroundColorSwatch->get());
 }
 
@@ -700,10 +654,6 @@ void ASFloaterMyLights::loadLightsFromFile(const std::string& filename)
     LLSDSerialize::fromXMLDocument(data, file);
     file.close();
 
-    for (auto& rig : mLights)
-    {
-        rig->destroy();
-    }
     mLights.clear();
     mSelectedLightId.setNull();
 
@@ -712,7 +662,6 @@ void ASFloaterMyLights::loadLightsFromFile(const std::string& filename)
         auto rig = std::make_unique<ASLightRig>();
         rig->fromLLSD(*it);
         rig->setEnabled(mMasterEnabled);
-        rig->create();
         if (mSelectedLightId.isNull())
         {
             mSelectedLightId = rig->mId;

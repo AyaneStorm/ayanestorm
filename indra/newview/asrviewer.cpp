@@ -397,6 +397,8 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     static LLCachedControl<S32> probeDetail(gSavedSettings, "RenderReflectionProbeDetail", 1);
     static LLCachedControl<U32> probeCount(gSavedSettings, "RenderReflectionProbeCount", 256);
     sky.probeCount = probeLevel() > 0 && probeDetail() >= 0 ? probeCount() : 0;
+    static LLCachedControl<U32> lightCount(gSavedSettings, "RenderLocalLightCount", 256);
+    sky.lightCount = lightCount();
     sky.probeAutomatic = probeLevel() > 2;
     // Ambient occlusion: the visibility bitmask for every technique. 0, the default, is cheap
     // and leaves RenderGTAOQuality alone: the preferences hide that one then, at its highest.

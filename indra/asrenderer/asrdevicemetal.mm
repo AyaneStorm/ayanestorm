@@ -791,6 +791,11 @@ private:
             view = createSceneBuffer(sizeof(GpuProbes), MemoryCategory::Staging, "probe view", true);
             made = made && view;
         }
+        for (id<MTLBuffer> __strong& lights : mLightViews)
+        {
+            lights = createSceneBuffer(sizeof(GpuLights), MemoryCategory::Staging, "light view", true);
+            made = made && lights;
+        }
         MTLTextureDescriptor* atlas = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                                          width:PROBE_ATLAS_WIDTH height:PROBE_ATLAS_HEIGHT mipmapped:NO];
         atlas.storageMode = MTLStorageModePrivate;
@@ -1004,6 +1009,7 @@ private:
         mCullPipeline = createComputePipeline(shaderDir, "asrSceneCullC", error);
         mPyramidPipeline = createComputePipeline(shaderDir, "asrScenePyramidC", error);
         mClassifyPipeline = createComputePipeline(shaderDir, "asrSceneClassifyC", error);
+        mLightTilesPipeline = createComputePipeline(shaderDir, "asrLightTilesC", error);
         mResolvePipelines[0] = createComputePipeline(shaderDir, "asrSceneResolveSkyC", error);
         mResolvePipelines[1] = createComputePipeline(shaderDir, "asrSceneResolveSurfaceC", error);
         mResolvePipelines[2] = createComputePipeline(shaderDir, "asrSceneResolveTerrainC", error);
@@ -1033,7 +1039,7 @@ private:
         id<MTLFunction> maskedFragment = loadFunction(shaderDir, "asrSceneMaskedF", error);
         id<MTLFunction> compositeVertex = loadFunction(shaderDir, "asrSceneCompositeV", error);
         id<MTLFunction> compositeFragment = loadFunction(shaderDir, "asrSceneCompositeF", error);
-        if (!mCullPipeline || !mPyramidPipeline || !mClassifyPipeline || !mResolvePipelines[0] || !mResolvePipelines[1] || !mResolvePipelines[2] || !mSkinPipeline || !visibilityVertex || !visibilityFragment || !maskedVertex || !maskedFragment ||
+        if (!mCullPipeline || !mPyramidPipeline || !mClassifyPipeline || !mLightTilesPipeline || !mResolvePipelines[0] || !mResolvePipelines[1] || !mResolvePipelines[2] || !mSkinPipeline || !visibilityVertex || !visibilityFragment || !maskedVertex || !maskedFragment ||
             !compositeVertex || !compositeFragment)
         {
             return false;
@@ -2062,7 +2068,14 @@ private:
             mRetiredBuffers.push_back({ mResolveTiles, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
         }
         mResolveTiles = createSceneBuffer(resolveTilesBytes(width, height), MemoryCategory::RenderTargets, "resolve tiles", true);
-        return recreateOcclusionTargets() && mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mScenePyramid && mResolveTiles;
+        if (mLightMasks)
+        {
+            mRetiredBuffers.push_back({ mLightMasks, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
+        }
+        mLightMasks = createSceneBuffer(uint64_t(lightTilesAcross(width)) * lightTilesAcross(height) * LIGHT_WORDS * sizeof(uint32_t),
+                                        MemoryCategory::RenderTargets, "light tiles", true);
+        return recreateOcclusionTargets() && mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mScenePyramid && mResolveTiles &&
+               mLightMasks;
     }
 
     // Frames still running may read the old table, so it stays until they are done.
@@ -2234,6 +2247,9 @@ private:
         mSceneStore.probes().setLimits(mRecordSky.probeCount, mRecordSky.probeAutomatic);
         mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, addressOf(mProbeWork), *static_cast<GpuProbes*>(mProbeViews[slot].contents));
         view.probes = addressOf(mProbeViews[slot]);
+        mLightCount = prepareLights(mSceneStore.lights(), *mRecordCamera, mRecordSky.lightCount, mSceneWidth, mSceneHeight, addressOf(mLightMasks),
+                                    *static_cast<GpuLights*>(mLightViews[slot].contents));
+        view.lights = addressOf(mLightViews[slot]);
         fillShadowView(view, mShadowCascades, mShadowSize, mShadowDistance, addressOf(mShadowViews), addressOf(mShadowLists));
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
@@ -2654,6 +2670,22 @@ private:
         return true;
     }
 
+    bool passLightTiles()
+    {
+        if (mLightCount == 0)
+        {
+            return true; // the shaders read no mask without lights
+        }
+        id<MTLComputeCommandEncoder> tiles = beginCompute();
+        [tiles setComputePipelineState:mLightTilesPipeline];
+        [tiles setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        [tiles setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [tiles dispatchThreadgroups:MTLSizeMake(lightTilesAcross(mSceneWidth), lightTilesAcross(mSceneHeight), 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [tiles updateFence:mSceneFence];
+        [tiles endEncoding];
+        return true;
+    }
+
     bool passClassify()
     {
         // The dispatch counts start at 0.
@@ -2820,6 +2852,7 @@ private:
         mGraph.setBody(PassDrawLate, [this]() { return passDraw(mVisibilityTarget, offsetof(GpuSceneCounts, late), true, true); });
         mGraph.setBody(PassPyramidFinal, [this]() { return passPyramid(true); });
         mGraph.setBody(PassClassify, [this]() { return passClassify(); });
+        mGraph.setBody(PassLightTiles, [this]() { return passLightTiles(); });
         mGraph.setBody(PassSunShadow, [this]() { return passSunShadow(); });
         mGraph.setBody(PassSunShadowBlur, [this]() { return passSunShadowBlur(); });
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
@@ -4035,6 +4068,10 @@ private:
     id<MTLBuffer> mSceneCounts = nil;
     id<MTLBuffer> mScenePyramid = nil;
     id<MTLBuffer> mResolveTiles = nil; // GpuResolveTiles, sized with the scene
+    id<MTLBuffer> mLightMasks = nil;   // LightMasksRef: each screen tile's lights, sized with the scene
+    id<MTLBuffer> mLightViews[FRAMES_IN_FLIGHT] = {}; // GpuLights, per slot
+    id<MTLComputePipelineState> mLightTilesPipeline = nil;
+    uint32_t mLightCount = 0;          // lights kept this frame
     // Sun and moon shadows: see asrscene.h and the Vulkan device's members of the same names.
     id<MTLBuffer> mShadowLists = nil;
     id<MTLBuffer> mInstanceLods = nil; // GpuSceneView::instanceLods, then lodProposals and shadowReach

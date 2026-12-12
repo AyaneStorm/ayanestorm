@@ -18,6 +18,7 @@
  *                   [--closeup-hair OBJ RGBA] hair on that body: a mesh in metres, crown up, and its square texture as raw RGBA
  *                   [--step SECONDS]     scene time per frame, so --frames captures compare run to run
  *                   [--sun-elevation DEG] after --sky: its sun at this elevation
+ *                   [--light-crowd N] N local lights around the start, some projectors
  *                   [--sunrise FROM TO STEP DIR] after --sky: one run, the sun from FROM to TO
  *                                        degrees, DIR/sun+N.N.png every STEP (no resize)
  *                   [--moon-elevation DEG] after --sky: its moon at this elevation
@@ -126,6 +127,7 @@ bool sLookSun = false;  // --look-sun: level, towards the sun's azimuth
 bool sFixedCamera = false; // --camera EX EY EZ TX TY TZ: a still camera, eye then target
 float sFixedCameraValues[6]{};
 int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera starts
+uint32_t sLightCrowd = 0;  // --light-crowd N: N local lights around the start (TestCity)
 bool sContactTest = false; // --contact-test: small things on a platform 200 m up (TestCity)
 bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
 std::string sCloseupBody;  // the body OBJ (MakeHuman base mesh, e.g. anny/src/anny/data/mpfb2/3dobjs/base.obj)
@@ -3663,6 +3665,47 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             }
             device->scene().setProbes({ probe });
         }
+        if (sLightCrowd != 0)
+        {
+            // A grid of coloured point lights around the start, every eighth a projector
+            // shining down, the first two My Lights: see them at night (--sun-elevation -10).
+            asr::LightSet set;
+            const auto from = city->camera(0.f, 1280, 720);
+            const uint32_t across = uint32_t(std::ceil(std::sqrt(float(sLightCrowd))));
+            // Over the roofs ahead of the camera.
+            const float ahead[2] = { -from.viewRows[2][0], -from.viewRows[2][1] };
+            const float flat = std::max(std::sqrt(ahead[0] * ahead[0] + ahead[1] * ahead[1]), 1e-3f);
+            for (uint32_t i = 0; i < sLightCrowd; ++i)
+            {
+                asr::LightDesc light;
+                light.position[0] = from.position[0] + ahead[0] / flat * 150.f + (float(i % across) - across * 0.5f) * 12.f;
+                light.position[1] = from.position[1] + ahead[1] / flat * 150.f + (float(i / across) - across * 0.5f) * 12.f;
+                light.position[2] = 30.f;
+                light.radius = 12.f + 3.f * float(i % 5);
+                const float hue = float(i) * 0.618f;
+                for (int c = 0; c < 3; ++c)
+                {
+                    light.color[c] = 0.5f + 0.5f * std::cos(6.2831853f * (hue + float(c) / 3.f));
+                }
+                light.falloff = 0.5f;
+                light.flags = i < 2 ? asr::LIGHT_MINE : 0u;
+                if (i % 8 == 7)
+                {
+                    light.flags |= asr::LIGHT_PROJECTOR;
+                    const float x[3] = { 1.f, 0.f, 0.f }, y[3] = { 0.f, 1.f, 0.f }, z[3] = { 0.f, 0.f, 1.f }; // shines along -Z: down
+                    std::memcpy(light.axisX, x, sizeof(x));
+                    std::memcpy(light.axisY, y, sizeof(y));
+                    std::memcpy(light.axisZ, z, sizeof(z));
+                    light.scale[0] = light.scale[1] = light.scale[2] = 0.5f;
+                    light.fov = 1.2f;
+                    light.focus = 2.f;
+                    light.ambiance = 0.3f;
+                }
+                set.lights.push_back(light);
+            }
+            device->scene().setLights(std::move(set));
+            std::printf("light crowd: %u lights\n", sLightCrowd);
+        }
         city->skyView = sSkyView;
         city->calm = sCalm;
         if (sContactTest)
@@ -4123,6 +4166,10 @@ int main(int argc, char** argv)
         else if (arg == "--manual-probe" && i + 1 < argc)
         {
             sManualProbe = std::string(argv[++i]) == "box" ? 2 : 1;
+        }
+        else if (arg == "--light-crowd" && i + 1 < argc)
+        {
+            sLightCrowd = uint32_t(std::stoul(argv[++i]));
         }
         else if (arg == "--contact-test")
         {

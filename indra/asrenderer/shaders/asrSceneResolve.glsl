@@ -19,6 +19,7 @@ layout(set = 1, binding = 0, r32ui) uniform readonly uimage2D visibility;
 layout(set = 1, binding = 9, rgba16f) uniform writeonly image2D sceneColor;
 #include "asrAtmosphere.glsl"
 #include "asrSkyClouds.glsl"
+#define ASR_LOCAL_LIGHTS
 #include "asrSceneLighting.glsl"
 #include "asrShadow.glsl"
 
@@ -869,6 +870,7 @@ void main()
         }
     }
     findProbes(surfacePoint, surfaceNormal);
+    findLocalLights(vec2(pixel), surfacePoint);
 #ifndef RESOLVE_SHADOW
     gAmbientOcclusion = ambientOcclusion(pixel);
 #endif

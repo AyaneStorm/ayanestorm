@@ -31,6 +31,7 @@
 
 #include "v3color.h"
 #include "v3math.h"
+#include "v4math.h"
 
 class LLPipeline;
 
@@ -46,10 +47,15 @@ public:
         F32 falloff;
     };
 
-    static bool usesShaderBackend();
-
     // Replaces the small CPU-side snapshot consumed by the render pass.
     static void setLights(const std::vector<Light>& lights);
+
+    // The snapshot, for the new renderer (asrworld.cpp), which lights with it too.
+    static const std::vector<Light>& lights();
+
+    // "No eye highlights": the self avatar's eye joints, agent position and
+    // mask radius each, 0 when the mask is off. Up to 4.
+    static U32 eyeSpheres(LLVector4 spheres[4]);
 
     // Adds the snapshot through the viewer's stock deferred point-light
     // shaders. The caller already has the deferred light target bound.

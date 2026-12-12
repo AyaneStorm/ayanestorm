@@ -31,6 +31,7 @@ layout(set = 0, binding = 0) uniform texture2D textures[65536];
 layout(set = 0, binding = 1) uniform sampler samplers[4];
 #if MACOIT_PASS == 2
 #include "asrAtmosphere.glsl" // the air in front of each layer
+#define ASR_LOCAL_LIGHTS
 #include "asrSceneLighting.glsl"
 #include "asrShadow.glsl"
 #endif
@@ -227,6 +228,7 @@ void main()
         // Offset along the surface's own normal, before maps; fullbright shows no lit colour.
         const vec2 shadow = fullbright ? vec2(1.0) : sunMoonShadow(-vary_toCamera, normal, seen);
         findProbes(ViewRef(push.view).camera.xyz - vary_toCamera, normal);
+        findLocalLights(gl_FragCoord.xy, ViewRef(push.view).camera.xyz - vary_toCamera);
         vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0);
         vec4 specularSample = vec4(1.0);
         if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)

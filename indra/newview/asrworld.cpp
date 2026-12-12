@@ -27,6 +27,7 @@
 
 #include "asrworld.h"
 #include "asravatarbody.h"
+#include "aslightrigrenderer.h"
 #include "asravatarresidency.h"
 #include "asrskinweights.h"
 #include "asrtexturecache.h"
@@ -1318,6 +1319,16 @@ std::unordered_map<LLDrawable*, asr::ProbeVolume> sProbes;
 bool sProbesChanged = false;
 U32 sNextProbe = 0;
 
+// Objects that are local lights; their parameters are read live each frame (sendLights()).
+// A projector holds its image as a texture user, so the image keeps its slot.
+struct LightObject
+{
+    LLViewerTexture* image = nullptr;
+    TrackedTexture* texture = nullptr;
+};
+std::unordered_map<LLDrawable*, LightObject> sLightObjects;
+void forgetLight(LLDrawable* drawable);
+
 void dropObject(LLDrawable* drawable)
 {
     auto found = sObjects.find(drawable);
@@ -1331,6 +1342,7 @@ void dropObject(LLDrawable* drawable)
     releaseBinding(drawable, object);
     sAwaitingAvatar.erase(drawable);
     sProbesChanged = sProbes.erase(drawable) != 0 || sProbesChanged;
+    forgetLight(drawable);
     if (object.next)
     {
         releaseShape(object.next, drawable);
@@ -1709,6 +1721,116 @@ void sendProbes()
         }
         sScene->setProbes(std::move(probes));
     }
+}
+
+// An object that is a local light, or no longer is. HUD lights light nothing in the world.
+void followLight(LLDrawable* drawable, LLVOVolume* volume)
+{
+    if (!volume->getIsLight() || volume->isHUDAttachment())
+    {
+        forgetLight(drawable);
+        return;
+    }
+    sLightObjects.try_emplace(drawable);
+}
+
+void forgetLight(LLDrawable* drawable)
+{
+    auto found = sLightObjects.find(drawable);
+    if (found == sLightObjects.end())
+    {
+        return;
+    }
+    if (found->second.texture)
+    {
+        releaseTexture(found->second.texture, drawable, false);
+    }
+    sLightObjects.erase(found);
+}
+
+// Every local light, each frame, in render space: world lights as OpenGL takes them
+// (LLPipeline::renderDeferredLighting(), setupSpotLight()), then My Lights first in rank.
+void sendLights()
+{
+    asr::LightSet set;
+    set.lights.reserve(sLightObjects.size() + ASLightRigRenderer::lights().size());
+    for (auto& [drawable, entry] : sLightObjects)
+    {
+        LLVOVolume* volume = drawable->getVOVolume();
+        if (!volume || !volume->getIsLight())
+        {
+            continue;
+        }
+        asr::LightDesc light;
+        const LLVector3 position = drawable->getPositionAgent() + sRenderOrigin;
+        const LLColor3 color = volume->getLightLinearColor();
+        for (U32 i = 0; i < 3; ++i)
+        {
+            light.position[i] = position.mV[i];
+            light.color[i] = color.mV[i];
+        }
+        light.radius = volume->getLightRadius();
+        light.falloff = volume->getLightFalloff(1.f); // the renderer applies OpenGL's DEFERRED_LIGHT_FALLOFF
+        LLViewerTexture* image = volume->isLightSpotlight() ? volume->getLightTexture() : nullptr;
+        if (image != entry.image)
+        {
+            if (entry.texture)
+            {
+                releaseTexture(entry.texture, drawable, false);
+            }
+            entry.texture = image ? useTexture(image, drawable, false) : nullptr;
+            entry.image = image;
+        }
+        if (volume->isLightSpotlight())
+        {
+            light.flags |= asr::LIGHT_PROJECTOR;
+            const LLQuaternion rotation = volume->getRenderRotation();
+            const LLVector3 axes[3] = { LLVector3::x_axis * rotation, LLVector3::y_axis * rotation, LLVector3::z_axis * rotation };
+            const LLVector3 scale = volume->getScale();
+            const LLVector3 params = volume->getSpotLightParams();
+            for (U32 i = 0; i < 3; ++i)
+            {
+                light.axisX[i] = axes[0].mV[i];
+                light.axisY[i] = axes[1].mV[i];
+                light.axisZ[i] = axes[2].mV[i];
+                light.scale[i] = scale.mV[i];
+            }
+            light.fov = params.mV[0];
+            light.focus = params.mV[1];
+            light.ambiance = params.mV[2];
+            // OpenGL's white image until the projector's own has one.
+            light.texture = asr::uiTextureBits(entry.texture ? entry.texture->slot : 0, asr::UISampler::LinearWrap);
+        }
+        set.lights.push_back(light);
+    }
+
+    static LLCachedControl<bool> no_eye_specular(gSavedSettings, "ASLightRigNoEyeSpecular", false);
+    for (const ASLightRigRenderer::Light& mine : ASLightRigRenderer::lights())
+    {
+        asr::LightDesc light;
+        const LLVector3 position = mine.position_agent + sRenderOrigin;
+        const LLColor3 color = linearColor3(mine.color_srgb) * mine.intensity;
+        for (U32 i = 0; i < 3; ++i)
+        {
+            light.position[i] = position.mV[i];
+            light.color[i] = color.mV[i];
+        }
+        light.radius = mine.radius;
+        light.falloff = mine.falloff;
+        light.flags = asr::LIGHT_MINE | (no_eye_specular ? asr::LIGHT_NO_EYE_SPEC : 0u);
+        set.lights.push_back(light);
+    }
+    LLVector4 eyes[asr::LIGHT_EYES];
+    set.eyeCount = ASLightRigRenderer::eyeSpheres(eyes);
+    for (U32 i = 0; i < set.eyeCount; ++i)
+    {
+        for (U32 c = 0; c < 3; ++c)
+        {
+            set.eyes[i][c] = eyes[i].mV[c] + sRenderOrigin.mV[c];
+        }
+        set.eyes[i][3] = eyes[i].mV[VW];
+    }
+    sScene->setLights(std::move(set));
 }
 
 // Avatars. Each has one skeleton on the GPU, posed from the viewer's joints whenever they
@@ -2880,6 +3002,7 @@ void applyObject(LLDrawable* drawable)
     }
 
     followProbe(drawable, volume, *object.shape);
+    followLight(drawable, volume);
     wantMeshLods(object, volume);
     if (!object.shape->ready)
     {
@@ -2997,6 +3120,7 @@ void moveObject(LLDrawable* drawable)
         fillTransform(desc, drawable, volume, *object.shape);
         placeInStack(drawable, object, desc);
         followProbe(drawable, volume, *object.shape);
+        followLight(drawable, volume);
     }
     for (size_t i = 0; i < object.faces.size(); ++i)
     {
@@ -4878,6 +5002,7 @@ void ASRWorld::stop()
     sObjects.clear();
     sProbes.clear();
     sProbesChanged = false;
+    sLightObjects.clear(); // their textures go with sTextures below
     sAwaitingAvatar.clear();
     sSkeletons.clear();
     sAvatarResidency = {};
@@ -5374,6 +5499,7 @@ void ASRWorld::update()
         sMoved.clear();
     });
     sendProbes();
+    sendLights();
     timed(PART_TERRAIN, updateTerrain);
     publishCamera();
     timed(PART_AVATARS, updateSystemBodies);

@@ -2307,6 +2307,7 @@ void SceneStore::update(SceneQueue& queue, SceneChunks& chunks, uint64_t frame, 
     {
         mProbes.setVolumes(probes);
     }
+    queue.takeLights(mLights); // the last list stays until the viewer sends another
 
     // A take finishes before the next one starts, which keeps commands in order.
     if (!mTaking && mInstancesDone == mCommands.instances.size())

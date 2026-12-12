@@ -74,11 +74,6 @@ namespace ASBackgroundIsolate
     // Called by ASFloaterMyLights when isolate mode is turned on/off/recolored.
     void setActive(bool active, const LLColor4& color);
 
-    // Called by ASFloaterMyLights whenever its light-rig object list changes,
-    // so the live stateSort() allowlist check (below) always exempts exactly
-    // the currently-live light-rig objects, not a stale snapshot.
-    void setLightRigIds(const std::set<LLUUID>& ids);
-
     // Queried by other screen-space post effects (lens flare, vignette) that
     // must not draw over the solid isolate backdrop -- a lens flare "ghost"
     // or a vignette darkening the corners would both undermine the "only the

@@ -92,6 +92,7 @@ enum SceneResult : ResultId
     ResultSurfaceNormals,   // the opaque pixels' smooth normals, with ambient occlusion on
     ResultAmbientOcclusion, // the ambient's share reaching each opaque pixel, read by the resolve
     ResultAmbientOcclusionBlur, // its blur's pass along x
+    ResultLightTiles,       // a bit per local light for each screen tile (asrlights.h), read by all surface shading
     ResultCount
 };
 
@@ -139,6 +140,7 @@ enum ScenePass : PassId
     PassProbes,        // one probe captured when one is stale, and some lit again in turn
     PassContactShadows, // towards the light through the final depth, into the sun shadow mask
     PassClassify,     // the resolve's tiles by material kind
+    PassLightTiles,   // each screen tile's local lights
     PassSunShadow,     // the maps' shadow per opaque pixel, over the resolve's surface and terrain tiles
     PassSunShadowBlur, // the disc's grain blurred, along x then y
     PassAmbientOcclusion, // asrAmbientOcclusionC.glsl

@@ -27,28 +27,14 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "aslightrig.h"
-#include "aslightrigrenderer.h"
 
-#include "indra_constants.h"
 #include "llagent.h"
 #include "llvoavatarself.h"
-#include "llviewerobjectlist.h"
 #include "llviewerregion.h"
-#include "pipeline.h"
 #include "lljoint.h"
 #include "llquaternion.h"
 
-extern LLPipeline gPipeline;
 extern LLPointer<LLVOAvatarSelf> gAgentAvatarp;
-
-namespace
-{
-    // Tiny scale + fullbright alpha-0 face keeps the object a light source
-    // without a visible mesh -- no "invisiprim" primitive exists in this
-    // codebase, so a near-zero sphere is the pragmatic stand-in.
-    const F32 LIGHT_OBJECT_SCALE = 0.01f;
-
-}
 
 ASLightRig::ASLightRig()
 :   mId(LLUUID::generateNewID()),
@@ -66,89 +52,8 @@ ASLightRig::ASLightRig()
 {
 }
 
-ASLightRig::~ASLightRig()
-{
-    destroy();
-}
-
-void ASLightRig::create()
-{
-    if (ASLightRigRenderer::usesShaderBackend() ||
-        (isCreated() && !mObject->isDead()) || !gAgentAvatarp)
-    {
-        return;
-    }
-
-    // A viewer-local object can be killed with the region that owned it.
-    // Release that stale reference so teleport recovery can create a new one.
-    if (mObject.notNull())
-    {
-        mObject = nullptr;
-    }
-
-    LLViewerRegion* region = gAgent.getRegion();
-    if (!region)
-    {
-        return;
-    }
-
-    LLVOVolume* vobjp = static_cast<LLVOVolume*>(
-        gObjectList.createObjectViewer(LL_PCODE_VOLUME, region));
-    if (!vobjp)
-    {
-        return;
-    }
-
-    LLVolumeParams volume_params;
-    volume_params.setType(LL_PCODE_PROFILE_CIRCLE_HALF, LL_PCODE_PATH_CIRCLE);
-    volume_params.setBeginAndEndS(0.f, 1.f);
-    volume_params.setBeginAndEndT(0.f, 1.f);
-    volume_params.setRatio(1.f, 1.f);
-    volume_params.setShear(0.f, 0.f);
-    vobjp->setVolume(volume_params, 0);
-    vobjp->setScale(LLVector3(LIGHT_OBJECT_SCALE, LIGHT_OBJECT_SCALE, LIGHT_OBJECT_SCALE), false);
-    vobjp->setPositionAgent(gAgentAvatarp->getPositionAgent());
-
-    // IMG_INVISIBLE is an alpha-only (GL_ALPHA) texture, which routes this
-    // face to the true non-rendering PASS_INVISIBLE draw pass -- a fullbright
-    // alpha-0 face is not sufficient (LLFace::mFaceColor, which actually
-    // gates the invisible-alpha pass, is never touched by ordinary prim
-    // texture-entry alpha) and remains visible, including in snapshots.
-    vobjp->setTETexture(0, IMG_INVISIBLE);
-
-    // This object was never rezzed through the server (local id stays 0), so
-    // a right-click "Delete" would send a DeRezObject the region silently
-    // ignores -- the prim would keep existing as an orphaned "ghost" light
-    // while the user believes it's gone. Prevent mouse selection entirely,
-    // matching how other purely-viewer-local objects (LLVOWater, LLVOSky,
-    // LLVOPartGroup) opt out of picking.
-    vobjp->mbCanSelect = false;
-
-    gPipeline.createObject(vobjp);
-
-    mObject = vobjp;
-
-    mObject->setIsLight(mEnabled);
-    applyParams();
-    updateTransform();
-}
-
-void ASLightRig::destroy()
-{
-    if (mObject.notNull())
-    {
-        mObject->markDead();
-        mObject = nullptr;
-    }
-}
-
 void ASLightRig::updateTransform()
 {
-    if (ASLightRigRenderer::usesShaderBackend() && mObject.notNull())
-    {
-        destroy();
-    }
-
     if (!mEnabled || !gAgentAvatarp)
     {
         return;
@@ -180,24 +85,6 @@ void ASLightRig::updateTransform()
     offset.rotVec(joint_rot);
 
     mPositionAgent = joint_pos + offset;
-
-    if (ASLightRigRenderer::usesShaderBackend())
-    {
-        return;
-    }
-
-    // Viewer-local objects retain their creation region. Teleports can kill
-    // the old object, and merely moving a surviving old-region object uses
-    // the wrong region-to-agent transform. Recreate it in the settled agent
-    // region so the light resumes following the avatar.
-    if (mObject.isNull() || mObject->isDead() || mObject->getRegion() != region)
-    {
-        destroy();
-        create();
-        return;
-    }
-
-    mObject->setPositionAgent(mPositionAgent);
 }
 
 LLVector3 ASLightRig::getObjectPositionAgent() const
@@ -205,31 +92,9 @@ LLVector3 ASLightRig::getObjectPositionAgent() const
     return mPositionAgent;
 }
 
-LLUUID ASLightRig::getObjectId() const
-{
-    return mObject.notNull() ? mObject->getID() : LLUUID::null;
-}
-
-void ASLightRig::applyParams()
-{
-    if (mObject.isNull())
-    {
-        return;
-    }
-
-    mObject->setLightSRGBColor(mColor);
-    mObject->setLightIntensity(mIntensity);
-    mObject->setLightRadius(mRadius);
-    mObject->setLightFalloff(mFalloff);
-}
-
 void ASLightRig::setEnabled(bool enabled)
 {
     mEnabled = enabled;
-    if (mObject.notNull())
-    {
-        mObject->setIsLight(mEnabled);
-    }
 }
 
 LLSD ASLightRig::toLLSD() const

@@ -1565,7 +1565,8 @@ private:
         mCullPipeline = createComputePipeline("asrSceneCullC", error);
         mPyramidPipeline = mCullPipeline ? createComputePipeline("asrScenePyramidC", error) : VK_NULL_HANDLE;
         mClassifyPipeline = mPyramidPipeline ? createComputePipeline("asrSceneClassifyC", error) : VK_NULL_HANDLE;
-        mResolvePipelines[0] = mClassifyPipeline ? createComputePipeline("asrSceneResolveSkyC", error) : VK_NULL_HANDLE;
+        mLightTilesPipeline = mClassifyPipeline ? createComputePipeline("asrLightTilesC", error) : VK_NULL_HANDLE;
+        mResolvePipelines[0] = mLightTilesPipeline ? createComputePipeline("asrSceneResolveSkyC", error) : VK_NULL_HANDLE;
         mResolvePipelines[1] = mResolvePipelines[0] ? createComputePipeline("asrSceneResolveSurfaceC", error) : VK_NULL_HANDLE;
         mResolvePipelines[2] = mResolvePipelines[1] ? createComputePipeline("asrSceneResolveTerrainC", error) : VK_NULL_HANDLE;
         static_assert(RESOLVE_KINDS == 3, "a pipeline per kind");
@@ -1713,7 +1714,8 @@ private:
             !createBufferObject(mShadowViews, sizeof(GpuShadowViews), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "shadow views",
                                 MemoryCategory::Shadows, true) ||
             !createBufferObject(mContactShadows, CONTACT_SHADOWS_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-                                "contact shadows", MemoryCategory::Shadows, true))
+                                "contact shadows", MemoryCategory::Shadows, true) ||
+            !createLightViews())
         {
             return false;
         }
@@ -2061,6 +2063,10 @@ private:
         destroySunShadow();
         destroyBufferObject(mShadowViews, MemoryCategory::Shadows);
         destroyBufferObject(mContactShadows, MemoryCategory::Shadows);
+        for (MappedBuffer& lights : mLightViews)
+        {
+            destroyBuffer(lights, MemoryCategory::Staging);
+        }
         destroyBufferObject(mShadowLists, MemoryCategory::Geometry);
         destroyBufferObject(mInstanceLods, MemoryCategory::Geometry);
         for (MappedBuffer& spheres : mShadowDirty)
@@ -2163,6 +2169,7 @@ private:
         destroyMacOITTargets();
         destroyBufferObject(mScenePyramid, MemoryCategory::RenderTargets);
         destroyBufferObject(mResolveTiles, MemoryCategory::RenderTargets);
+        destroyBufferObject(mLightMasks, MemoryCategory::RenderTargets);
         for (bool& written : mAuditWritten)
         {
             written = false;
@@ -2192,7 +2199,9 @@ private:
         if (!createBufferObject(mScenePyramid, pyramidBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "depth pyramid", MemoryCategory::RenderTargets, true) ||
             !createBufferObject(mResolveTiles, resolveTilesBytes(mSceneExtent.width, mSceneExtent.height),
                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, "resolve tiles",
-                                MemoryCategory::RenderTargets, true))
+                                MemoryCategory::RenderTargets, true) ||
+            !createBufferObject(mLightMasks, uint64_t(lightTilesAcross(mSceneExtent.width)) * lightTilesAcross(mSceneExtent.height) * LIGHT_WORDS * sizeof(uint32_t),
+                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "light tiles", MemoryCategory::RenderTargets, true))
         {
             return false;
         }
@@ -3130,6 +3139,7 @@ private:
         destroyBufferObject(mTextureFeedback);
         destroyBufferObject(mScenePyramid, MemoryCategory::RenderTargets);
         destroyBufferObject(mResolveTiles, MemoryCategory::RenderTargets);
+        destroyBufferObject(mLightMasks, MemoryCategory::RenderTargets);
         destroyBuffer(mSceneCountsTemplate, MemoryCategory::Staging);
         for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i)
         {
@@ -3160,7 +3170,7 @@ private:
         destroyProbes();
         destroySky();
         destroyOverlay();
-        for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mResolvePipelines[0],
+        for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
                                      mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
                                      mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
@@ -3315,6 +3325,20 @@ private:
         }
         buffer.mapped = info.pMappedData;
         buffer.size = size;
+        return true;
+    }
+
+    // The frame's local lights (GpuLights), written by the CPU, one per frame in flight.
+    bool createLightViews()
+    {
+        for (MappedBuffer& lights : mLightViews)
+        {
+            if (!growBuffer(lights, sizeof(GpuLights), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                            MemoryCategory::Staging, "light view"))
+            {
+                return false;
+            }
+        }
         return true;
     }
 
@@ -4647,6 +4671,11 @@ private:
         vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
         address.buffer = mProbeViews[slot].buffer;
         view.probes = vkGetBufferDeviceAddress(mDevice, &address);
+        mLightCount = prepareLights(mSceneStore.lights(),*mRecordCamera, mRecordSky.lightCount, mSceneExtent.width, mSceneExtent.height, mLightMasks.address,
+                                    *static_cast<GpuLights*>(mLightViews[slot].mapped));
+        vmaFlushAllocation(mAllocator, mLightViews[slot].allocation, 0, sizeof(GpuLights));
+        address.buffer = mLightViews[slot].buffer;
+        view.lights = vkGetBufferDeviceAddress(mDevice, &address);
         fillShadowView(view, mShadowCascades, mSunShadowSize, mShadowDistance, mShadowViews.address, mShadowLists.address);
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
@@ -5057,6 +5086,21 @@ private:
         return true;
     }
 
+    bool passLightTiles()
+    {
+        if (mLightCount == 0)
+        {
+            return true; // the shaders read no mask without lights
+        }
+        VkCommandBuffer commands = mRecordCommands;
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mLightTilesPipeline);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        pushScene(commands);
+        vkCmdDispatch(commands, lightTilesAcross(mSceneExtent.width), lightTilesAcross(mSceneExtent.height), 1);
+        return true;
+    }
+
     bool passReadFeedback()
     {
         const VkBufferCopy readback{ 0, 0, FEEDBACK_BYTES };
@@ -5184,6 +5228,7 @@ private:
             return true;
         });
         mGraph.setBody(PassClassify, [this]() { return passClassify(); });
+        mGraph.setBody(PassLightTiles, [this]() { return passLightTiles(); });
         mGraph.setBody(PassSunShadow, [this]() { return passSunShadow(); });
         mGraph.setBody(PassSunShadowBlur, [this]() { return passSunShadowBlur(); });
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
@@ -5931,6 +5976,10 @@ private:
     VkPipeline mVisibilityPipeline = VK_NULL_HANDLE;
     VkPipeline mMaskedPipeline = VK_NULL_HANDLE;
     VkPipeline mClassifyPipeline = VK_NULL_HANDLE;
+    VkPipeline mLightTilesPipeline = VK_NULL_HANDLE;
+    GpuBuffer mLightMasks;                       // LightMasksRef: each screen tile's lights
+    MappedBuffer mLightViews[FRAMES_IN_FLIGHT];  // GpuLights, per slot
+    uint32_t mLightCount = 0;                    // lights kept this frame
     VkPipeline mResolvePipelines[RESOLVE_KINDS] = {}; // RESOLVE_KIND_*
     VkPipeline mSkinPipeline = VK_NULL_HANDLE;
     int8_t mR8SrgbBlits = -1; // see r8SrgbBlits()

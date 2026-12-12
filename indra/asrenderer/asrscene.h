@@ -36,6 +36,7 @@
 #pragma once
 
 #include "asrprobes.h"
+#include "asrlights.h"
 
 #include <chrono>
 #include <cstddef>
@@ -938,7 +939,7 @@ struct GpuSceneView
     float aoPower;
     float aoThickness;
     uint32_t aoLayout;        // SkyInput::aoLayout(): 0 with it off
-    uint32_t viewPad2[2];     // the atmosphere after the view stays 16-byte aligned
+    uint64_t lights;          // GpuLights (asrlights.h); the atmosphere after the view stays 16-byte aligned
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).
@@ -1329,9 +1330,13 @@ public:
     // Every manual reflection probe there is, replacing those set before.
     void setProbes(std::vector<ProbeVolume>&& probes);
 
+    // Every local light there is this frame, My Lights included, replacing those set before.
+    void setLights(LightSet&& lights);
+
     // Render thread.
     void take(SceneCommands& commands);
     bool takeProbes(std::vector<ProbeVolume>& probes); // false when none were set since
+    bool takeLights(LightSet& lights); // false when none were set since: the last ones stay
     uint32_t reserveGeometry(); // for the store's own geometries
     uint32_t reserveInstance(); // for the store's own instances (shadow twins)
     void releaseGeometry(uint32_t id);
@@ -1350,6 +1355,8 @@ private:
     SceneCommands mCommands;
     std::vector<ProbeVolume> mProbeVolumes;
     bool mProbesSet = false;
+    LightSet mLights;
+    bool mLightsSet = false;
     std::vector<uint32_t> mFreeGeometries;
     std::vector<uint32_t> mFreeInstances;
     std::vector<uint32_t> mFreeMaterials;

@@ -1,6 +1,8 @@
 # New renderer: local lights (P4 step 3)
 
-Status: design agreed 12 December 2026, nothing written. Plan: [P4 plan, step 3](ayanestorm-new-renderer-p4-plan.md#3-local-lights). Shadows: [shadow study, projectors and point lights](ayanestorm-new-renderer-shadows.md#projectors-and-point-lights).
+Status: design agreed 12 December 2026. **Batch A written 12 December 2026**: library tested in `asrenderer_test --light-crowd 400` on Vulkan (3080 Ti: light tiles 0.01 ms, resolve 0.15 to 0.38 ms) and Metal (M4: resolve 1.55 ms), 0 validation errors; viewer side (world lights, My Lights, LLVOVolume backend removed) unbuilt.
+
+Written: `asrlights.h/.cpp` (selection, depth sort, 64 depth bins on the CPU), `asrLightTilesC.glsl` (a bit per light for each 32-pixel tile), `asrLights.glsl` (OpenGL's legacy point and projector formulas, eye mask), called from `shadeLegacy()` (resolve, Mac OIT) and `lightSurface()` (terrain); `SceneQueue::setLights()`, `GpuSceneView::lights`, `SkyInput::lightCount` (RenderLocalLightCount); `sendLights()` in `asrworld.cpp` each frame. Open in batch A: probe relighting (OpenGL's `light_scale` in captures); a projector image only lights use gets no size feedback yet; classic mode's 0.9 waits for step 2's RenderDisableVintageMode decision; `RenderShaderLightingMaxLevel` not read. Plan: [P4 plan, step 3](ayanestorm-new-renderer-p4-plan.md#3-local-lights). Shadows: [shadow study, projectors and point lights](ayanestorm-new-renderer-shadows.md#projectors-and-point-lights).
 
 ## Batches (user, 12 December 2026)
 

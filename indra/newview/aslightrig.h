@@ -29,51 +29,29 @@
 #ifndef AS_LIGHTRIG_H
 #define AS_LIGHTRIG_H
 
-#include "llvovolume.h"
 #include "v3color.h"
 #include "lluuid.h"
 #include "v3math.h"
 #include "llsd.h"
 
-// One local light: its placement relative to an avatar joint, its light
-// parameters, and the live viewer object that actually emits the light.
+// One local light: its placement relative to an avatar joint and its light
+// parameters. It has no viewer object: the renderers take it directly
+// (ASLightRigRenderer for OpenGL, asrworld.cpp for the new renderer).
 class ASLightRig
 {
 public:
     ASLightRig();
-    ~ASLightRig();
 
-    // Creates the underlying local-only LLVOVolume and applies current params.
-    // No-op if already created.
-    void create();
-
-    // Marks the underlying object dead and releases it. Safe to call multiple times.
-    void destroy();
-
-    bool isCreated() const { return mObject.notNull(); }
-
-    // Object id of the live viewer object, so isolate-background mode can
-    // recognize and skip our own light-rig objects while hiding everything
-    // else. Returns a null id if not created.
-    LLUUID getObjectId() const;
-
-    // Current world position of the live object, for beacon rendering.
-    // Also available in the shader backend, which has no live object.
+    // Current world position, for the renderers and the beacon.
     LLVector3 getObjectPositionAgent() const;
 
     // Recomputes this light's world position from its anchor joint's current
-    // world transform plus mDistance/mHeight/mAzimuth, and pushes it to the
-    // live object. Called every idle tick by the owning floater for every
-    // rig in its list, regardless of selection, so all lights track the
-    // avatar continuously. No-op if disabled or not created.
+    // world transform plus mDistance/mHeight/mAzimuth. Called every idle tick
+    // by the owning floater for every rig in its list, regardless of
+    // selection, so all lights track the avatar continuously. No-op if disabled.
     void updateTransform();
 
-    // Pushes mIntensity/mRadius/mFalloff/mColor to the live LLVOVolume light
-    // setters. Safe to call before create() (values are just cached).
-    void applyParams();
-
-    // Turns this light's contribution to the scene on/off without destroying
-    // its object -- cheap, keeps params/position intact.
+    // Turns this light's contribution to the scene on/off; keeps params/position intact.
     void setEnabled(bool enabled);
     bool isEnabled() const { return mEnabled; }
 
@@ -93,10 +71,7 @@ public:
 
 private:
     bool mEnabled;
-    // Cached independently of mObject so shader-only lights and beacons use
-    // the same joint-derived position without creating viewer geometry.
-    LLVector3 mPositionAgent;
-    LLPointer<LLVOVolume> mObject;
+    LLVector3 mPositionAgent; // joint-derived, see updateTransform()
 };
 
 #endif // AS_LIGHTRIG_H

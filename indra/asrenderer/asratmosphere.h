@@ -98,6 +98,7 @@ struct SkyInput
     // difference kept (ASRendererProbeAmbient). 0 leaves what the probes find.
     float probeAmbient = 0.5f;
     uint32_t probeCount = 64;   // reflection probes at most (RenderReflectionProbeCount)
+    uint32_t lightCount = 1024; // local lights at most (RenderLocalLightCount), My Lights first; 0 for none
     bool probeAutomatic = true; // beside those objects are (RenderReflectionProbeLevel)
     // Ambient occlusion (asrAmbientOcclusionC.glsl). Its quality: hemisphere slices and samples
     // each way along one, the blur's reach in cells (a multiple of 2, 0 for none), and whether

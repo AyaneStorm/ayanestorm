@@ -108,6 +108,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("surface normals", ResultScope::Frame);
     graph.addResult("ambient occlusion", ResultScope::Frame);
     graph.addResult("ambient occlusion blur", ResultScope::Persistent); // scratch, written and read inside its pass
+    graph.addResult("light tiles", ResultScope::Frame);
 
     // The group passes read their dispatch size from the counts, so they take the draw
     // arguments as Indirect too.
@@ -279,6 +280,8 @@ void declareSceneGraph(FrameGraph& graph)
                                 { ResultVisibleClusters, ComputeRead },
                                 { ResultVisibility, ComputeRead },
                                 { ResultResolveTiles, ComputeWrite } });
+    // The lights themselves are the frame's upload (GpuLights): only the tiles' masks are made here.
+    graph.addPass("light tiles", { { ResultLightTiles, ComputeWrite } });
     // The resolve's body up to the surface's normal (asrSunShadowSurfaceC.glsl), then the
     // disc's grain blurred on screen (asrSunShadowBlurC.glsl), with a barrier between its two passes.
     graph.addPass("sun shadow", { { ResultSceneData, ComputeRead },
@@ -300,6 +303,7 @@ void declareSceneGraph(FrameGraph& graph)
                                          { ResultAmbientOcclusion, ComputeWrite },
                                          { ResultAmbientOcclusionBlur, ComputeRead | ComputeWrite | Keep } });
     graph.addPass("resolve", { { ResultSceneData, ComputeRead },
+                               { ResultLightTiles, ComputeRead },
                                { ResultAmbientOcclusion, ComputeRead },
                                { ResultProbes, ComputeRead },
                                { ResultSunShadowMask, ComputeRead },
@@ -396,6 +400,7 @@ void declareMacOIT(FrameGraph& graph)
                                    { ResultMacOITTailDepth, ColorTarget | Keep } });
     graph.addPass("macoit color", { { ResultSceneData, VertexRead | FragmentRead },
                                     { ResultProbes, FragmentRead },
+                                    { ResultLightTiles, FragmentRead },
                                     { ResultDrawArguments, Indirect },
                                     { ResultVisibleClusters, VertexRead },
                                     { ResultDepth, DepthTarget | Keep },

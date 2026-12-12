@@ -1116,6 +1116,25 @@ void SceneQueue::setProbes(std::vector<ProbeVolume>&& probes)
     mProbesSet = true;
 }
 
+void SceneQueue::setLights(LightSet&& lights)
+{
+    std::lock_guard<std::mutex> lock(mMutex);
+    mLights = std::move(lights);
+    mLightsSet = true;
+}
+
+bool SceneQueue::takeLights(LightSet& lights)
+{
+    std::lock_guard<std::mutex> lock(mMutex);
+    const bool set = mLightsSet;
+    if (set)
+    {
+        std::swap(lights, mLights);
+        mLightsSet = false;
+    }
+    return set;
+}
+
 bool SceneQueue::takeProbes(std::vector<ProbeVolume>& probes)
 {
     std::lock_guard<std::mutex> lock(mMutex);

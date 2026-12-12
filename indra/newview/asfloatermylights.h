@@ -64,7 +64,6 @@ public:
 private:
     static void onIdle(void* userdata);
     void updateLights();
-    std::set<LLUUID> getLightRigObjectIds() const;
 
     // List panel
     void onAddLight();
@@ -92,7 +91,6 @@ private:
 
     // Master switch, background, freeze animations, beacon, poser
     void onMasterEnabledChanged();
-    void onRenderBackendChanged();
     void onBackgroundModeChanged();
     void onBackgroundColorChanged();
     void onShowOtherAvatarsChanged();
@@ -127,7 +125,6 @@ private:
     LLUICtrl* mFalloffSlider;
     LLColorSwatchCtrl* mColorSwatch;
     LLCheckBoxCtrl* mMasterEnabledCheck;
-    LLComboBox* mRenderBackendCombo;
     LLComboBox* mBackgroundCombo;
     LLColorSwatchCtrl* mBackgroundColorSwatch;
     LLCheckBoxCtrl* mShowOtherAvatarsCheck;

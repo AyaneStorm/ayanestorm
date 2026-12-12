@@ -318,6 +318,7 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     float aoPower;
     float aoThickness;
     uint aoLayout;
+    uint64_t lights;       // LightsRef in asrLights.glsl
 };
 
 const uint AO_HALF = 1u << 24; // in aoLayout

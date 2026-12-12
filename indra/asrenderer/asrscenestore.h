@@ -208,6 +208,7 @@ public:
     void gatherShadowDirty(std::vector<float>& out, bool& rebake) const;
     // Where the reflection probes stand. The device updates it each frame and captures from it.
     ProbePlacer& probes() { return mProbes; }
+    const LightSet& lights() const { return mLights; }
     // Render thread: a texture slot's content changed (an upload, its mips, a published
     // replacement). The casters cutting their shadow with it are redrawn a frame later,
     // once every frame's copy of the texture array shows the new content.
@@ -576,6 +577,7 @@ private:
     std::vector<float> mShadowDirty;  // this update's stale world spheres, 4 floats each
     bool mShadowRebake = false;       // every cached shadow is stale
     ProbePlacer mProbes;
+    LightSet mLights;
     // What a texture or material change redraws in the static shadow cache. A leaf texture
     // streamed to another size cut the cached leaves differently only in tiles redrawn for
     // other reasons: shadows changed in square blocks (user's capture, 26 November 2026).

@@ -58,22 +58,13 @@ namespace
     // which the light shaders drop My Lights specular (catchlights).
     std::vector<LLVector4> collectEyeMasks(const glm::mat4& modelview)
     {
+        LLVector4 spheres[4];
+        const U32 count = ASLightRigRenderer::eyeSpheres(spheres);
         std::vector<LLVector4> masks;
-        static LLCachedControl<bool> enabled(gSavedSettings, "ASLightRigNoEyeSpecular", false);
-        static LLCachedControl<F32> radius(gSavedSettings, "ASLightRigEyeMaskRadius", 0.02f);
-        if (!enabled || radius <= 0.f || !isAgentAvatarValid())
+        for (U32 i = 0; i < count; ++i)
         {
-            return masks;
-        }
-
-        for (const char* name : EYE_JOINTS)
-        {
-            LLJoint* joint = gAgentAvatarp->getJoint(name);
-            if (joint)
-            {
-                const glm::vec3 view = mul_mat4_vec3(modelview, glm::vec3(joint->getWorldPosition()));
-                masks.emplace_back(view.x, view.y, view.z, radius);
-            }
+            const glm::vec3 view = mul_mat4_vec3(modelview, glm::vec3(spheres[i].mV[VX], spheres[i].mV[VY], spheres[i].mV[VZ]));
+            masks.emplace_back(view.x, view.y, view.z, spheres[i].mV[VW]);
         }
         return masks;
     }
@@ -90,19 +81,37 @@ namespace
     }
 }
 
-bool ASLightRigRenderer::usesShaderBackend()
-{
-    return gSavedSettings.getString("ASLightRigRenderBackend") == "Shader";
-}
-
 void ASLightRigRenderer::setLights(const std::vector<Light>& lights)
 {
     sLights = lights;
 }
 
+const std::vector<ASLightRigRenderer::Light>& ASLightRigRenderer::lights()
+{
+    return sLights;
+}
+
+U32 ASLightRigRenderer::eyeSpheres(LLVector4 spheres[4])
+{
+    static LLCachedControl<bool> enabled(gSavedSettings, "ASLightRigNoEyeSpecular", false);
+    static LLCachedControl<F32> radius(gSavedSettings, "ASLightRigEyeMaskRadius", 0.02f);
+    U32 count = 0;
+    if (enabled && radius > 0.f && isAgentAvatarValid())
+    {
+        for (const char* name : EYE_JOINTS)
+        {
+            if (LLJoint* joint = gAgentAvatarp->getJoint(name))
+            {
+                spheres[count++] = LLVector4(joint->getWorldPosition(), radius);
+            }
+        }
+    }
+    return count;
+}
+
 void ASLightRigRenderer::render(LLPipeline& pipeline, F32 light_scale)
 {
-    if (!usesShaderBackend() || sLights.empty())
+    if (sLights.empty())
     {
         return;
     }
@@ -212,7 +221,7 @@ void ASLightRigRenderer::render(LLPipeline& pipeline, F32 light_scale)
 S32 ASLightRigRenderer::appendForwardLights(LLPipeline& pipeline, S32 first_slot,
                                              F32 light_scale)
 {
-    if (!usesShaderBackend() || sLights.empty())
+    if (sLights.empty())
     {
         return first_slot;
     }

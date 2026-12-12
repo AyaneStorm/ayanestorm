@@ -50,7 +50,6 @@ namespace
 
     bool sActive = false;
     LLColor4 sColor(0.f, 0.f, 0.f, 1.f);
-    std::set<LLUUID> sLightRigIds;
     // Objects updateDrawableHiddenState() has set FORCE_INVISIBLE on,
     // tracked by object id so restoreAllHiddenDrawables() can explicitly
     // un-hide every one of them rather than waiting for incidental
@@ -111,11 +110,6 @@ void ASBackgroundIsolate::setActive(bool active, const LLColor4& color)
     sColor = color;
 }
 
-void ASBackgroundIsolate::setLightRigIds(const std::set<LLUUID>& ids)
-{
-    sLightRigIds = ids;
-}
-
 bool ASBackgroundIsolate::isActive()
 {
     return sActive;
@@ -141,11 +135,6 @@ bool ASBackgroundIsolate::shouldHideDrawable(LLDrawable* drawable)
     {
         LLVOAvatar* avatar = obj->asAvatar();
         return !avatar->isSelf() && (!show_other_avatars || avatar->isControlAvatar());
-    }
-
-    if (sLightRigIds.count(obj->getID()))
-    {
-        return false;
     }
 
     LLVOAvatar* ancestor = obj->getAvatarAncestor();

@@ -56,6 +56,10 @@ vec3 legacyHighlight(LegacySurface s, vec3 toCamera, vec3 lightDirection, vec3 l
     return lit * scale * light * (1.0 / ATMOSPHERE_PI) * s.specular;
 }
 
+#ifdef ASR_LOCAL_LIGHTS
+#include "asrLights.glsl"
+#endif
+
 // The sky's radiance towards `direction`, as the ambient was measured.
 vec3 environmentSky(Atmosphere a, vec3 direction)
 {
@@ -65,7 +69,20 @@ vec3 environmentSky(Atmosphere a, vec3 direction)
 // A diffuse surface lit: its sRGB colour as albedo, so it reflects albedo / pi of its light.
 vec3 lightSurface(vec3 srgbColor, vec3 normal, vec2 shadow)
 {
-    return srgbToLinear(srgbColor) * surfaceIrradiance(probeAmbient(normal), normal, shadow) * (1.0 / ATMOSPHERE_PI);
+    vec3 lit = srgbToLinear(srgbColor) * surfaceIrradiance(probeAmbient(normal), normal, shadow) * (1.0 / ATMOSPHERE_PI);
+#ifdef ASR_LOCAL_LIGHTS
+    // Terrain: diffuse only, as OpenGL's has no specular there.
+    LegacySurface s;
+    s.diffuse = vec4(srgbColor, 1.0);
+    s.normal = normal;
+    s.specular = vec3(0.0);
+    s.glossiness = 0.0;
+    s.envIntensity = 0.0;
+    s.emissive = 0.0;
+    s.shadow = shadow;
+    lit += localLights(s, vec3(0.0, 0.0, 1.0), false);
+#endif
+    return lit;
 }
 
 // A legacy surface lit, in the sun's units before exposure.
@@ -94,6 +111,9 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera)
             lit += legacyHighlight(s, toCamera, e.sunDirection, e.sunLight * s.shadow.x);
             lit += legacyHighlight(s, toCamera, e.moonDirection, e.moonLight * s.shadow.y);
         }
+#ifdef ASR_LOCAL_LIGHTS
+        lit += localLights(s, toCamera, highlights);
+#endif
         if (s.glossiness > 0.0 && environment)
         {
             // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
