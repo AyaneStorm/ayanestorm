@@ -374,6 +374,47 @@ vec4 shadowViewPoint(ShadowView shadow, vec3 relative, float size)
     const float w = max(clip.w, 1e-4);
     return vec4((clip.xy / w * 0.5 + 0.5) * size, shadow.lightDirection.w * w, clip.w);
 }
+
+// A local view's projection scales its axes apart (1 / tan of each half angle): its rows'
+// lengths. lightDirection.w is the wider texel; a rectangular projector's other is narrower.
+vec2 shadowLocalScales(ShadowView shadow)
+{
+    const mat4 m = shadow.viewProjection;
+    return vec2(length(vec3(m[0][0], m[1][0], m[2][0])), length(vec3(m[0][1], m[1][1], m[2][1])));
+}
+
+// A sphere's bounds in a view's map, in texels: x low, x high, y low, y high. A cascade's are
+// its centre +- radius over the texel. A local view's take each axis at its own scale, the box
+// of the sphere (across +- radius, over depth -+ radius), so a rectangular projector's narrow
+// side is covered too. Local views: only for spheres clear of the apex (w > radius).
+vec4 shadowSphereTexels(ShadowView shadow, vec3 relative, float radius, float size)
+{
+    const vec4 clip = shadow.viewProjection * vec4(relative, 1.0);
+    if (shadow.rect[2] == 0u)
+    {
+        const vec2 at = (clip.xy * 0.5 + 0.5) * size;
+        const float reach = radius / shadow.lightDirection.w;
+        return vec4(at.x - reach, at.x + reach, at.y - reach, at.y + reach);
+    }
+    const vec2 across = radius * shadowLocalScales(shadow);
+    const float nearW = max(clip.w - radius, 1e-4);
+    const float farW = clip.w + radius;
+    const vec2 low = min((clip.xy - across) / nearW, (clip.xy - across) / farW);
+    const vec2 high = max((clip.xy + across) / nearW, (clip.xy + across) / farW);
+    return vec4((low.x * 0.5 + 0.5) * size, (high.x * 0.5 + 0.5) * size, (low.y * 0.5 + 0.5) * size, (high.y * 0.5 + 0.5) * size);
+}
+
+// A view's narrowest texel at distance w along its light, metres: a cascade's texel, a local
+// view's along its narrow axis.
+float shadowNarrowTexel(ShadowView shadow, float w)
+{
+    if (shadow.rect[2] == 0u)
+    {
+        return shadow.lightDirection.w;
+    }
+    const vec2 scales = shadowLocalScales(shadow);
+    return shadow.lightDirection.w * w * min(scales.x, scales.y) / max(scales.x, scales.y);
+}
 const uint SHADOW_TILES = 32u;
 const uint SHADOW_DEMAND_SLOTS = 65536u; // GpuShadowViews::demand
 const float SHADOW_FILTER_TEXELS = 24.0;  // asr_shadow_sun()'s widest search and filter radius, texels

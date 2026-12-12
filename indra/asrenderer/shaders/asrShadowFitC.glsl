@@ -164,10 +164,10 @@ uint localDirtyRow(ViewRef view, ShadowView shadow, bool full, uint row)
         {
             return 0xFFFFFFFFu; // around the apex: everything
         }
-        const float reach = sphere.w / (shadow.lightDirection.w * (at.w - sphere.w));
-        if (at.y + reach > rowLow && at.y - reach < rowHigh)
+        const vec4 bounds = shadowSphereTexels(shadow, relative, sphere.w, size); // each axis at its own texel
+        if (bounds.w > rowLow && bounds.z < rowHigh)
         {
-            mask |= shadowTileBits(at.x - reach, at.x + reach, tile);
+            mask |= shadowTileBits(bounds.x, bounds.y, tile);
         }
     }
     return mask;

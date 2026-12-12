@@ -289,15 +289,21 @@ uint chooseGeometry(ViewRef view, Instance instance, float scaleBound)
 // from, as asr_shadow_sun() picks them (by depth along the view, the next one in the split
 // blend or outside a usable window), with the filter's reach. The shadow fit cleared the marks before
 // this cull.
-void markTiles(ShadowViewsRef shadows, uint v, vec2 at, float reach, float tile)
+// bounds: x low, x high, y low, y high, in texels (shadowSphereTexels()).
+void markTileBounds(ShadowViewsRef shadows, uint v, vec4 bounds, float tile)
 {
-    const uint columns = shadowTileBits(at.x - reach, at.x + reach, tile);
-    const int first = max(int(floor((at.y - reach) / tile)), 0);
-    const int last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
+    const uint columns = shadowTileBits(bounds.x, bounds.y, tile);
+    const int first = max(int(floor(bounds.z / tile)), 0);
+    const int last = min(int(ceil(bounds.w / tile)) - 1, int(SHADOW_TILES) - 1);
     for (int row = first; row <= last && columns != 0u; ++row)
     {
         atomicOr(shadows.receivers[v * SHADOW_TILES + uint(row)], columns);
     }
+}
+
+void markTiles(ShadowViewsRef shadows, uint v, vec2 at, float reach, float tile)
+{
+    markTileBounds(shadows, v, vec4(at.x - reach, at.x + reach, at.y - reach, at.y + reach), tile);
 }
 
 bool insideShadowView(ShadowView shadow, vec3 relative, float radius)
@@ -330,7 +336,8 @@ void markLocalReceivers(ViewRef view, vec3 relative, float radius)
             markTiles(shadows, v, vec2(size * 0.5), size, size / float(SHADOW_TILES));
             continue;
         }
-        markTiles(shadows, v, at.xy, radius / (shadow.lightDirection.w * (at.w - radius)) + SHADOW_LOCAL_REACH, size / float(SHADOW_TILES));
+        const vec4 bounds = shadowSphereTexels(shadow, relative, radius, size); // each axis at its own texel
+        markTileBounds(shadows, v, bounds + vec4(-SHADOW_LOCAL_REACH, SHADOW_LOCAL_REACH, -SHADOW_LOCAL_REACH, SHADOW_LOCAL_REACH), size / float(SHADOW_TILES));
     }
 }
 
@@ -505,13 +512,14 @@ ShadowTiles shadowTilesOf(ViewRef view, uint v, vec3 relative, float radius, flo
     {
         return ShadowTiles(0xFFFFFFFFu, 0, int(SHADOW_TILES) - 1);
     }
-    // A local view's texel is wider on the sphere's far side: measured at its near side.
-    const float texel = shadow.rect[2] != 0u ? shadow.lightDirection.w * (at.w - radius) : at.z;
-    const float reach = radius / texel + extra;
+    // A local view's bounds take each axis at its own texel, from the sphere's near side.
+    const float reach = radius / at.z;
+    const vec4 bounds = (shadow.rect[2] != 0u ? shadowSphereTexels(shadow, relative, radius, size)
+                                              : vec4(at.x - reach, at.x + reach, at.y - reach, at.y + reach)) + vec4(-extra, extra, -extra, extra);
     ShadowTiles tiles;
-    tiles.columns = shadowTileBits(at.x - reach, at.x + reach, tile);
-    tiles.first = max(int(floor((at.y - reach) / tile)), 0);
-    tiles.last = min(int(ceil((at.y + reach) / tile)) - 1, int(SHADOW_TILES) - 1);
+    tiles.columns = shadowTileBits(bounds.x, bounds.y, tile);
+    tiles.first = max(int(floor(bounds.z / tile)), 0);
+    tiles.last = min(int(ceil(bounds.w / tile)) - 1, int(SHADOW_TILES) - 1);
     return tiles;
 }
 
@@ -638,7 +646,9 @@ uint receiverViewsOf(ViewRef view, vec3 relative, float radius, uint candidates)
     {
         const uint v = uint(findLSB(bits));
         const ShadowView shadow = shadows.views[v];
-        const float texel = shadowViewPoint(shadow, relative, 1.0).z;
+        // Below a texel only when below the narrowest: a rectangular projector's narrow axis
+        // still draws what its wide one would drop.
+        const float texel = shadowNarrowTexel(shadow, shadowViewPoint(shadow, relative, 1.0).w);
         if (radius * 2.0 < texel)
         {
             continue;
