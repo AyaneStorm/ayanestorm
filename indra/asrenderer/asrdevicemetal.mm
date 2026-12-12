@@ -2943,7 +2943,10 @@ private:
                     const MTLCounterResultTimestamp* pass = samples + i * SAMPLES_PER_PASS;
                     const bool sampled = mPassSampled[slot][i];
                     const bool isDraw = sampled && pass[2].timestamp != MTLCounterErrorValue && pass[2].timestamp != 0;
-                    const double milliseconds = sampled ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
+                    // A render pass that draws nothing writes no stage samples: its time is 0.
+                    const bool timed = sampled && pass[0].timestamp != MTLCounterErrorValue && pass[1].timestamp != MTLCounterErrorValue &&
+                                       pass[0].timestamp != 0 && pass[1].timestamp >= pass[0].timestamp;
+                    const double milliseconds = timed ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], milliseconds, vertices);
                 }
