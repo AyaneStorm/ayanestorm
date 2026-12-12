@@ -303,7 +303,8 @@ ASRAvatarBody::SharedMesh& ASRAvatarBody::sharedMesh(LLVOAvatar* avatar, LLPolyM
     }
     shared.box.scale = data->mNumVertices > 0 ? llmax((high[0] - low[0]) * 0.5f, (high[1] - low[1]) * 0.5f, (high[2] - low[2]) * 0.5f, 1e-6f) : 1.f;
 
-    shared.weighted = data->mWeights != nullptr;
+    // LLPolyMesh allocates mWeights even for rigid meshes such as system eyes.
+    shared.weighted = reference->hasWeights();
     if (shared.weighted)
     {
         shared.skin = makeSkin(avatar, reference);
