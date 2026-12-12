@@ -4,6 +4,8 @@
 
 ## Findings in priority order
 
+Fixed on 12 December 2026: R1, S3, S4 and the light-switch part of S2. asrenderer_test passes on Vulkan and Metal, and the viewer checks are pending. Each section says how its fix works.
+
 | Priority | Finding | First action |
 |---|---|---|
 | P1 | M1. glTF faces lose their PBR response in both opaque and blended lighting. | Carry the complete material through the viewer, scene store and both shading paths. |
@@ -84,15 +86,21 @@ Do not start by slowing every cascade. The first two already carry close moving 
 
 ### S2 — stale moving casters and mixed light directions · confirmed tradeoff
 
+**Light switch fixed 12 December 2026 (viewer check pending).** When the casting light changes (sun, moon or none), `asrShadowFitC` sets `GpuShadowViews::forcedDue` (formerly `padding`, same layout) to every cascade for that frame. `shadowDueOf()` in `asrSceneCommon` returns `view.shadowDue | forcedDue`. The fit, `asrSceneCullC` (three places) and `asrShadowShiftV` use it, so no cascade keeps the other light's map. The steady-state cadence and the moving-caster lag are unchanged and remain open, pending the cost measurement below.
+
 `R/asrscene.h:223–240`, `asrShadowFitC:141–172` and `asrSceneCullC:489,607–608` retain entire maps, moving casters included. At the shipped 66 ms interval, cascades 0–1 update every frame, 2 after 99 ms and 3 after 1000 ms, subject to frame boundaries and forced refresh. A caster moving at 2 m/s can travel about 20 cm or 2 m between scheduled updates. The split distances depend on the view.
 
 The light direction also advances in 0.25° steps by default. A valid cascade that is not due can keep its previous light even across a sun/moon switch while readers use the new light identity. Test a fast pan, moving avatar and abrupt EEP change with interval and sun step independently set to zero. Prioritize invalidating all cascades on light identity changes. Measure the cost before increasing steady-state cadence.
 
 ### S3 — discontinuous soft-shadow transition · defect
 
+**Fixed 12 December 2026 (viewer check pending).** `shadowCascade()` names the branch boundary `tentEnd = tentRadius + 0.5 * SHADOW_DISC_BLEND`. The disc weight is now `(radius - tentEnd) / SHADOW_DISC_BLEND`: it starts at 0 where the tent branch ends, so the result is continuous.
+
 `asrShadow:112–137` returns the tent alone through radius = tentRadius + 0.75 texels. Immediately above that threshold the disc weight is already about 0.5 because the blend starts at tentRadius and spans 1.5 texels. Wherever the filters disagree the result jumps. Start evaluating the disc when its weight first becomes positive, or remap the interpolation to start at the actual branch boundary. Sweep a blocker slowly away from a plane with fixed camera and light.
 
 ### S4 — cascade overlap overwrites blur metadata · defect
+
+**Fixed 12 December 2026 (viewer check pending).** In the cascade blend, `asr_shadow_sun()` keeps the first lookup's path and texel size. It blends them with the next cascade's by the same weight as visibility. The new `gShadowDisc` holds the disc's share (0–1) and `gShadowTexel` the blended texel. `storeSunShadow()` scales the screen-blur radius by `gShadowDisc`. Debug view 11 shows the path of the cascade with the larger weight.
 
 `asrShadow:55–58,109–119,193–204` writes global path and texel size on every lookup. The next cascade replaces both values even when its blend weight is almost zero. `asrSceneResolve:46–63` uses only the last lookup to select screen blur. A mostly noisy disc can lose blur, or a tent can acquire the coarser radius. Return per-lookup blur information and blend it alongside visibility. View 11 also reports only the last path.
 
@@ -115,6 +123,8 @@ The light direction also advances in 0.25° steps by default. A valid cascade th
 ## Reflection probes and indirect light
 
 ### R1 — opaque alpha is tested as a mask · defect
+
+**Fixed 12 December 2026 (viewer check pending).** `asrProbeV` passes the instance's `INSTANCE_MASKED` flag to `asrProbeF` as a flat varying. The cutoff discard runs only for masked faces, as on screen. Opaque faces keep unused or emissive texture alpha, and the emissive channel is unchanged. Blended instances never reach probes (R2), so no other mode needs the test. Captures and probe shadows share the fix, since they share the shader.
 
 `R/asrscene.h:1133` defaults alphaCutoff to 0.5. `N/asrworld.cpp:1528–1542` forces the glTF opaque **factor** alpha to one, leaving texture alpha intact. `asrProbeV:28–32,69–80` passes the material ID without the face's mask flag. `asrProbeF:57–63` discards every non-terrain sample below the cutoff. The same shader handles probe shadows. The main opaque path never makes that test.
 
