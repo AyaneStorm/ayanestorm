@@ -1043,6 +1043,17 @@ TrackedTexture* trackTexture(LLViewerTexture* image)
     return &found->second;
 }
 
+// System parts register the avatar drawable directly. They have no attachment
+// in sObjects and need a first bake before the GPU can report texture demand.
+LLVOAvatar* textureWearer(LLDrawable* drawable)
+{
+    if (!drawable || drawable->isDead()) return nullptr;
+    LLViewerObject* object = drawable->getVObj().get();
+    if (object && object->isAvatar()) return static_cast<LLVOAvatar*>(object);
+    const auto found = sObjects.find(drawable);
+    return found != sObjects.end() && found->second.bound ? found->second.bound->avatar : nullptr;
+}
+
 TrackedTexture* useTexture(LLViewerTexture* image, LLDrawable* drawable, bool eye)
 {
     TrackedTexture* texture = trackTexture(image);
@@ -4729,8 +4740,7 @@ void logTextures(LogLines& out)
             F32 nearest = F32_MAX;
             for (const auto& user : tracked.users)
             {
-                const auto object = sObjects.find(user.first);
-                LLVOAvatar* avatar = object != sObjects.end() && object->second.bound ? object->second.bound->avatar : nullptr;
+                LLVOAvatar* avatar = textureWearer(user.first);
                 if (!avatar || avatar->isDead()) continue;
                 worn = true;
                 const LLVector3 center = avatar->getRenderPosition();
@@ -5402,9 +5412,7 @@ static F32 nearestUse(const TrackedTexture& texture)
         LLDrawable* drawable = user.first;
         LLViewerObject* object = drawable ? drawable->getVObj().get() : nullptr;
         if (!object || drawable->isDead()) continue;
-        const auto found = sObjects.find(drawable);
-        LLVOAvatar* wearer = found != sObjects.end() && found->second.bound ? found->second.bound->avatar : nullptr;
-        if (!wearer && object->isAvatar()) wearer = static_cast<LLVOAvatar*>(object); // a system body
+        LLVOAvatar* wearer = textureWearer(drawable);
         if ((focusRoot && object->getRootEdit() == focusRoot) || (wearer && wearer == focusAvatar) ||
             (wearer && (wearer->isSelf() || alwaysRenderedFully(wearer))))
         {
@@ -5486,8 +5494,7 @@ ASRWorld::TextureUse ASRWorld::judgeTexture(LLViewerFetchedTexture* image, bool 
         const LLViewerCamera* camera = LLViewerCamera::getInstance();
         for (const auto& user : found->second.users)
         {
-            const auto object = sObjects.find(user.first);
-            LLVOAvatar* avatar = object != sObjects.end() && object->second.bound ? object->second.bound->avatar : nullptr;
+            LLVOAvatar* avatar = textureWearer(user.first);
             if (!avatar || avatar->isDead()) continue;
             const LLVector3 center = avatar->getRenderPosition();
             const LLVector3* extents = avatar->getLastAnimExtents();

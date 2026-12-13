@@ -99,7 +99,7 @@ private:
     static LLPolyMeshSharedData* referenceOf(LLPolyMeshSharedData* lod);
     static U32 makeMorphSet(LLVOAvatar* avatar, LLPolyMesh* mesh, SharedMesh& shared);
     static SharedMesh& sharedMesh(LLVOAvatar* avatar, LLPolyMesh* reference);
-    static U32 lodGeometry(LLPolyMeshSharedData* lod, const SharedMesh& shared);
+    static U32 lodGeometry(LLPolyMeshSharedData* lod, const SharedMesh& shared, LLPolyMesh* eye);
     static LLViewerTexture* partImage(LLVOAvatar* avatar, LLAvatarJointMesh* mesh, asr::MaterialDesc& desc);
     static BodyMorph& bodyMorph(Body& body, LLPolyMesh* reference, const SharedMesh& shared);
     static void sendMasks(BodyMorph& morph);

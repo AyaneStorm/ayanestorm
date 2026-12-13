@@ -110,6 +110,8 @@ struct Part
     U32 flags = 0;
     U32 joint = 0;     // rigid
     bool eye = false;  // the texture policy can recognize system eye uses
+    U32 eyeGeometry = 0; // rigid, but shaped by this avatar's Eyeball_Size morph
+    std::vector<U8> eyeCoords;
     F32 local[12] = {}; // rigid: in that joint's space
 };
 
@@ -315,31 +317,31 @@ ASRAvatarBody::SharedMesh& ASRAvatarBody::sharedMesh(LLVOAvatar* avatar, LLPolyM
 }
 
 // A LOD's geometry: the reference mesh's vertices it reaches, with its own triangles.
-U32 ASRAvatarBody::lodGeometry(LLPolyMeshSharedData* lod, const SharedMesh& shared)
+U32 ASRAvatarBody::lodGeometry(LLPolyMeshSharedData* lod, const SharedMesh& shared, LLPolyMesh* eye)
 {
-    auto found = sGeometries.find(lod);
-    if (found != sGeometries.end())
-    {
-        return found->second;
-    }
-    U32& geometry = sGeometries[lod];
     const LLPolyMeshSharedData* reference = referenceOf(lod);
     const U32 vertexCount = U32(llmin(lod->mNumVertices, reference->mNumVertices));
     if (vertexCount == 0 || vertexCount > 65536 || lod->mNumFaces <= 0)
     {
         LL_WARNS("ASRenderer") << "body mesh LOD left out: " << vertexCount << " vertices, " << lod->mNumFaces << " faces" << LL_ENDL;
-        return geometry;
+        return 0;
     }
 
+    // Rigid eyes use the viewer's already morphed vertices, as LLViewerJointMesh
+    // does. Weighted parts still apply their morphs on the GPU from the base mesh.
+    const auto* coords = eye ? eye->getCoords() : reference->mBaseCoords;
+    const auto* normals = eye ? eye->getNormals() : reference->mBaseNormals;
+    const auto* binormals = eye ? eye->getBinormals() : reference->mBaseBinormals;
+    const auto* uvs = eye ? eye->getTexCoords() : reference->mTexCoords;
     std::vector<asr::SceneVertex> vertices(vertexCount);
     for (U32 v = 0; v < vertexCount; ++v)
     {
         asr::SceneVertex& vertex = vertices[v];
-        memcpy(vertex.position, reference->mBaseCoords[v].getF32ptr(), sizeof(vertex.position));
-        memcpy(vertex.normal, reference->mBaseNormals[v].getF32ptr(), sizeof(vertex.normal));
-        tangentOf(vertex.normal, reference->mBaseBinormals[v].getF32ptr(), vertex.tangent);
-        vertex.uv[0] = reference->mTexCoords[v].mV[VX];
-        vertex.uv[1] = reference->mTexCoords[v].mV[VY];
+        memcpy(vertex.position, coords[v].getF32ptr(), sizeof(vertex.position));
+        memcpy(vertex.normal, normals[v].getF32ptr(), sizeof(vertex.normal));
+        tangentOf(vertex.normal, binormals[v].getF32ptr(), vertex.tangent);
+        vertex.uv[0] = uvs[v].mV[VX];
+        vertex.uv[1] = uvs[v].mV[VY];
     }
 
     std::vector<U16> indices;
@@ -377,9 +379,9 @@ U32 ASRAvatarBody::lodGeometry(LLPolyMeshSharedData* lod, const SharedMesh& shar
             asr::packSkinAmounts(shares, weights[v].weights);
         }
     }
-    geometry = ASRWorldShared::scene().addGeometry(asr::buildGeometry(vertices.data(), vertexCount, indices.data(), U32(indices.size()), &shared.box,
-                                                                      weights.empty() ? nullptr : weights.data()));
-    return geometry;
+    // A larger eye can extend beyond the reference mesh's packing box.
+    return ASRWorldShared::scene().addGeometry(asr::buildGeometry(vertices.data(), vertexCount, indices.data(), U32(indices.size()),
+                                                                eye ? nullptr : &shared.box, weights.empty() ? nullptr : weights.data()));
 }
 
 namespace
@@ -587,6 +589,10 @@ void clearPart(ASRAvatarBody::Body& body, Part& part)
         ASRWorldShared::scene().removeInstance(part.instance);
         --sParts;
     }
+    if (part.eyeGeometry)
+    {
+        ASRWorldShared::scene().removeGeometry(part.eyeGeometry);
+    }
     if (part.material)
     {
         ASRWorldShared::releaseMaterial(part.material, body.user, part.eye);
@@ -612,7 +618,35 @@ void ASRAvatarBody::updatePart(Body& body, S32 id, bool show)
 
     LLPolyMesh* reference = lodMesh->getReferenceMesh();
     const SharedMesh& shared = sharedMesh(avatar, reference);
-    const U32 geometry = lodGeometry(lod, shared);
+    const bool eye = id == MESH_ID_EYEBALL_LEFT || id == MESH_ID_EYEBALL_RIGHT;
+    U32 geometry = 0;
+    bool reshaped = false;
+    if (eye && !shared.weighted)
+    {
+        // Gaze only moves the joint. Rebuild only on LOD or local shape changes.
+        const U32 count = llmin(lodMesh->getNumVertices(), reference->getNumVertices());
+        if (!count || count > 65536)
+        {
+            clearPart(body, part);
+            return;
+        }
+        const size_t bytes = size_t(count) * sizeof(LLVector4a);
+        const auto* coords = reinterpret_cast<const U8*>(lodMesh->getCoords());
+        if (part.lod != lod || part.eyeCoords.size() != bytes || memcmp(part.eyeCoords.data(), coords, bytes) != 0)
+        {
+            if (part.eyeGeometry) ASRWorldShared::scene().removeGeometry(part.eyeGeometry);
+            part.eyeGeometry = lodGeometry(lod, shared, lodMesh);
+            part.eyeCoords.assign(coords, coords + bytes);
+            reshaped = true;
+        }
+        geometry = part.eyeGeometry;
+    }
+    else
+    {
+        auto [entry, added] = sGeometries.try_emplace(lod, 0);
+        if (added) entry->second = lodGeometry(lod, shared, nullptr);
+        geometry = entry->second;
+    }
     if (geometry == 0 || (shared.weighted && (shared.skin == 0 || shared.morphSet == 0)))
     {
         clearPart(body, part);
@@ -663,7 +697,7 @@ void ASRAvatarBody::updatePart(Body& body, S32 id, bool show)
     if (newMaterial)
     {
         ASRSharedMaterial* previous = part.material;
-        part.eye = id == MESH_ID_EYEBALL_LEFT || id == MESH_ID_EYEBALL_RIGHT;
+        part.eye = eye;
         part.material = ASRWorldShared::useMaterial(material, image, body.user, part.eye);
         if (previous)
         {
@@ -680,7 +714,7 @@ void ASRAvatarBody::updatePart(Body& body, S32 id, bool show)
         part.instance = ASRWorldShared::scene().addInstance(desc);
         ++sParts;
     }
-    else if (newMaterial || moved || part.lod != lod || part.flags != desc.flags)
+    else if (newMaterial || moved || reshaped || part.lod != lod || part.flags != desc.flags)
     {
         ASRWorldShared::scene().setInstance(part.instance, desc);
     }
