@@ -220,6 +220,27 @@ void SceneStore::writeTable(SceneTable table, uint32_t index, const void* data, 
     mWrites.push_back(write);
 }
 
+// As writeTable() with count copies of one word, written straight into the upload bytes.
+void SceneStore::fillTable(SceneTable table, uint32_t index, uint32_t count, uint32_t value)
+{
+    const uint64_t bytes = uint64_t(count) * sizeof(uint32_t);
+    const uint64_t stride = SCENE_TABLE_STRIDE[uint32_t(table)];
+    ensureTable(table, uint64_t(index) + (bytes + stride - 1) / stride);
+
+    SceneWrite write;
+    write.table = table;
+    write.offset = index * stride;
+    write.bytes = bytes;
+    write.source = mTableBytes.size();
+    mTableBytes.resize(mTableBytes.size() + bytes);
+    uint8_t* to = mTableBytes.data() + write.source; // not always word aligned
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        memcpy(to + uint64_t(i) * sizeof(uint32_t), &value, sizeof(uint32_t));
+    }
+    mWrites.push_back(write);
+}
+
 void SceneStore::writeEntry(SceneTable table, uint32_t index, const void* data, uint64_t bytes)
 {
     std::vector<EntryMark>& marks = mEntryMarks[uint32_t(table)];
@@ -1521,23 +1542,19 @@ void SceneStore::allocateDeformed(uint32_t id)
     // Vertex and cluster jobs each run over their own blocks: clusters are far fewer.
     binding.blockCount = std::max((binding.vertexCapacity + SKIN_BLOCK - 1) / SKIN_BLOCK, 1u);
     binding.firstBlock = allocateRange(SceneTable::SkinBlocks, binding.blockCount);
-    const std::vector<uint32_t> blocks(binding.blockCount, id);
-    writeTable(SceneTable::SkinBlocks, binding.firstBlock, blocks.data(), blocks.size() * sizeof(uint32_t));
+    fillTable(SceneTable::SkinBlocks, binding.firstBlock, binding.blockCount, id);
     binding.clusterBlockCount = std::max((clusters + SKIN_BLOCK - 1) / SKIN_BLOCK, 1u);
     binding.firstClusterBlock = allocateRange(SceneTable::ClusterBlocks, binding.clusterBlockCount);
-    const std::vector<uint32_t> clusterBlocks(binding.clusterBlockCount, id);
-    writeTable(SceneTable::ClusterBlocks, binding.firstClusterBlock, clusterBlocks.data(), clusterBlocks.size() * sizeof(uint32_t));
+    fillTable(SceneTable::ClusterBlocks, binding.firstClusterBlock, binding.clusterBlockCount, id);
 }
 
 // Its geometry entry goes empty, so its instance draws nothing until it is skinned again.
 void SceneStore::releaseDeformed(uint32_t id, uint64_t frame)
 {
     const Binding& binding = mBindings[id];
-    const std::vector<uint32_t> blocks(binding.blockCount, 0u);
-    writeTable(SceneTable::SkinBlocks, binding.firstBlock, blocks.data(), blocks.size() * sizeof(uint32_t));
+    fillTable(SceneTable::SkinBlocks, binding.firstBlock, binding.blockCount, 0u);
     retireRange(SceneTable::SkinBlocks, binding.firstBlock, binding.blockCount, frame);
-    const std::vector<uint32_t> clusterBlocks(binding.clusterBlockCount, 0u);
-    writeTable(SceneTable::ClusterBlocks, binding.firstClusterBlock, clusterBlocks.data(), clusterBlocks.size() * sizeof(uint32_t));
+    fillTable(SceneTable::ClusterBlocks, binding.firstClusterBlock, binding.clusterBlockCount, 0u);
     retireRange(SceneTable::ClusterBlocks, binding.firstClusterBlock, binding.clusterBlockCount, frame);
     retireRange(SceneTable::SkinnedPositions, binding.positions, binding.vertexCapacity, frame);
     const GpuGeometry emptyGeometry{};
@@ -1547,21 +1564,30 @@ void SceneStore::releaseDeformed(uint32_t id, uint64_t frame)
 
 // An avatar out of view gives back every skinned copy it has; back in view, they are made
 // again in the same update, and the skin jobs fill them before anything draws them.
-void SceneStore::setResident(uint32_t skeletonId, bool resident, uint64_t frame)
+// Only the skeleton here: applyResidency() then follows every change in one binding pass.
+bool SceneStore::setResident(uint32_t skeletonId, bool resident)
 {
     if (skeletonId >= mSkeletons.size() || mSkeletons[skeletonId].jointCount == 0 || mSkeletons[skeletonId].parked == !resident)
     {
-        return;
+        return false;
     }
     mSkeletons[skeletonId].parked = !resident;
     writeSkeleton(skeletonId, false); // palettes can skip parked skins; rigid attachments still pose
+    return true;
+}
+
+// A skinned binding is parked exactly when its skeleton is (bindings start as it is), so one
+// pass over the bindings follows any number of skeletons, not one pass per skeleton.
+void SceneStore::applyResidency(uint64_t frame)
+{
     for (uint32_t id = 1; id < mBindings.size(); ++id)
     {
         Binding& binding = mBindings[id];
-        if (binding.kind != BINDING_SKINNED || binding.skeleton != skeletonId || binding.parked == !resident)
+        if (binding.kind != BINDING_SKINNED || binding.skeleton >= mSkeletons.size() || binding.parked == mSkeletons[binding.skeleton].parked)
         {
             continue;
         }
+        const bool resident = binding.parked;
         binding.parked = !resident;
         if (resident)
         {
@@ -2336,9 +2362,14 @@ void SceneStore::update(SceneQueue& queue, SceneChunks& chunks, uint64_t frame, 
     if (!mTaking && mInstancesDone == mCommands.instances.size())
     {
         // After the instances, so bindings made in this update follow too.
+        bool changed = false;
         for (const auto& resident : mCommands.residentSkeletons)
         {
-            setResident(resident.first, resident.second, frame);
+            changed |= setResident(resident.first, resident.second);
+        }
+        if (changed)
+        {
+            applyResidency(frame);
         }
         mCommands.residentSkeletons.clear();
         // The skin bind reads the flag each frame: the twin goes idle and the main binding casts.

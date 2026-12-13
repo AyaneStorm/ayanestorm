@@ -494,7 +494,8 @@ private:
     void writeSkinnedBinding(uint32_t id); // from what the binding holds
     void allocateDeformed(uint32_t id);
     void releaseDeformed(uint32_t id, uint64_t frame);
-    void setResident(uint32_t skeleton, bool resident, uint64_t frame);
+    bool setResident(uint32_t skeleton, bool resident); // true when it changed: then applyResidency()
+    void applyResidency(uint64_t frame);
 
     void applyMorphSet(const MorphSetCommand& command);
     void applyMorph(const MorphCommand& command);
@@ -509,6 +510,7 @@ private:
     void writeMorphEntry(uint32_t morph); // its GPU entry, bound included
 
     void writeTable(SceneTable table, uint32_t index, const void* data, uint64_t bytes);
+    void fillTable(SceneTable table, uint32_t index, uint32_t count, uint32_t value); // count words of value
 
     // For entries that can change often: however many changes one update sees, the
     // GPU gets one write with the newest value.

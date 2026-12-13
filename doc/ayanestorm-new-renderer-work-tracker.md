@@ -10,7 +10,7 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 - W1a (committed 767e87c050, viewer build pending): a skeleton's `lodCap` change re-checks its users' LODs (resets `lodDistance`), at most once a second per skeleton.
 - W1b off-camera mesh demand (committed 470a58c1c6, viewer build pending; trade-off agreed 13 Dec): worn objects out of the frustum for over 10 s (`OFF_VIEW_MESH_SECONDS`) want only their coarsest LOD in `wantMeshLods()`, and `meshLodNeeded()` no longer vetoes eviction for them; turning back reloads (eviction already lowers `askedLod`). Unworn objects unchanged: buildings behind the camera cast shadows into view. Viewer check: crowd geometry memory with the camera turned away > 10 s, and the reload after turning back.
 - W3 attachment LOD from the attachment's own bounds: already in place (rigid attachments use their own centre and size in asrworld.cpp; rigged ones use the wearer's extents). No change needed.
-- W1c residency changes in one binding pass; `allocateDeformed()` temporaries (not started).
+- W1c residency changes in one binding pass, and `allocateDeformed()` / `releaseDeformed()` temporaries (uncommitted, tested Windows + Mac): `setResident()` only flips the skeleton, `applyResidency()` follows every change in one pass over the bindings (a skinned binding is parked exactly when its skeleton is); block tables written by `fillTable()` with no temporary vectors. Header edit: asrscenestore.h (renderer library only). Crowd GPU 10.09 ms, unchanged; self-test covers 1 and 65 parked skeletons.
 
 ## Done
 
@@ -46,7 +46,7 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 - Off-camera texture/mesh demand reasons and expiry per shape user.
 - Texture trace diagnostic (desired discard → upload → retirement); 4K demand smoothing.
 - Submission thread: byte and CPU caps on SceneStore::update(), queued-age tracking.
-- `allocateDeformed()` temporary vectors.
 
 **Known bugs**
-- None open. Fixed 13 Dec (uncommitted, tested Windows + Mac): `sLocals` race (one writer); self-test pool checks were stale since projector shadows (ceiling is every shadow view; the spike's own window keeps it); `--capture-linear` 0x0 was runs without `--scene` (street and close-ups only modify the scene; the test now says so); stall test compared a walking camera's average with one frozen view (camera now held from the normal measurement through the stall).
+- Mac `--avatar-sweep --shadow-chain`: 14 fps loaded, 7.9 fps baseline, and a reported GPU time of 1490-4550 ms (not a real frame time: the report is wrong). Same at HEAD 2617ec5420 (A/B 13 Dec), so not W1c. Windows: 98 fps, 10.1 ms. Open: find the Mac limiter and fix the GPU time report.
+- Fixed 13 Dec (uncommitted, tested Windows + Mac): `sLocals` race (one writer); self-test pool checks were stale since projector shadows (ceiling is every shadow view; the spike's own window keeps it); `--capture-linear` 0x0 was runs without `--scene` (street and close-ups only modify the scene; the test now says so); stall test compared a walking camera's average with one frozen view (camera now held from the normal measurement through the stall).
