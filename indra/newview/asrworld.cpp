@@ -352,6 +352,7 @@ struct WorldObject
     size_t lodSlot = SIZE_MAX;    // its entry in sLodChecks, SIZE_MAX when it has none
     S32 askedLod = -1;            // the finest LOD this object has asked the mesh system for
     bool askedWithHeader = false; // whether the mesh's header was known by then
+    double inViewAt = gFrameTimeSeconds; // when the sweep last found it in the frustum: see meshSeen()
     S32 skinnedLod = -1;          // rigged: the LOD its skinned faces were last applied at
 };
 
@@ -852,6 +853,18 @@ void startSculpt(Shape& shape)
 bool memoryPressure();
 LLVOVolume* volumeOf(LLDrawable* drawable);
 
+// Worn meshes' fine LODs follow the view: one out of it for longer than this keeps only its
+// coarsest, the finer ones retire, and turning back loads them again (the coarse one shows
+// meanwhile, agreed 13 December 2026). The margin keeps a look around at full detail. Only
+// worn objects: a building behind the camera casts its shadow into view, and creators'
+// coarse LODs of buildings are often empty, so its shadow would change or vanish.
+constexpr double OFF_VIEW_MESH_SECONDS = 10.0;
+
+bool meshSeen(const WorldObject& object)
+{
+    return !object.bound || gFrameTimeSeconds - object.inViewAt <= OFF_VIEW_MESH_SECONDS;
+}
+
 // Refresh from current users when the time-sliced demand sweep may have lagged. Both
 // admission and eviction use this check, preventing lost late arrivals and reload churn.
 bool meshLodNeeded(Shape& shape, U32 level)
@@ -860,6 +873,8 @@ bool meshLodNeeded(Shape& shape, U32 level)
     {
         LLVOVolume* volume = volumeOf(user);
         if (!volume || user->isDead()) continue;
+        const auto object = sObjects.find(user);
+        if (object != sObjects.end() && !meshSeen(object->second)) continue; // as wantMeshLods(): coarsest only
         const S32 wanted = llclamp(volume->getLOD(), 0, S32(LODS) - 1);
         const U32 actual = U32(llmax(wanted, shape.actualLods[wanted]));
         if (actual >= level)
@@ -975,7 +990,8 @@ void wantMeshLods(WorldObject& object, LLVOVolume* volume)
 
     // Keep exactly the viewer's quality choice. Memory pressure changes retention time,
     // not the requested LOD, and demand is refreshed even when no new request is needed.
-    const S32 wanted = llclamp(volume->getLOD(), 0, S32(LODS) - 1);
+    // Out of view past the turn margin only the coarsest is wanted, so the finer ones retire.
+    const S32 wanted = meshSeen(object) ? llclamp(volume->getLOD(), 0, S32(LODS) - 1) : 0;
     latest->residency.want(U32(wanted), gFrameTimeSeconds);
     if (latest->actualLods[wanted] >= 0) latest->residency.want(U32(latest->actualLods[wanted]), gFrameTimeSeconds);
     if (wanted <= object.askedLod && object.askedWithHeader)
@@ -3572,6 +3588,7 @@ void sweepObjects()
         const F32 radius = extents ? llmax((extents[1] - extents[0]).length() * 0.5f, 1.5f) : entry.drawable->getRadius();
         if (camera->sphereInFrustum(center, radius))
         {
+            entry.object->inViewAt = gFrameTimeSeconds;
             visitTextures(*entry.object);
         }
         wantMeshLods(*entry.object, volume);
