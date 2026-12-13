@@ -2981,17 +2981,20 @@ private:
             NSData* data = [mPassSamples resolveCounterRange:NSMakeRange(slot * MAX_TIMED_PASSES * SAMPLES_PER_PASS, timed * SAMPLES_PER_PASS)];
             const MTLCounterResultTimestamp* samples = data ? static_cast<const MTLCounterResultTimestamp*>(data.bytes) : nullptr;
             if (samples && millisecondsPerTick > 0.0)
-            {
-                mSceneFrameStats.passCount = timed;
+            {                mSceneFrameStats.passCount = timed;
                 for (uint32_t i = 0; i < timed; ++i)
                 {
                     // A pass that recorded nothing this frame left an older frame's samples: 0.
+                    // So does one the GPU skipped, as an indirect dispatch of no groups (Mac OIT
+                    // resolve on an opaque frame): a sample from before this frame was recorded is
+                    // an older frame's.
                     const MTLCounterResultTimestamp* pass = samples + i * SAMPLES_PER_PASS;
+                    const MTLTimestamp recorded = mRecordGpuTime[slot];
+                    const auto fresh = [recorded](MTLTimestamp t) { return t != MTLCounterErrorValue && t != 0 && t >= recorded; };
                     const bool sampled = mPassSampled[slot][i];
-                    const bool isDraw = sampled && pass[2].timestamp != MTLCounterErrorValue && pass[2].timestamp != 0;
+                    const bool isDraw = sampled && fresh(pass[2].timestamp) && fresh(pass[0].timestamp);
                     // A render pass that draws nothing writes no stage samples: its time is 0.
-                    const bool timed = sampled && pass[0].timestamp != MTLCounterErrorValue && pass[1].timestamp != MTLCounterErrorValue &&
-                                       pass[0].timestamp != 0 && pass[1].timestamp >= pass[0].timestamp;
+                    const bool timed = sampled && fresh(pass[0].timestamp) && fresh(pass[1].timestamp) && pass[1].timestamp >= pass[0].timestamp;
                     const double milliseconds = timed ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], milliseconds, vertices);
@@ -3137,6 +3140,11 @@ private:
         mRecordCamera = &camera;
         mRecordTime = std::chrono::steady_clock::now(); // what avatars' motion is carried on to
         std::fill(std::begin(mPassSampled[slot]), std::end(mPassSampled[slot]), false);
+        if (mPassSamples)
+        {
+            MTLTimestamp cpu = 0;
+            [mDevice sampleTimestamps:&cpu gpuTimestamp:&mRecordGpuTime[slot]]; // nothing of this frame runs earlier
+        }
         for (uint32_t i = 0; i < mGraph.passCount(); ++i)
         {
             mRecordPass = i;
@@ -4305,6 +4313,7 @@ private:
     uint32_t mTimedPasses[FRAMES_IN_FLIGHT]{};
     uint64_t mSceneReadbackFrame[FRAMES_IN_FLIGHT]{}; // recorded frame plus one once its counts are copied
     const char* mTimedNames[FRAMES_IN_FLIGHT][MAX_TIMED_PASSES]{};
+    MTLTimestamp mRecordGpuTime[FRAMES_IN_FLIGHT]{}; // the GPU clock when the slot's frame was recorded
     bool mPassSampled[FRAMES_IN_FLIGHT][MAX_TIMED_PASSES]{}; // whether the pass recorded its samples in that frame
 
     // What pass bodies work with, during one recordScene().
