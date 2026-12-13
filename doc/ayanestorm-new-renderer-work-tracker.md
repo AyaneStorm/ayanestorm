@@ -6,13 +6,15 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 
 ## In progress
 
-- W2 skinning work lists (uncommitted, tested): the winning claim in `requestSkinAs()` lists its chosen LOD's vertex blocks per phase (`push.skinWork`, three runs of `blockEnd` words, cannot overflow); skin vertex passes dispatch indirectly from `GpuSceneCounts::skinWork`; audit mode keeps the full-range dispatch. Header edit: asrscene.h (long viewer rebuild). Windows: looking aside 507 -> 1020 fps, crowd baseline GPU 10.91 -> 10.05 ms, street image identical, selftest same as HEAD. Mac: validation clean, fps unchanged or better, but the pass timer shows `skin vertices late` 1.3 -> 19-28 ms in the crowd with no frame-rate loss: likely the indirect dispatch's wait counted in that pass; open, confirm with a Metal capture.
-- W1a (uncommitted, viewer build pending): a skeleton's `lodCap` change re-checks its users' LODs (resets `lodDistance`), at most once a second per skeleton.
-- W1b off-camera mesh demand (uncommitted, viewer build pending; trade-off agreed 13 Dec): worn objects out of the frustum for over 10 s (`OFF_VIEW_MESH_SECONDS`) want only their coarsest LOD in `wantMeshLods()`, and `meshLodNeeded()` no longer vetoes eviction for them; turning back reloads (eviction already lowers `askedLod`). Unworn objects unchanged: buildings behind the camera cast shadows into view. Viewer check: crowd geometry memory with the camera turned away > 10 s, and the reload after turning back.
-- W3 attachment LOD from the attachment's own bounds (not started): rigid single-joint first, wearer as fallback.
+- W2 skinning work lists (committed 767e87c050, viewer build pending; Mac timer question open): the winning claim in `requestSkinAs()` lists its chosen LOD's vertex blocks per phase (`push.skinWork`, three runs of `blockEnd` words, cannot overflow); skin vertex passes dispatch indirectly from `GpuSceneCounts::skinWork`; audit mode keeps the full-range dispatch. Header edit: asrscene.h (long viewer rebuild). Windows: looking aside 507 -> 1020 fps, crowd baseline GPU 10.91 -> 10.05 ms, street image identical, selftest same as HEAD. Mac: validation clean, fps unchanged or better, but the pass timer shows `skin vertices late` 1.3 -> 19-28 ms in the crowd with no frame-rate loss: likely the indirect dispatch's wait counted in that pass; open, confirm with a Metal capture.
+- W1a (committed 767e87c050, viewer build pending): a skeleton's `lodCap` change re-checks its users' LODs (resets `lodDistance`), at most once a second per skeleton.
+- W1b off-camera mesh demand (committed 470a58c1c6, viewer build pending; trade-off agreed 13 Dec): worn objects out of the frustum for over 10 s (`OFF_VIEW_MESH_SECONDS`) want only their coarsest LOD in `wantMeshLods()`, and `meshLodNeeded()` no longer vetoes eviction for them; turning back reloads (eviction already lowers `askedLod`). Unworn objects unchanged: buildings behind the camera cast shadows into view. Viewer check: crowd geometry memory with the camera turned away > 10 s, and the reload after turning back.
+- W3 attachment LOD from the attachment's own bounds: already in place (rigid attachments use their own centre and size in asrworld.cpp; rigged ones use the wearer's extents). No change needed.
 - W1c residency changes in one binding pass; `allocateDeformed()` temporaries (not started).
 
 ## Done
+
+- Fixes: system eyes (0ab669101c), glow in Mac OIT (2617ec5420).
 
 | Item | Commit | Tested | Viewer check |
 |---|---|---|---|
@@ -47,7 +49,4 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 - `allocateDeformed()` temporary vectors.
 
 **Known bugs**
-- Data race on `sLocals` at asrShadowReceiversC.glsl:92 (GPU-AV, Vulkan).
-- `--capture-linear` gave 0x0 on `--street` and `--closeup-hair-blended` (13 Dec).
-- `--selftest` fails at HEAD (Mac binary, 13 Dec): 'the pool never takes more than every list in every cascade' and 'a window of small needs shrinks the pool to them' (asrtestmain.cpp:3151, 3156).
-- Test `render rate holds during the stall` fails on Windows in `--street` / hair close-up runs (seen before and after the Mac OIT change).
+- None open. Fixed 13 Dec (uncommitted, tested Windows + Mac): `sLocals` race (one writer); self-test pool checks were stale since projector shadows (ceiling is every shadow view; the spike's own window keeps it); `--capture-linear` 0x0 was runs without `--scene` (street and close-ups only modify the scene; the test now says so); stall test compared a walking camera's average with one frozen view (camera now held from the normal measurement through the stall).

@@ -3146,10 +3146,10 @@ void testShadowListCapacity()
     {
         most += store.listCapacity(list);
     }
-    const uint64_t cap = most * asr::SHADOW_CASCADES;
+    const uint64_t cap = most * asr::MAX_SHADOW_VIEWS; // cascades and projector maps
     store.noteShadowDemand(uint64_t(1) << 40, 0);
     expect(store.shadowPool() >= cap && store.shadowPool() < cap + cap / 8 + 16384, "the pool never takes more than every list in every cascade");
-    for (uint32_t frame = 0; frame < 240; ++frame)
+    for (uint32_t frame = 0; frame < 2 * 240; ++frame) // the spike's own window keeps it: shrink after the next
     {
         store.noteShadowDemand(0, 100);
     }
@@ -3648,6 +3648,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
     asr::RenderThread renderThread(*device, nullptr);
     std::unique_ptr<asrtest::TestCity> city;
     const Clock::time_point sceneStart = Clock::now();
+    double cameraHeldAt = -1.0; // >= 0: the camera stays at this scene time (the stall test compares one view)
     const auto publishWindowSize = [&]()
     {
         asr::FrameState& state = renderThread.state();
@@ -3673,7 +3674,8 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         if (drawScene)
         {
             state.hasCamera = true;
-            state.camera = city->camera(float(secondsSince(sceneStart)) * sCameraSpeed, state.width, state.height);
+            const double cameraSeconds = cameraHeldAt >= 0.0 ? cameraHeldAt : secondsSince(sceneStart);
+            state.camera = city->camera(float(cameraSeconds) * sCameraSpeed, state.width, state.height);
             state.camera.debugView = sDebugView;
             state.camera.farClip = sFarClip;
             state.shadow = sShadow;
@@ -3988,7 +3990,11 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                 {
                     const bool saved = writePng(sScreenshot, shot.width, shot.height, shot.rgba);
                     printf("%s  screenshot %s (%u x %u)\n", saved ? "ok  " : "FAIL", sScreenshot.c_str(), shot.width, shot.height);
-                    if (!sLinearCapture.empty())
+                    if (!sLinearCapture.empty() && !drawScene)
+                    {
+                        printf("FAIL  linear capture needs --scene: --street and the close-ups only change the scene\n");
+                    }
+                    else if (!sLinearCapture.empty())
                     {
                         const bool linear = writeLinearPfm(sLinearCapture, shot);
                         printf("%s  linear capture %s (%u x %u)\n", linear ? "ok  " : "FAIL", sLinearCapture.c_str(), shot.linearWidth, shot.linearHeight);
@@ -4028,6 +4034,12 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
     bool ran = runMainThread(WARM_UP_SECONDS);
     renderThread.takeStats();
 
+    // The stall freezes the camera wherever it is: hold it there for the normal rate too,
+    // or a moving camera's average is compared with one view, cheaper or dearer (--street).
+    if (stallSeconds > 0.0)
+    {
+        cameraHeldAt = secondsSince(sceneStart);
+    }
     ran = ran && runMainThread(normalSeconds);
     const asr::FrameStats normal = renderThread.takeStats();
     printStats("main thread running", normal, normalSeconds);
@@ -4044,6 +4056,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         expect(stalledFps >= normalFps * 0.8, "render rate holds during the stall");
         expect(stalled.worstFrameSeconds < 0.1, "no frame took 100 ms during the stall");
     }
+    cameraHeldAt = -1.0;
 
     // Proves resizing while drawing. A speed reading passes --keep-size, so it stays at one size,
     // as screenshot runs do.

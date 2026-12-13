@@ -89,7 +89,10 @@ void main()
         sLow[gl_LocalInvocationIndex] = 0x7FFFFFFF;
         sHigh[gl_LocalInvocationIndex] = -0x7FFFFFFF;
     }
-    sLocals = 0u;
+    if (gl_LocalInvocationIndex == 0u)
+    {
+        sLocals = 0u; // one writer: every invocation storing it raced (GPU-AV)
+    }
     barrier();
 
     const uint count = view.shadowCascades == 0u ? 0u : min(shadows.count, SHADOW_CASCADES);
