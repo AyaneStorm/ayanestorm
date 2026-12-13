@@ -370,6 +370,12 @@ constexpr uint32_t SKIN_VERTICES_LATE = 7; // same-frame recovery after current-
 constexpr uint32_t SKIN_AUDIT = 8;         // position checks, after deformation
 constexpr uint32_t SKIN_VERTICES_SHADOW = 9; // casters only a shadow asked for, after the moving cull
 constexpr uint32_t SKIN_PHASES = 10;
+// The GpuSceneCounts::skinWork dispatch of a skin vertex phase, or -1 for a direct one over
+// every block: other phases, and audit mode, which deforms all chosen bindings early.
+constexpr int32_t skinWorkOf(uint32_t phase, bool audit)
+{
+    return audit ? -1 : phase == SKIN_VERTICES ? 0 : phase == SKIN_VERTICES_LATE ? 1 : phase == SKIN_VERTICES_SHADOW ? 2 : -1;
+}
 constexpr uint32_t MORPH_NO_MASK = 0xFFFFFFFFu;
 constexpr uint32_t BINDING_ATTACHED = 1;
 constexpr uint32_t BINDING_SKINNED = 2;
@@ -641,8 +647,11 @@ struct GpuSceneCounts
     uint32_t shadowWanted[2]; // views with any demand
     uint32_t shadowDrawn[2];  // views the pool took: static ones updated, moving ones drawn
     uint32_t shadowPlaced[2]; // pool entries the layout placed
+    // Vertex blocks to deform, early, late and shadow: the binding's first claim lists its
+    // chosen LOD's blocks (requestSkinAs()), the skin vertex passes dispatch over them only.
+    GpuWorkCount skinWork[3];
 };
-static_assert(sizeof(GpuSceneCounts) == 2772 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2820 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4, "shaders read this layout");
 
 // One shadow view, written by the shadow fit pass. Positions are relative to the camera, as
 // scenePosition() places vertices, so a far region keeps its precision.
@@ -769,10 +778,11 @@ struct ScenePush
     uint64_t feedback; // a word per texture slot: see FEEDBACK_SAMPLES
     uint64_t terrains;
     uint64_t macoit; // Mac OIT's per-pixel state: see macoitBytes()
+    uint64_t skinWork; // vertex blocks to deform: three runs of GpuSceneView::blockEnd words, see GpuSceneCounts::skinWork
     uint32_t list;
     uint32_t phase;  // one of CULL_*, SKIN_*, MACOIT_*, or the pyramid level being read
 };
-static_assert(sizeof(ScenePush) == 112, "shaders read this layout");
+static_assert(sizeof(ScenePush) == 120, "shaders read this layout");
 
 // One cluster of a built geometry. Offsets count from the start of GeometryData::blob.
 struct ClusterData

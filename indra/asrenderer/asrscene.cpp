@@ -772,7 +772,8 @@ GpuSceneCounts sceneCountsTemplate()
     }
     counts.selection.vertexCount = CLUSTER_BUCKET_TRIANGLES[CLUSTER_BUCKETS - 1] * 3; // one draw for every size
 
-    for (GpuWorkCount* work : { &counts.retest, &counts.groups[0], &counts.groups[1], &counts.shadowGroups, &counts.shadowMovingGroups })
+    for (GpuWorkCount* work : { &counts.retest, &counts.groups[0], &counts.groups[1], &counts.shadowGroups, &counts.shadowMovingGroups, &counts.skinWork[0],
+                              &counts.skinWork[1], &counts.skinWork[2] })
     {
         work->groups[1] = 1;
         work->groups[2] = 1;

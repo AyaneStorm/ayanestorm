@@ -3169,6 +3169,7 @@ private:
         mRetiredBuffers.clear();
         destroyBufferObject(mSceneVisible);
         destroyBufferObject(mSceneRetest);
+        destroyBufferObject(mSceneSkinWork);
         destroyBufferObject(mSceneGroups);
         destroyBufferObject(mSceneCounts);
         destroyBufferObject(mTextureFeedback);
@@ -4604,7 +4605,8 @@ private:
         const uint64_t groupBytes = mSceneStore.groupCapacity() * sizeof(GpuListEntry);
         const uint64_t retestBytes = mSceneStore.retestCapacity() * sizeof(GpuListEntry);
         if (!growList(mSceneVisible, visibleBytes, "visible cluster list") || !growList(mSceneRetest, retestBytes, "retest list") ||
-            !growList(mSceneGroups, groupBytes, "group list") || !growList(mShadowLists, mSceneStore.shadowListBytes(), "shadow lists", false))
+            !growList(mSceneGroups, groupBytes, "group list") || !growList(mShadowLists, mSceneStore.shadowListBytes(), "shadow lists", false) ||
+            !growList(mSceneSkinWork, skinWorkBytes(), "skin work list"))
         {
             return false;
         }
@@ -4787,6 +4789,7 @@ private:
         mScenePush.visible = mSceneVisible.address;
         mScenePush.counts = mSceneCounts.address;
         mScenePush.retest = mSceneRetest.address;
+        mScenePush.skinWork = mSceneSkinWork.address;
         mScenePush.pyramid = mScenePyramid.address;
         mScenePush.groups = mSceneGroups.address;
         mScenePush.feedback = mTextureFeedback.address;
@@ -4849,8 +4852,22 @@ private:
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mSkinPipeline);
         mScenePush.phase = phase;
         pushScene(commands);
-        vkCmdDispatch(commands, (threads + SKIN_BLOCK - 1) / SKIN_BLOCK, 1, 1);
+        const int32_t work = skinWorkOf(phase, mGraph.isRunning(PassAuditCull));
+        if (work >= 0)
+        {
+            vkCmdDispatchIndirect(commands, mSceneCounts.buffer, offsetof(GpuSceneCounts, skinWork) + work * sizeof(GpuWorkCount));
+        }
+        else
+        {
+            vkCmdDispatch(commands, (threads + SKIN_BLOCK - 1) / SKIN_BLOCK, 1, 1);
+        }
         return true;
+    }
+
+    // Three runs of the vertex block range, one per skin phase: see GpuSceneCounts::skinWork.
+    uint64_t skinWorkBytes() const
+    {
+        return 3ull * std::max<uint64_t>(mSceneStore.skinThreads(SKIN_VERTICES) / SKIN_BLOCK, 1) * sizeof(uint32_t);
     }
 
     bool passDraw(VkImageView colorView, uint64_t argumentsOffset, bool loadColor, bool loadDepth)
@@ -5980,6 +5997,7 @@ private:
     GpuBuffer mSceneTables[SCENE_TABLES];
     GpuBuffer mSceneVisible;
     GpuBuffer mSceneRetest;
+    GpuBuffer mSceneSkinWork; // see GpuSceneCounts::skinWork
     GpuBuffer mSceneGroups;
     GpuBuffer mSceneCounts;
     GpuBuffer mScenePyramid;

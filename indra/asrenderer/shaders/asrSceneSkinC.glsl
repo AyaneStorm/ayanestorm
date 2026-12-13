@@ -22,6 +22,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "asrSceneCommon.glsl"
 #include "asrSceneJointPose.glsl"
+#include "asrSceneCounts.glsl"
 #include "asrSceneSkinDemand.glsl"
 
 layout(local_size_x = 64) in;
@@ -36,7 +37,6 @@ const uint SKIN_GROUPS = 6u;
 const uint SKIN_VERTICES_LATE = 7u;
 const uint SKIN_AUDIT = 8u;
 const uint SKIN_VERTICES_SHADOW = 9u; // casters only a shadow asked for, after the moving cull
-const uint SKIN_BLOCK = 64u;
 const uint MAX_LODS = 4u;
 const uint MORPH_NO_MASK = 0xFFFFFFFFu;
 
@@ -334,9 +334,8 @@ void bind(ViewRef view, uint id)
 // The binding of this workgroup's block, and the block's place inside it. False when the
 // block is free, or its binding draws nothing this frame.
 // Vertex blocks come from SKIN_TABLE_BLOCKS, cluster blocks from SKIN_TABLE_CLUSTER_BLOCKS.
-bool blockBinding(ViewRef view, bool clusterBlocks, out Binding binding, out uint block)
+bool blockBinding(ViewRef view, bool clusterBlocks, uint index, out Binding binding, out uint block)
 {
-    const uint index = gl_WorkGroupID.x;
     if (index >= (clusterBlocks ? view.clusterBlockEnd : view.blockEnd))
     {
         return false;
@@ -456,16 +455,25 @@ vec3 skinnedPoint(ViewRef view, Binding binding, uint vertex)
 
 void skinVertex(ViewRef view)
 {
-    Binding binding;
-    uint block;
-    if (!blockBinding(view, false, binding, block)) return;
-    // Audit mode deforms all chosen bindings early, so its no-occlusion reference
-    // never reads old positions. Normal frames deform only actual draw consumers.
+    // Audit mode deforms all chosen bindings early, over every block, so its no-occlusion
+    // reference never reads old positions. Normal frames run over the blocks the phase's
+    // claims listed (requestSkinAs()), and deform only actual draw consumers.
+    uint index = gl_WorkGroupID.x;
     if (view.skinAudit != 0u)
     {
         if (push.phase != SKIN_VERTICES) return;
     }
-    else if (binding.skinDemand != (push.phase == SKIN_VERTICES_LATE ? SKIN_DEMAND_LATE
+    else
+    {
+        const uint work = push.phase == SKIN_VERTICES_LATE ? 1u : push.phase == SKIN_VERTICES_SHADOW ? 2u : 0u;
+        if (index >= CountsRef(push.output_counts).skinWork[work].entries || index >= view.blockEnd) return;
+        index = WordsRef(push.skinWork).words[work * view.blockEnd + index];
+    }
+    Binding binding;
+    uint block;
+    if (!blockBinding(view, false, index, binding, block)) return;
+    // A listed block whose binding another phase deformed (a stale word past a short list) is passed over.
+    if (view.skinAudit == 0u && binding.skinDemand != (push.phase == SKIN_VERTICES_LATE ? SKIN_DEMAND_LATE
                                   : push.phase == SKIN_VERTICES_SHADOW ? SKIN_DEMAND_SHADOW : SKIN_DEMAND_EARLY)) return;
     const uint vertex = block * SKIN_BLOCK + gl_LocalInvocationID.x;
     const Geometry lod = GeometriesRef(push.geometries).items[binding.chosen];
@@ -547,7 +555,7 @@ void skinCluster(ViewRef view)
 {
     Binding binding;
     uint block;
-    if (!blockBinding(view, true, binding, block)) return;
+    if (!blockBinding(view, true, gl_WorkGroupID.x, binding, block)) return;
     const Geometry lod = GeometriesRef(push.geometries).items[binding.chosen];
     const uint local = block * SKIN_BLOCK + gl_LocalInvocationID.x;
     if (local >= lod.clusterCount) return;
@@ -656,7 +664,7 @@ void auditPositions(ViewRef view)
     if (view.skinAudit == 0u) return;
     Binding binding;
     uint block;
-    if (!blockBinding(view, true, binding, block)) return;
+    if (!blockBinding(view, true, gl_WorkGroupID.x, binding, block)) return;
     const Geometry lod = GeometriesRef(push.geometries).items[binding.chosen];
     const uint local = block * SKIN_BLOCK + gl_LocalInvocationID.x;
     if (local >= lod.clusterCount) return;

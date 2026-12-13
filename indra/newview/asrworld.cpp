@@ -315,6 +315,7 @@ struct AvatarSkeleton
     bool resident = true;     // its skinned copies kept: see setAnimationPeriods()
     double nearViewAt = 0.0;  // gFrameTimeSeconds when it was last near the view
     S32 lodCap = asr::AvatarDetailPolicy::FINEST; // the finest LOD its meshes may use: see setAnimationPeriods()
+    double lodCapCheckedAt = -1e9; // gFrameTimeSeconds when a lodCap change last re-checked its users' LODs
     U32 fullDetailId = 0;     // the skeleton id last set full detail (its shadow at the shown LOD), 0 for none
     ASRAvatarBody::BodyPtr body; // its system body, which keeps the skeleton as users do
 };
@@ -2329,7 +2330,18 @@ void setAnimationPeriods()
     size_t detailRank = 0;
     for (const Ranked& entry : ranked)
     {
-        entry.skeleton->lodCap = entry.alwaysFull ? asr::AvatarDetailPolicy::FINEST : sAvatarDetail.lodCap(detailRank++);
+        AvatarSkeleton& skeleton = *entry.skeleton;
+        const S32 cap = entry.alwaysFull ? asr::AvatarDetailPolicy::FINEST : sAvatarDetail.lodCap(detailRank++);
+        // calcLOD() reads the cap through avatarLodScale(), but nothing re-checked a standing
+        // crowd when ranks or memory pressure moved it: its users kept their old LODs until
+        // the camera or the avatar moved. Re-checked as a distance change of the avatar is,
+        // at most once a second, so two avatars swapping ranks do not flood the LOD queue.
+        if (cap != skeleton.lodCap && gFrameTimeSeconds - skeleton.lodCapCheckedAt >= 1.0)
+        {
+            skeleton.lodCap = cap;
+            skeleton.lodCapCheckedAt = gFrameTimeSeconds;
+            skeleton.lodDistance = -1.f;
+        }
     }
 }
 

@@ -2194,7 +2194,8 @@ private:
         const uint64_t groupBytes = mSceneStore.groupCapacity() * sizeof(GpuListEntry);
         const uint64_t retestBytes = mSceneStore.retestCapacity() * sizeof(GpuListEntry);
         if (!growList(mSceneVisible, visibleBytes, "visible cluster list") || !growList(mSceneRetest, retestBytes, "retest list") ||
-            !growList(mSceneGroups, groupBytes, "group list") || !growList(mShadowLists, mSceneStore.shadowListBytes(), "shadow lists", false))
+            !growList(mSceneGroups, groupBytes, "group list") || !growList(mShadowLists, mSceneStore.shadowListBytes(), "shadow lists", false) ||
+            !growList(mSceneSkinWork, skinWorkBytes(), "skin work list"))
         {
             [blit endEncoding];
             return false;
@@ -2358,6 +2359,7 @@ private:
         mScenePush.visible = addressOf(mSceneVisible);
         mScenePush.counts = addressOf(mSceneCounts);
         mScenePush.retest = addressOf(mSceneRetest);
+        mScenePush.skinWork = addressOf(mSceneSkinWork);
         mScenePush.pyramid = addressOf(mScenePyramid);
         mScenePush.groups = addressOf(mSceneGroups);
         mScenePush.feedback = addressOf(mTextureFeedback);
@@ -2427,10 +2429,26 @@ private:
         [skin setComputePipelineState:mSkinPipeline];
         mScenePush.phase = phase;
         [skin setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-        [skin dispatchThreadgroups:MTLSizeMake((threads + SKIN_BLOCK - 1) / SKIN_BLOCK, 1, 1) threadsPerThreadgroup:MTLSizeMake(SKIN_BLOCK, 1, 1)];
+        const int32_t work = skinWorkOf(phase, mGraph.isRunning(PassAuditCull));
+        if (work >= 0)
+        {
+            [skin dispatchThreadgroupsWithIndirectBuffer:mSceneCounts
+                                    indirectBufferOffset:offsetof(GpuSceneCounts, skinWork) + work * sizeof(GpuWorkCount)
+                                   threadsPerThreadgroup:MTLSizeMake(SKIN_BLOCK, 1, 1)];
+        }
+        else
+        {
+            [skin dispatchThreadgroups:MTLSizeMake((threads + SKIN_BLOCK - 1) / SKIN_BLOCK, 1, 1) threadsPerThreadgroup:MTLSizeMake(SKIN_BLOCK, 1, 1)];
+        }
         [skin updateFence:mSceneFence];
         [skin endEncoding];
         return true;
+    }
+
+    // Three runs of the vertex block range, one per skin phase: see GpuSceneCounts::skinWork.
+    uint64_t skinWorkBytes() const
+    {
+        return 3ull * std::max<uint64_t>(mSceneStore.skinThreads(SKIN_VERTICES) / SKIN_BLOCK, 1) * sizeof(uint32_t);
     }
 
     bool passDraw(id<MTLTexture> color, uint64_t argumentsOffset, bool loadColor, bool loadDepth)
@@ -4154,6 +4172,7 @@ private:
     id<MTLBuffer> mSceneTables[SCENE_TABLES];
     id<MTLBuffer> mSceneVisible = nil;
     id<MTLBuffer> mSceneRetest = nil;
+    id<MTLBuffer> mSceneSkinWork = nil; // see GpuSceneCounts::skinWork
     id<MTLBuffer> mSceneGroups = nil;
     id<MTLBuffer> mSceneCounts = nil;
     id<MTLBuffer> mScenePyramid = nil;

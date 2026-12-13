@@ -148,3 +148,5 @@ lut/
 .glslang/
 .ca
 *.exr
+# NVIDIA driver shader dumps, written where a Vulkan program runs
+ucode.elf

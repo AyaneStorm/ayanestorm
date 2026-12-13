@@ -41,6 +41,7 @@ layout(buffer_reference, std430) buffer CountsRef
     uint shadowWanted[2];
     uint shadowDrawn[2];
     uint shadowPlaced[2];
+    WorkCount skinWork[3]; // early, late, shadow: see requestSkinAs()
 };
 
 // The camera in packed space. Which side of a triangle faces the camera survives any

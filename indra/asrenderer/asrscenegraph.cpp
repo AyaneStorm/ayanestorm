@@ -174,7 +174,8 @@ void declareSceneGraph(FrameGraph& graph)
                                      { ResultShadowViews, ComputeRead },
                                      { ResultDrawArguments, Indirect | ComputeWrite | Keep },
                                      { ResultShadowLists, ComputeRead | ComputeWrite | Keep } });
-    graph.addPass("skin vertices", { { ResultSceneData, ComputeRead | ComputeWrite | Keep } });
+    // The skin vertex passes dispatch over the blocks their claims listed (GpuSceneCounts::skinWork).
+    graph.addPass("skin vertices", { { ResultSceneData, ComputeRead | ComputeWrite | Keep }, { ResultDrawArguments, Indirect | ComputeRead } });
     // Its body is a no-op outside audit mode. Audit positions must follow deformation,
     // while the read-counts pass must still see their results in the same frame.
     graph.addPass("skin audit", { { ResultSceneData, ComputeRead },
@@ -199,7 +200,7 @@ void declareSceneGraph(FrameGraph& graph)
                                    { ResultShadowViews, ComputeRead | ComputeWrite | Keep },
                                    { ResultDrawArguments, Indirect | ComputeWrite | Keep },
                                    { ResultVisibleClusters, ComputeWrite | Keep } });
-    graph.addPass("skin vertices late", { { ResultSceneData, ComputeRead | ComputeWrite | Keep } });
+    graph.addPass("skin vertices late", { { ResultSceneData, ComputeRead | ComputeWrite | Keep }, { ResultDrawArguments, Indirect | ComputeRead } });
     graph.addPass("draw late", { { ResultSceneData, VertexRead },
                                  { ResultDrawArguments, Indirect },
                                  { ResultVisibleClusters, VertexRead },
@@ -245,7 +246,7 @@ void declareSceneGraph(FrameGraph& graph)
                                             { ResultShadowViews, ComputeRead },
                                             { ResultDrawArguments, Indirect | ComputeWrite | Keep },
                                             { ResultShadowLists, ComputeRead | ComputeWrite | Keep } });
-    graph.addPass("skin vertices shadow", { { ResultSceneData, ComputeRead | ComputeWrite | Keep } });
+    graph.addPass("skin vertices shadow", { { ResultSceneData, ComputeRead | ComputeWrite | Keep }, { ResultDrawArguments, Indirect | ComputeRead } });
     graph.addPass("shadow moving", { { ResultSceneData, VertexRead },
                                      { ResultDrawArguments, Indirect },
                                      { ResultShadowViews, VertexRead | FragmentRead | FragmentWrite | Keep },

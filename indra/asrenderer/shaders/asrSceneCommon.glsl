@@ -43,6 +43,7 @@ struct Instance
 // Avatars: see asrscene.h and asrSceneSkinC.glsl.
 const uint BINDING_ATTACHED = 1u;
 const uint BINDING_SKINNED = 2u;
+const uint SKIN_BLOCK = 64u; // vertices a skin workgroup deforms, SKIN_BLOCK in asrscene.h
 const uint SKELETON_PARKED = 1u;
 const uint SKELETON_FULL_DETAIL = 2u; // asrscene.h
 
@@ -640,6 +641,7 @@ layout(push_constant) uniform ScenePush
     uint64_t feedback; // a word per texture slot
     uint64_t terrains;
     uint64_t macoit; // Mac OIT's per-pixel state: see macoitBytes() in asrscene.h
+    uint64_t skinWork; // vertex blocks to deform, three runs of view.blockEnd words: see requestSkinAs()
     uint list;
     uint phase;
 } push;
