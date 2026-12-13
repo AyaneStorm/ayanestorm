@@ -2995,8 +2995,7 @@ private:
                     const bool isDraw = sampled && fresh(pass[2].timestamp) && fresh(pass[0].timestamp);
                     // A render pass that draws nothing writes no stage samples: its time is 0.
                     const bool timed = sampled && fresh(pass[0].timestamp) && fresh(pass[1].timestamp) && pass[1].timestamp >= pass[0].timestamp;
-                    const double milliseconds = timed ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
-                    const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
+                    const double milliseconds = timed ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;                    const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], milliseconds, vertices);
                 }
             }
