@@ -108,23 +108,35 @@ vec4 surfaceColor(out vec2 uvDx, out vec2 uvDy)
     const uint slot = vary_texture & 0xFFFFFu;
     const uint samplerIndex = (vary_texture >> 28) & 3u;
     const bool linearColor = (MaterialsRef(push.materials).items[vary_material].flags & MATERIAL_FLAG_LINEAR_COLOR) != 0u;
-    return tintBaseColor(texture(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv), vary_color, linearColor);
+    // Explicit gradients in every pass: the tail fetches its alpha after divergent rejections, and
+    // Metal picks a slightly different mip from implicit derivatives than from these.
+    return tintBaseColor(textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv, uvDx, uvDy), vary_color,
+                         linearColor);
 }
 
 #if MACOIT_PASS == 2
+// One of the material's other maps reporting its need, as sampleMap() would: a hidden layer
+// skips the sample but keeps the map streamed as when seen.
+void mapFeedback(MaterialMap map, vec2 faceDx, vec2 faceDy)
+{
+    const vec2 uvDx = vec2(dot(map.uvRow0.xy, faceDx), dot(map.uvRow1.xy, faceDx));
+    const vec2 uvDy = vec2(dot(map.uvRow0.xy, faceDy), dot(map.uvRow1.xy, faceDy));
+    // As main() reports the base map: not from helpers, nor from outside the view.
+    if (!gl_HelperInvocation && all(greaterThanEqual(gl_FragCoord.xy, vec2(0.0))) && all(lessThan(gl_FragCoord.xy, ViewRef(push.view).pixelSize.xy)))
+    {
+        giveFeedback(ivec2(gl_FragCoord.xy), map.texture & 0xFFFFFu, uvDx, uvDy);
+    }
+}
+
 // One of the material's other maps, through its own UV transform, reporting its need.
 vec4 sampleMap(MaterialMap map, vec2 faceDx, vec2 faceDy)
 {
+    mapFeedback(map, faceDx, faceDy);
     const vec2 uv = vec2(dot(map.uvRow0, vec3(vary_faceUV, 1.0)), dot(map.uvRow1, vec3(vary_faceUV, 1.0)));
     const vec2 uvDx = vec2(dot(map.uvRow0.xy, faceDx), dot(map.uvRow1.xy, faceDx));
     const vec2 uvDy = vec2(dot(map.uvRow0.xy, faceDy), dot(map.uvRow1.xy, faceDy));
     const uint slot = map.texture & 0xFFFFFu;
     const uint samplerIndex = (map.texture >> 28) & 3u;
-    // As main() reports the base map: not from helpers, nor from outside the view.
-    if (!gl_HelperInvocation && all(greaterThanEqual(gl_FragCoord.xy, vec2(0.0))) && all(lessThan(gl_FragCoord.xy, ViewRef(push.view).pixelSize.xy)))
-    {
-        giveFeedback(ivec2(gl_FragCoord.xy), slot, uvDx, uvDy);
-    }
     return textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), uv, uvDx, uvDy);
 }
 #endif
@@ -168,25 +180,37 @@ float macoitAbsorbanceFraction(float z, float b1, float b2, float l21, float inv
 // front of it, and behind all of them, the moment estimate relative to the last layer, so the
 // layers' own optical depth is never counted twice. The OpenGL version's merge pass did the
 // per-pixel part once; here only tail fragments, which are few, pay for it.
-float macoitFrontTransmittance(MacOITStateRef state, uint pixel, float depth01, uint depthBits)
+// Split in two so the exact part runs before lighting (a zero product skips it: hidden behind an
+// opaque layer) and the moment part only for fragments behind all the layers.
+float macoitKeyedTransmittance(MacOITStateRef state, uint pixel, uint depthBits, out bool beyond)
 {
+    beyond = false;
     float transmittance = 1.0;
-    uint keys[MACOIT_LAYERS];
     for (uint k = 0u; k < MACOIT_LAYERS; ++k)
     {
-        keys[k] = state.words[macoitKeyWord(pixel, k)];
-        if (depthBits <= macoitKeyDepth(keys[k]))
+        const uint key = state.words[macoitKeyWord(pixel, k)];
+        if (depthBits <= macoitKeyDepth(key))
         {
             return transmittance;
         }
-        transmittance *= macoitKeyTransmittance(keys[k]);
+        transmittance *= macoitKeyTransmittance(key);
+        if (transmittance <= 0.0)
+        {
+            return 0.0; // behind an opaque layer: nothing further changes it
+        }
     }
+    beyond = true;
+    return transmittance;
+}
 
+// The moment estimate behind the last layer, as a factor on macoitKeyedTransmittance().
+float macoitTailTransmittance(MacOITStateRef state, uint pixel, float depth01)
+{
     const ivec2 texel = ivec2(gl_FragCoord.xy);
     const float m0 = imageLoad(macoitTailDepth, texel).r;
     if (m0 <= 0.0)
     {
-        return transmittance;
+        return 1.0;
     }
     const vec4 b = mix(imageLoad(macoitMoments, texel) / m0, vec4(0.0, 0.375, 0.0, 0.375), MACOIT_MOMENT_BIAS);
     const float d11 = b.y - b.x * b.x;
@@ -196,21 +220,79 @@ float macoitFrontTransmittance(MacOITStateRef state, uint pixel, float depth01, 
     const float d22 = (b.w - b.y * b.y) - l21D11 * l21;
     const float invD22 = 1.0 / d22;
 
-    const float anchor01 = macoitKeyDepth01(keys[MACOIT_LAYERS - 2u]);
+    const float anchor01 = macoitKeyDepth01(state.words[macoitKeyWord(pixel, MACOIT_LAYERS - 2u)]);
+    const float last01 = macoitKeyDepth01(state.words[macoitKeyWord(pixel, MACOIT_LAYERS - 1u)]);
     const float far01 = uintBitsToFloat(state.words[macoitFarthestWord(pixel)]);
-    const float lastFraction = macoitAbsorbanceFraction(macoitTailCoordinate(macoitKeyDepth01(keys[MACOIT_LAYERS - 1u]), anchor01, far01),
-                                                        b.x, b.y, l21, invD11, invD22);
+    const float lastFraction = macoitAbsorbanceFraction(macoitTailCoordinate(last01, anchor01, far01), b.x, b.y, l21, invD11, invD22);
     const float fraction = macoitAbsorbanceFraction(macoitTailCoordinate(depth01, anchor01, far01), b.x, b.y, l21, invD11, invD22);
-    return transmittance * exp(-m0 * max(fraction - lastFraction, 0.0));
+    return exp(-m0 * max(fraction - lastFraction, 0.0));
 }
 #endif
 
+#if MACOIT_PASS == 1
+// The tail: rejected on count and depth before any texture read, most fragments never sample.
+// Gradients first, while the whole quad runs; the alpha fetch then uses them explicitly.
+void main()
+{
+    const vec2 uvDx = dFdx(vary_uv);
+    const vec2 uvDy = dFdy(vary_uv);
+    if (gl_HelperInvocation)
+    {
+        return; // helpers only lend derivatives; their buffer reads are not suppressed
+    }
+    if (!all(greaterThanEqual(gl_FragCoord.xy, vec2(0.0))) || !all(lessThan(gl_FragCoord.xy, ViewRef(push.view).pixelSize.xy)))
+    {
+        discard; // never form a physical buffer address for a pixel outside this view
+    }
+    const uint pixel = macoitPixel();
+    MacOITStateRef state = MacOITStateRef(push.macoit);
+    if (state.words[macoitCountWord(pixel)] <= MACOIT_LAYERS)
+    {
+        discard; // no tail here
+    }
+    const float depth01 = macoitDepth01();
+    const uint depthBits = macoitDepthBits(depth01);
+    const uint anchor = state.words[macoitKeyWord(pixel, MACOIT_LAYERS - 2u)];
+    if (depthBits <= macoitKeyDepth(anchor))
+    {
+        discard; // at or in front of layer K-2: exact, not in the moments
+    }
+    // Alpha alone: sampled alpha times tint alpha, as tintBaseColor() gives it.
+    const uint slot = vary_texture & 0xFFFFFu;
+    const uint samplerIndex = (vary_texture >> 28) & 3u;
+    const float alpha = clamp(textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv, uvDx, uvDy).a
+                              * vary_color.a, 0.0, 1.0);
+    if (alpha < MACOIT_MIN_LAYER_ALPHA)
+    {
+        discard; // not a layer
+    }
+    const float opticalDepth = macoitOpticalDepth(alpha);
+    const float z = macoitTailCoordinate(depth01, macoitKeyDepth01(anchor), uintBitsToFloat(state.words[macoitFarthestWord(pixel)]));
+    const float z2 = z * z;
+    macoit_target0 = opticalDepth * vec4(z, z2, z2 * z, z2 * z2);
+    macoit_target1 = vec4(opticalDepth, 0.0, 0.0, 0.0);
+}
+#else
 void main()
 {
     vec2 uvDx;
     vec2 uvDy;
     vec4 color = surfaceColor(uvDx, uvDy);
+    const float depth01 = macoitDepth01();
+    const uint depthBits = macoitDepthBits(depth01);
+    const uint pixel = macoitPixel();
+    MacOITStateRef state = MacOITStateRef(push.macoit);
 #if MACOIT_PASS == 2
+    // The exact transmittance in front, before lighting: behind an opaque layer it is zero and
+    // the shading below is skipped. Read only for a real fragment inside the view.
+    float front = 1.0;
+    bool beyond = false;
+    const bool inView = !gl_HelperInvocation && all(greaterThanEqual(gl_FragCoord.xy, vec2(0.0)))
+                        && all(lessThan(gl_FragCoord.xy, ViewRef(push.view).pixelSize.xy));
+    if (inView && color.a > 0.0)
+    {
+        front = macoitKeyedTransmittance(state, pixel, depthBits, beyond);
+    }
     // Lit as opaque surfaces are, only here: the first two passes need alpha alone. A face seen
     // from behind (two-sided) turns its normal to the camera, as the resolve does.
     // Every derivative first, while the whole quad runs: a hole in a hair card still helps its
@@ -218,20 +300,46 @@ void main()
     const vec3 face = cross(dFdx(vary_toCamera), dFdy(vary_toCamera)); // the triangle's own face
     const vec2 faceDx = dFdx(vary_faceUV);
     const vec2 faceDy = dFdy(vary_faceUV);
-    if (color.a > 0.0) // what the alpha test below keeps
+    const Material material = MaterialsRef(push.materials).items[vary_material];
+    const bool fullbright = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u;
+    // Fullbright with no environment term: shadeLegacy() shows none of the lit colour nor a
+    // reflection, so lights, probes, normal and specular maps go unused.
+    const bool lightless = fullbright && ((material.flags & MATERIAL_FLAG_PBR) != 0u || material.envIntensity <= 0.0);
+    if (color.a > 0.0 && front <= 0.0)
     {
-        const Material material = MaterialsRef(push.materials).items[vary_material];
+        // Hidden: weight zero below, but the maps stay streamed as when the layer is seen.
+        if (!lightless && (material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
+        {
+            mapFeedback(material.maps[MATERIAL_MAP_NORMAL], faceDx, faceDy);
+        }
+        if (!lightless && (material.flags & MATERIAL_FLAG_SPECULAR_MAP) != 0u)
+        {
+            mapFeedback(material.maps[MATERIAL_MAP_SPECULAR], faceDx, faceDy);
+        }
+        if (material.maps[MATERIAL_MAP_EMISSIVE].texture != 0u)
+        {
+            mapFeedback(material.maps[MATERIAL_MAP_EMISSIVE], faceDx, faceDy);
+        }
+    }
+    else if (color.a > 0.0) // what the alpha test below keeps
+    {
         vec3 normal = normalize(vary_normal);
         normal = dot(normal, vary_toCamera) < 0.0 ? -normal : normal;
         const vec3 seen = dot(face, vary_toCamera) < 0.0 ? -face : face; // the side seen
-        const bool fullbright = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u;
         // Offset along the surface's own normal, before maps; fullbright shows no lit colour.
         const vec2 shadow = fullbright ? vec2(1.0) : sunMoonShadow(-vary_toCamera, normal, seen);
-        findProbes(ViewRef(push.view).camera.xyz - vary_toCamera, normal);
-        findLocalLights(gl_FragCoord.xy, ViewRef(push.view).camera.xyz - vary_toCamera);
+        if (!lightless)
+        {
+            findProbes(ViewRef(push.view).camera.xyz - vary_toCamera, normal);
+            findLocalLights(gl_FragCoord.xy, ViewRef(push.view).camera.xyz - vary_toCamera);
+        }
         vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0);
         vec4 specularSample = vec4(1.0);
-        if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
+        if (lightless)
+        {
+            // nothing reads the normal or the specular terms
+        }
+        else if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
         {
             normalSample = sampleMap(material.maps[MATERIAL_MAP_NORMAL], faceDx, faceDy);
             normalSample.a = (material.flags & MATERIAL_FLAG_BUMP_IMAGE) != 0u ? 1.0 : normalSample.a; // a bump image's alpha is height
@@ -242,7 +350,7 @@ void main()
             const vec3 bump = legacyBumpNormal(vary_texture, vary_uv, uvDx, uvDy, (material.flags & MATERIAL_FLAG_BUMP_DARKNESS) != 0u);
             normal = applyNormalMap(normal, vary_tangent.xyz, vary_tangent.w, bump * 2.0 - 1.0);
         }
-        if ((material.flags & MATERIAL_FLAG_SPECULAR_MAP) != 0u)
+        if (!lightless && (material.flags & MATERIAL_FLAG_SPECULAR_MAP) != 0u)
         {
             specularSample = sampleMap(material.maps[MATERIAL_MAP_SPECULAR], faceDx, faceDy);
         }
@@ -302,10 +410,6 @@ void main()
     {
         discard; // not a fragment: no count, no optical depth
     }
-    const float depth01 = macoitDepth01();
-    const uint depthBits = macoitDepthBits(depth01);
-    const uint pixel = macoitPixel();
-    MacOITStateRef state = MacOITStateRef(push.macoit);
 
 #if MACOIT_PASS == 0
     const uint before = atomicAdd(state.words[macoitCountWord(pixel)], 1u);
@@ -339,23 +443,9 @@ void main()
         }
         key = max(previous, key); // the one this slot let go goes on behind it
     }
-#elif MACOIT_PASS == 1
-    if (state.words[macoitCountWord(pixel)] <= MACOIT_LAYERS || alpha < MACOIT_MIN_LAYER_ALPHA)
-    {
-        discard; // no tail here, or not a layer
-    }
-    const uint anchor = state.words[macoitKeyWord(pixel, MACOIT_LAYERS - 2u)];
-    if (depthBits <= macoitKeyDepth(anchor))
-    {
-        discard; // at or in front of layer K-2: exact, not in the moments
-    }
-    const float opticalDepth = macoitOpticalDepth(alpha);
-    const float z = macoitTailCoordinate(depth01, macoitKeyDepth01(anchor), uintBitsToFloat(state.words[macoitFarthestWord(pixel)]));
-    const float z2 = z * z;
-    macoit_target0 = opticalDepth * vec4(z, z2, z2 * z, z2 * z2);
-    macoit_target1 = vec4(opticalDepth, 0.0, 0.0, 0.0);
 #else
-    const float weight = alpha * macoitFrontTransmittance(state, pixel, depth01, depthBits);
+    // A hidden layer still adds its optical depth: total coverage is unchanged.
+    const float weight = front > 0.0 ? alpha * front * (beyond ? macoitTailTransmittance(state, pixel, depth01) : 1.0) : 0.0;
     // Its glow, weighted as its colour is: the resolve adds the sums (audit M6).
     const float glow = MaterialsRef(push.materials).items[vary_material].glow;
     macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, glow * weight);
@@ -363,3 +453,4 @@ void main()
     giveFeedback(ivec2(gl_FragCoord.xy), vary_texture & 0xFFFFFu, uvDx, uvDy);
 #endif
 }
+#endif

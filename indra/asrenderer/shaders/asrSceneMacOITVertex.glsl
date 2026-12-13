@@ -19,6 +19,16 @@ layout(location = 6) out vec2 vary_faceUV;    // before the material's transform
 layout(location = 7) out vec4 vary_tangent;   // world; w: the bitangent's sign
 layout(location = 8) flat out uint vary_rank; // the face's layer rank: coplanar layers keep their order (audit M11)
 
+#if MACOIT_LIT
+// As the resolve: the tangent goes with the instance rows, a flipped instance swaps the bitangent.
+vec4 tangentOf(Instance instance, vec3 objectTangent, uint tangentWord, float jointSide)
+{
+    const float handedness = (((tangentWord & 0x10000u) != 0u) != ((instance.flags & INSTANCE_FLIPPED) != 0u) ? -1.0 : 1.0) * jointSide;
+    return vec4(dot(instance.rows[0].xyz, objectTangent), dot(instance.rows[1].xyz, objectTangent), dot(instance.rows[2].xyz, objectTangent),
+                handedness);
+}
+#endif
+
 void main()
 {
     ViewRef view = ViewRef(push.view);
@@ -58,22 +68,25 @@ void main()
 #if MACOIT_LIT
     // Lit as the resolve lights opaque surfaces: skinned normals turn with the palette.
     vec3 objectNormal = attributeNormal(attributes.words[vertex * 4u]);
-    const uint tangentWord = attributes.words[vertex * 4u + 1u];
-    vec3 objectTangent = attributeNormal(tangentWord);
-    float jointSide = 1.0; // skinTangent()'s w
+    // Only normal maps and bump read the tangent: the rest keep the default above.
+    const bool tangentUsed = (material.flags & (MATERIAL_FLAG_NORMAL_MAP | MATERIAL_FLAG_BUMP_BRIGHTNESS | MATERIAL_FLAG_BUMP_DARKNESS)) != 0u;
     if ((instance.flags & INSTANCE_SKINNED) != 0u)
     {
         const Binding binding = BindingsRef(view.skinTables[SKIN_TABLE_BINDINGS]).items[instance.binding];
         objectNormal = skinNormal(view, binding, vertex, objectNormal);
-        const vec4 skinned = skinTangent(view, binding, vertex, objectTangent);
-        objectTangent = skinned.xyz;
-        jointSide = skinned.w;
+        if (tangentUsed)
+        {
+            const uint tangentWord = attributes.words[vertex * 4u + 1u];
+            const vec4 skinned = skinTangent(view, binding, vertex, attributeNormal(tangentWord));
+            vary_tangent = tangentOf(instance, skinned.xyz, tangentWord, skinned.w);
+        }
+    }
+    else if (tangentUsed)
+    {
+        const uint tangentWord = attributes.words[vertex * 4u + 1u];
+        vary_tangent = tangentOf(instance, attributeNormal(tangentWord), tangentWord, 1.0);
     }
     vary_normal = worldNormalOf(instance, objectNormal);
-    // As the resolve: the tangent goes with the instance rows, a flipped instance swaps the bitangent.
-    const float handedness = (((tangentWord & 0x10000u) != 0u) != ((instance.flags & INSTANCE_FLIPPED) != 0u) ? -1.0 : 1.0) * jointSide;
-    vary_tangent = vec4(dot(instance.rows[0].xyz, objectTangent), dot(instance.rows[1].xyz, objectTangent), dot(instance.rows[2].xyz, objectTangent),
-                        handedness);
 #endif
     vary_material = instance.material;
     vary_rank = (instance.flags >> INSTANCE_RANK_SHIFT) & INSTANCE_RANK_MAX;
