@@ -101,7 +101,7 @@ uint macoitPixel()
     return uint(gl_FragCoord.y) * uint(ViewRef(push.view).pixelSize.x) + uint(gl_FragCoord.x);
 }
 
-vec4 surfaceColor(out vec2 uvDx, out vec2 uvDy)
+vec4 surfaceColor(out vec2 uvDx, out vec2 uvDy, out float textureAlpha)
 {
     uvDx = dFdx(vary_uv);
     uvDy = dFdy(vary_uv);
@@ -110,8 +110,9 @@ vec4 surfaceColor(out vec2 uvDx, out vec2 uvDy)
     const bool linearColor = (MaterialsRef(push.materials).items[vary_material].flags & MATERIAL_FLAG_LINEAR_COLOR) != 0u;
     // Explicit gradients in every pass: the tail fetches its alpha after divergent rejections, and
     // Metal picks a slightly different mip from implicit derivatives than from these.
-    return tintBaseColor(textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv, uvDx, uvDy), vary_color,
-                         linearColor);
+    const vec4 texel = textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv, uvDx, uvDy);
+    textureAlpha = texel.a;
+    return tintBaseColor(texel, vary_color, linearColor);
 }
 
 #if MACOIT_PASS == 2
@@ -277,7 +278,8 @@ void main()
 {
     vec2 uvDx;
     vec2 uvDy;
-    vec4 color = surfaceColor(uvDx, uvDy);
+    float textureAlpha;
+    vec4 color = surfaceColor(uvDx, uvDy, textureAlpha);
     const float depth01 = macoitDepth01();
     const uint depthBits = macoitDepthBits(depth01);
     const uint pixel = macoitPixel();
@@ -445,10 +447,12 @@ void main()
     }
 #else
     // A hidden layer still adds its optical depth: total coverage is unchanged.
-    const float weight = front > 0.0 ? alpha * front * (beyond ? macoitTailTransmittance(state, pixel, depth01) : 1.0) : 0.0;
-    // Its glow, weighted as its colour is: the resolve adds the sums (audit M6).
-    const float glow = MaterialsRef(push.materials).items[vary_material].glow;
-    macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, glow * weight);
+    float transmission = front > 0.0 ? front * (beyond ? macoitTailTransmittance(state, pixel, depth01) : 1.0) : 0.0;
+    float weight = alpha * transmission;
+    // Legacy emissive vertices carry glow instead of the face tint's opacity
+    // (LLFace and asMacOITEmissiveF). Texture holes and foreground layers still mask it.
+    float glowAlpha = (material.flags & MATERIAL_FLAG_PBR) != 0u ? alpha : textureAlpha;
+    macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, material.glow * glowAlpha * transmission);
     macoit_target1 = vec4(weight, macoitOpticalDepth(alpha), 0.0, 0.0);
     giveFeedback(ivec2(gl_FragCoord.xy), vary_texture & 0xFFFFFu, uvDx, uvDy);
 #endif

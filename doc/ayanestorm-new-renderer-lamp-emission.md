@@ -34,3 +34,13 @@ Vulkan and Metal now reuse the spent bloom column for two quarter-resolution glo
 ## Checks
 
 All 60 native GLSL 460 entry points passed Khronos glslang and spirv-val for Vulkan 1.3. Surface and OIT SPIR-V both report emissive offset 208 and material stride 224. Checked atlas bounds for dimensions 1 through 16,384. Compare the pictured lamps with RenderGlow off and on in view 0, including ASRendererBloomStrength zero. Check ordinary windows for unintended glow.
+
+## Legacy glass glow and face tint opacity, 13 December 2026
+
+OpenGL's LLFace writes the authored glow into the emissive vertex alpha. asMacOITEmissiveF multiplies it by the diffuse texture alpha and asMacOITCaptureF attenuates it by foreground transmission. Native Mac OIT also multiplied by the face tint opacity, which suppressed glow on translucent glass.
+
+The native colour pass now retains the original texture alpha from the existing fetch. Colour and optical depth still use tinted opacity. Legacy glow uses the texture alpha and foreground transmission. PBR retains the previous weighting. Fully transparent fragments still contribute nothing.
+
+For glow 0.4, texture alpha 0.8, tint alpha 0.25 and transmission 0.5, expected glow rises from 0.04 to 0.16 and colour weight stays 0.10. At tint alpha 1 the change has no effect. The earlier picks did not record tint opacity in this document. Confirm the fixture's face state before attributing the entire screenshot difference to this issue.
+
+All three native Mac OIT fragment entries passed Vulkan 1.3 glslang, spirv-val and SPIRV-Cross MSL generation. The weighting expression passed an isolated GLSL 4.10 check. Viewer and Metal runtime checks pending.
