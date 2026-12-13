@@ -35,6 +35,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -138,6 +139,9 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     const auto elapsed = [&](Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); };
     bool okay = true;
     asr::FrameCapture* capture = nullptr;
+    // A snapshot can miss every crowd caster between cascade updates. Track the
+    // moving triangle peak of each cascade independently over each report period.
+    uint64_t movingPeak[4] = {};
     const auto frame = [&]()
     {
         if (!window.pumpEvents()) return false;
@@ -166,6 +170,12 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
             printf("FAIL render: %s\n", device->lastError().c_str());
             return false;
         }
+        if (audit)
+        {
+            const auto stats = device->sceneStats();
+            for (int c = 0; c < 4; ++c)
+                movingPeak[c] = std::max(movingPeak[c], stats.shadowViewTriangles[1][c]);
+        }
         if (elapsed(refreshAt) >= 0.2)
         {
             device->refreshMemoryBudget();
@@ -178,7 +188,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         const asr::SceneStats stats = device->sceneStats();
         double gpu = 0.0;
         for (uint32_t i = 0; i < stats.passCount; ++i) gpu += stats.passes[i].milliseconds;
-        printf("%s: %.1f fps, GPU %.2f ms; driver %llu/%llu MB, allocator %llu/%llu MB, tracked %llu MB, textures %llu MB, geometry %llu MB, pending %llu\n",
+        printf("%s: %.1f fps, GPU pass sum %.2f ms; driver %llu/%llu MB, allocator %llu/%llu MB, tracked %llu MB, textures %llu MB, geometry %llu MB, pending %llu\n",
                phase, frames / std::max(seconds, 0.001), gpu,
                (unsigned long long)(device->driverUsageBytes.load() / MB), (unsigned long long)(device->driverBudgetBytes.load() / MB),
                (unsigned long long)(device->allocatorUsedBytes.load() / MB), (unsigned long long)(device->allocatorBlockBytes.load() / MB),
@@ -191,18 +201,27 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         // Where the crowd's GPU time goes, and its shadow casters per cascade (--audit fills those).
         for (uint32_t i = 0; i < stats.passCount; ++i)
         {
-            if (stats.passes[i].milliseconds >= 0.3)
+            const auto& pass = stats.passes[i];
+            if (!pass.name) continue;
+            // Include small costs when comparing shadow chains on faster GPUs.
+            if (pass.milliseconds >= 0.3 || (mode == VramTestMode::AvatarSweep &&
+                (std::strncmp(pass.name, "skin ", 5) == 0 || std::strncmp(pass.name, "shadow moving", 13) == 0)))
             {
-                printf("  %-16s %6.2f ms\n", stats.passes[i].name, stats.passes[i].milliseconds);
+                printf("  %-21s %7.3f ms\n", pass.name, pass.milliseconds);
             }
         }
+        if (!audit) return; // triangle counters are disabled on timing runs
         for (uint32_t kind = 0; kind < 2; ++kind)
         {
             const auto& t = stats.shadowViewTriangles[kind];
-            printf("  shadow %s triangles by cascade: %llu %llu %llu %llu, in a further cascade again: %llu\n", kind == 0 ? "static" : "moving",
+            printf("  last sample shadow %s triangles by cascade: %llu %llu %llu %llu, in a further cascade again: %llu\n", kind == 0 ? "static" : "moving",
                    (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3],
                    (unsigned long long)stats.shadowRepeatTriangles[kind]);
         }
+        printf("  peak moving triangles per cascade: %llu %llu %llu %llu\n",
+               (unsigned long long)movingPeak[0], (unsigned long long)movingPeak[1],
+               (unsigned long long)movingPeak[2], (unsigned long long)movingPeak[3]);
+        for (auto& peak : movingPeak) peak = 0;
     };
     // Drain the initial crowd before comparing any frame rates.
     uint64_t frames = 0;
