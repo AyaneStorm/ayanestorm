@@ -40,6 +40,7 @@ extern asr::SkyInput gSky; // --sky, --ao
 enum class CrowdShadow { Shared, Separate, MainOnly };
 extern CrowdShadow gCrowdShadow;
 extern bool gCrowdNear; // --crowd-near: the sweep's camera inside the crowd
+extern bool gCrowdFullDetail; // --crowd-full-detail: every crowd avatar full detail, as self
 }
 
 // asrtestmain.cpp: an uncompressed PNG of 8-bit RGBA rows, top first.

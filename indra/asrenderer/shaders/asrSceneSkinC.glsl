@@ -337,9 +337,13 @@ void bind(ViewRef view, uint id)
     const bool seen = insideView(view, center, box * 1.7321);
     // Without a twin (a chain with no coarser LOD to skin), the binding is its own shadow:
     // off screen it keeps a LOD, so the shadow cull can still admit it (only then is it skinned).
-    // So is a full detail avatar's (SKELETON_FULL_DETAIL): its twin stays idle.
+    // A full detail avatar (SKELETON_FULL_DETAIL: self, render fully) keeps SL's camera LOD, but
+    // its shadow follows the texels like any avatar's: the twin takes the coarse cascades (user,
+    // 14 Dec 2026; self cast 1.6 M triangles into cascade 0 and 1.3 M into 1 every frame). Off
+    // screen (first person) it keeps a main LOD too, so its own shadow near the camera stays fine.
     const bool fullDetail = (skeleton.flags & SKELETON_FULL_DETAIL) != 0u;
-    const bool ownShadow = (binding.twin == 0u || fullDetail) && binding.twinOf == 0u;
+    const bool fullOffScreen = fullDetail && !seen;
+    const bool ownShadow = (binding.twin == 0u || fullOffScreen) && binding.twinOf == 0u;
     // A twin on a shadow chain of its own (InstanceDesc::shadowGeometry) chooses the main LOD
     // from the main binding's chain.
     const uint mainSource = binding.twinOf != 0u ? bindings.items[binding.twinOf].source : binding.source;
@@ -347,13 +351,13 @@ void bind(ViewRef view, uint id)
     // The camera's LOD, the same on the main binding and its twin: both from the main binding's
     // values (cameraLod()). A full detail avatar keeps SL's choice.
     const Binding mainBinding = binding.twinOf != 0u ? bindings.items[binding.twinOf] : binding;
-    const uint slChosen = seen || ownShadow ? chooseLod(view, mainSource, center, size, binding.matrix) : 0u;
+    const uint slChosen = seen || ownShadow || (binding.twinOf != 0u && fullOffScreen) ? chooseLod(view, mainSource, center, size, binding.matrix) : 0u;
     const uint mainChosen = fullDetail || mainBinding.twin == 0u ? slChosen
                           : cameraLod(view, mainBinding, bindings.items[mainBinding.twin], slChosen, center);
     // A shadow twin shares its main binding's chain, size, palette and reach, so the main
     // binding's choice is the same here as there: the twin takes the coarser shadow LOD, or
     // nothing when that is the main one's. Off screen it may still cast into the view.
-    const uint chosen = binding.twinOf != 0u ? fullDetail ? 0u : shadowLod(view, binding.source, ownChain, center, box, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
+    const uint chosen = binding.twinOf != 0u ? shadowLod(view, binding.source, ownChain, center, box, mainChosen, binding.matrix, binding.lodWidth) : mainChosen;
     const Geometry lod = GeometriesRef(push.geometries).items[chosen];
     Geometry own;
     own.firstGroup = binding.targetEntry;

@@ -45,6 +45,7 @@ namespace asrtest
 {
 CrowdShadow gCrowdShadow = CrowdShadow::Shared;
 bool gCrowdNear = false;
+bool gCrowdFullDetail = false;
 asr::ShadowInput gShadowInput{};
 asr::AvatarDetailInput gAvatarDetail{ 0.f };
 asr::SkyInput gSky = asr::earthSky();
@@ -118,6 +119,10 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     {
         const uint32_t skeleton = scene.addSkeleton(CREATURE_JOINTS);
         skeletons.push_back(skeleton);
+        if (gCrowdFullDetail)
+        {
+            scene.setSkeletonFullDetail(skeleton, true); // as the viewer's own avatar
+        }
         for (uint32_t face = 0; face < FACES; ++face)
         {
             // Unique source storage, as different mesh outfits do not share geometry.

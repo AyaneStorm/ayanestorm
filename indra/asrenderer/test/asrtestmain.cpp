@@ -4490,6 +4490,10 @@ int main(int argc, char** argv)
         {
             asrtest::gCrowdNear = true;
         }
+        else if (arg == "--crowd-full-detail")
+        {
+            asrtest::gCrowdFullDetail = true;
+        }
         else if (arg == "--sun-elevation" && i + 1 < argc)
         {
             setSunElevation(std::stof(argv[++i])); // after --sky
