@@ -27,6 +27,19 @@ add_library(asrenderer STATIC asratmosphere.cpp asrcullstats.cpp asrframegraph.c
 target_include_directories(asrenderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(asrenderer PUBLIC Threads::Threads asr_meshoptimizer)
 
+# Tracy in a viewer built with USE_TRACY: the same definitions as cmake/Tracy.cmake gives
+# ll::tracy, whose client llcommon compiles (asrprofile.h). Standalone builds have no Tracy.
+if(USE_TRACY AND DEFINED LIBS_PREBUILT_DIR)
+    target_include_directories(asrenderer SYSTEM PRIVATE ${LIBS_PREBUILT_DIR}/include/tracy)
+    target_compile_definitions(asrenderer PRIVATE TRACY_ENABLE=1 TRACY_ONLY_IPV4=1)
+    if(USE_TRACY_ON_DEMAND)
+        target_compile_definitions(asrenderer PRIVATE TRACY_ON_DEMAND=1)
+    endif()
+    if(USE_TRACY_LOCAL_ONLY)
+        target_compile_definitions(asrenderer PRIVATE TRACY_NO_BROADCAST=1 TRACY_ONLY_LOCALHOST=1)
+    endif()
+endif()
+
 # --- Graphics backend. Linux gets its surface code with the P8 Linux pass. ---
 if(WIN32)
     target_sources(asrenderer PRIVATE asrdevicevulkan.cpp asrvma.cpp ${ASR_THIRD_PARTY}/volk/volk.c)

@@ -26,6 +26,7 @@
  */
 #include "asrscenestore.h"
 #include "asrjointpose.h"
+#include "asrprofile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1754,6 +1755,24 @@ uint32_t SceneStore::bindSkinned(uint32_t instance, const InstanceDesc& desc, bo
         groups = std::max(groups, geometry.groupCount);
         clusters = std::max(clusters, geometry.clusterCount);
     }
+    // The camera may draw a main binding at an LOD of its twin's simplified chain
+    // (asrSceneSkinC.glsl's cameraLod()), so its storage must hold those too. A simplified LOD
+    // has fewer clusters but can have more vertices (thin triangles share fewer): sized from
+    // its own chain alone, the skin passes wrote past it into other avatars (spikes, shards).
+    if (!twin && vertices != 0)
+    {
+        for (uint32_t lod = 0, at = shadowChainOf(desc); lod < MAX_LODS && at != 0; ++lod)
+        {
+            const Geometry& geometry = mGeometries[at];
+            at = geometry.coarser;
+            if (geometry.skinned && geometry.skinJoints != 0 && geometry.skinJoints <= mSkins[desc.skin].joints.size())
+            {
+                vertices = std::max(vertices, geometry.vertexCount);
+                groups = std::max(groups, geometry.groupCount);
+                clusters = std::max(clusters, geometry.clusterCount);
+            }
+        }
+    }
     if (vertices == 0 || clusters == 0)
     {
         return 0;
@@ -2308,6 +2327,7 @@ bool SceneStore::applyTake(uint64_t room)
 
 void SceneStore::update(SceneQueue& queue, SceneChunks& chunks, uint64_t frame, uint64_t uploadLimit, std::chrono::steady_clock::time_point time)
 {
+    ASR_PROFILE_ZONE("ASR SceneStore::update");
     mWrites.clear();
     mTableBytes.clear();
     mWrittenBlobs.clear();

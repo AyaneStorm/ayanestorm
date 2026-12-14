@@ -29,6 +29,7 @@
  * $/LicenseInfo$
  */
 #include "asrdevice.h"
+#include "asrprofile.h"
 #include "asrscenegraph.h"
 #include "asrscenestore.h"
 #include "asrtexturestreaming.h"
@@ -5360,9 +5361,12 @@ private:
                     // Masked, so a short timer that wraps still gives the time between.
                     const uint64_t ticks = (times[i + 1] - times[i]) & mTimestampMask;
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], double(ticks) * mTimestampMilliseconds, 0.0);
+                    ASR_PROFILE_GPU_MS(mTimedNames[slot][i], double(ticks) * mTimestampMilliseconds);
                 }
                 // The scene's GPU time, first timestamp to last: what avatar detail answers to.
-                mAvatarDetail.completed(mAvatarDetailInput, double((times[timed] - times[0]) & mTimestampMask) * mTimestampMilliseconds);
+                const double sceneMs = double((times[timed] - times[0]) & mTimestampMask) * mTimestampMilliseconds;
+                ASR_PROFILE_GPU_MS("ASR scene GPU ms", sceneMs);
+                mAvatarDetail.completed(mAvatarDetailInput, sceneMs);
             }
         }
         if (mSceneReadbackFrame[slot] != 0)

@@ -25,6 +25,7 @@
  * $/LicenseInfo$
  */
 #include "asrrenderthread.h"
+#include "asrprofile.h"
 
 #include <algorithm>
 #include <iterator>
@@ -503,6 +504,7 @@ FrameStats RenderThread::takeStats()
 
 void RenderThread::run()
 {
+    ASR_PROFILE_THREAD("ASR render thread");
     const Clock::time_point start = Clock::now();
     Clock::time_point previousFrame = start;
     Clock::time_point lastMemoryRefresh = start;
@@ -539,6 +541,8 @@ void RenderThread::run()
             const Clock::time_point started = std::max(frameDue, now);
             frameDue = started - frameDue < period ? frameDue + period : started + period;
         }
+        ASR_PROFILE_FRAME("ASR frame");
+        ASR_PROFILE_ZONE("ASR render thread frame");
         // The newest state after the wait, not the one from before it (audit F6). Its size is
         // the window's now; a minimize during the wait shows next loop.
         const FrameState& state = mState.read();

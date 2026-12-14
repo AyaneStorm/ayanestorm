@@ -29,6 +29,7 @@
  * $/LicenseInfo$
  */
 #include "asrdevice.h"
+#include "asrprofile.h"
 #include "asrscenegraph.h"
 #include "asrscenestore.h"
 #include "asrtexturestreaming.h"
@@ -2979,6 +2980,7 @@ private:
     void readSceneResults(uint32_t slot)
     {
         mAvatarDetail.completed(mAvatarDetailInput, double(mFrameGpuMilliseconds.load()));
+        ASR_PROFILE_GPU_MS("ASR scene GPU ms", mFrameGpuMilliseconds.load());
         const uint32_t timed = mTimedPasses[slot];
         if (timed != 0 && mPassSamples)
         {
@@ -3007,6 +3009,7 @@ private:
                     const bool timed = sampled && fresh(pass[0].timestamp) && fresh(pass[1].timestamp) && pass[1].timestamp >= pass[0].timestamp;
                     const double milliseconds = timed ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;                    const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], milliseconds, vertices);
+                    ASR_PROFILE_GPU_MS(mTimedNames[slot][i], milliseconds);
                 }
             }
         }
