@@ -378,6 +378,7 @@ public:
         mProjectorShadows = input.shadow.projectors;
         mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
         mShadowLodTexels = input.shadow.lodTexels;
+        mAvatarDetailInput = input.avatarDetail;
         mShadowDistance = input.shadow.distance;
         mShadowInterval = input.shadow.interval;
         mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
@@ -4724,6 +4725,8 @@ private:
         fillShadowView(view, mShadowCascades, mSunShadowSize, mShadowDistance, mShadowViews.address, mShadowLists.address);
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
+        view.cameraLodPixels = mAvatarDetail.pixels(mAvatarDetailInput);
+        mSceneFrameStats.avatarLodPixels = view.cameraLodPixels;
         // Each cascade is redrawn at its own rate (shadowCascadesDue(), the user's exception to
         // the every-frame rule); in between its readers use its last map, and what went stale
         // meanwhile is gathered for its next update.
@@ -5358,6 +5361,8 @@ private:
                     const uint64_t ticks = (times[i + 1] - times[i]) & mTimestampMask;
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], double(ticks) * mTimestampMilliseconds, 0.0);
                 }
+                // The scene's GPU time, first timestamp to last: what avatar detail answers to.
+                mAvatarDetail.completed(mAvatarDetailInput, double((times[timed] - times[0]) & mTimestampMask) * mTimestampMilliseconds);
             }
         }
         if (mSceneReadbackFrame[slot] != 0)
@@ -6034,6 +6039,8 @@ private:
     uint32_t mShadowCascades = 0;   // 0: RenderShadowDetail 0
     float mShadowLightStep = 1.f;   // GpuSceneView::shadowLightStep
     float mShadowLodTexels = 2.f;   // GpuSceneView::shadowLodTexels
+    AvatarDetailInput mAvatarDetailInput{}; // from FrameInput, each frame
+    AvatarDetail mAvatarDetail;     // GpuSceneView::cameraLodPixels, from the scene's GPU time
     float mShadowDistance = 128.f;  // ASRendererShadowDistance: fillShadowView()
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds
     uint64_t mReportedIgnoredRemovals = 0; // SceneStore::ignoredRemovals() last reported

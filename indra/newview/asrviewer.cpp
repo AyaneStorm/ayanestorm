@@ -1016,6 +1016,10 @@ void ASRViewer::publishFrame(LLWindow* window)
     state.shadow.sunStep = llclamp(F32(sunStep()), 0.f, 10.f);
     static LLCachedControl<F32> shadowLodTexels(gSavedSettings, "ASRendererShadowLodTexels", 8.f);
     state.shadow.lodTexels = llclamp(F32(shadowLodTexels()), 2.f, 64.f);
+    static LLCachedControl<F32> avatarTargetFps(gSavedSettings, "ASRendererAvatarDetailTargetFps", 60.f);
+    static LLCachedControl<F32> avatarLodPixelsMax(gSavedSettings, "ASRendererAvatarLodPixelsMax", 8.f);
+    state.avatarDetail.targetFps = llclamp(F32(avatarTargetFps()), 0.f, 1000.f);
+    state.avatarDetail.pixelsMax = llclamp(F32(avatarLodPixelsMax()), 0.f, 64.f);
     static LLCachedControl<F32> shadowInterval(gSavedSettings, "ASRendererShadowInterval", 66.f);
     state.shadow.interval = llclamp(F32(shadowInterval()), 0.f, 1000.f);
     static LLCachedControl<F32> shadowDistance(gSavedSettings, "ASRendererShadowDistance", 128.f);

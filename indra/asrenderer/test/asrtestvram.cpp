@@ -45,6 +45,7 @@ namespace asrtest
 CrowdShadow gCrowdShadow = CrowdShadow::Shared;
 bool gCrowdNear = false;
 asr::ShadowInput gShadowInput{};
+asr::AvatarDetailInput gAvatarDetail{ 0.f };
 
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
                   const std::string& screenshot)
@@ -170,6 +171,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         input.ui = &ui;
         input.audit = audit; // --audit: also counts shadow casters per cascade
         input.shadow = gShadowInput; // --shadow-interval, --shadow-lod-texels
+        input.avatarDetail = gAvatarDetail; // --avatar-target-fps
         input.capture = capture;
         if (!device->renderFrame(input))
         {
@@ -194,6 +196,10 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         const asr::SceneStats stats = device->sceneStats();
         double gpu = 0.0;
         for (uint32_t i = 0; i < stats.passCount; ++i) gpu += stats.passes[i].milliseconds;
+        if (gAvatarDetail.targetFps > 0.f)
+        {
+            printf("%s: avatar LOD pixels %.2f\n", phase, stats.avatarLodPixels);
+        }
         printf("%s: %.1f fps, GPU pass sum %.2f ms; driver %llu/%llu MB, allocator %llu/%llu MB, tracked %llu MB, textures %llu MB, geometry %llu MB, pending %llu\n",
                phase, frames / std::max(seconds, 0.001), gpu,
                (unsigned long long)(device->driverUsageBytes.load() / MB), (unsigned long long)(device->driverBudgetBytes.load() / MB),

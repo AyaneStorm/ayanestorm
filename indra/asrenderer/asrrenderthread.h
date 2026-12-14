@@ -151,6 +151,7 @@ struct FrameState
     SkyInput sky = earthSky(); // see FrameInput
     ToneInput tone{};          // see FrameInput
     ShadowInput shadow{};      // see FrameInput
+    AvatarDetailInput avatarDetail{}; // see FrameInput
     float anisotropy = 1.f;    // see FrameInput
     CameraTurn turn{};
     bool predictCamera = false; // see CameraPredictor; while turning, only the pivots

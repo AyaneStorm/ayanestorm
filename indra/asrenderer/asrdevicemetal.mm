@@ -323,6 +323,7 @@ public:
             mProjectorShadows = input.shadow.projectors;
             mShadowLightStep = std::cos(std::max(input.shadow.sunStep, 0.f) * 0.0174532925f);
             mShadowLodTexels = input.shadow.lodTexels;
+            mAvatarDetailInput = input.avatarDetail;
             mShadowDistance = input.shadow.distance;
             mShadowInterval = input.shadow.interval;
             mWantedShadowSize = mShadowCascades != 0 ? shadowMapSize(mMemoryBudget.budget(), input.shadow.resolutionScale) : 1;
@@ -453,7 +454,13 @@ public:
             mFramePresented = true;
 
             dispatch_semaphore_t frameSlots = mFrameSlots;
-            [commands addCompletedHandler:^(id<MTLCommandBuffer>) { dispatch_semaphore_signal(frameSlots); }];
+            // The frame's GPU time, start to end of the command buffer: what avatar detail answers
+            // to (pass counters overlap across encoders, this does not).
+            std::atomic<float>* gpuMilliseconds = &mFrameGpuMilliseconds;
+            [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                gpuMilliseconds->store(float((done.GPUEndTime - done.GPUStartTime) * 1000.0));
+                dispatch_semaphore_signal(frameSlots);
+            }];
             [commands commit];
             ++mFrame;
             if (captured)
@@ -2298,6 +2305,8 @@ private:
         fillShadowView(view, mShadowCascades, mShadowSize, mShadowDistance, addressOf(mShadowViews), addressOf(mShadowLists));
         view.shadowLightStep = mShadowLightStep;
         view.shadowLodTexels = mShadowLodTexels;
+        view.cameraLodPixels = mAvatarDetail.pixels(mAvatarDetailInput);
+        mSceneFrameStats.avatarLodPixels = view.cameraLodPixels;
         // Each cascade is redrawn at its own rate (shadowCascadesDue(), the user's exception to
         // the every-frame rule); in between its readers use its last map, and what went stale
         // meanwhile is gathered for its next update.
@@ -2969,6 +2978,7 @@ private:
     // What this slot's earlier frame left behind. That frame has finished.
     void readSceneResults(uint32_t slot)
     {
+        mAvatarDetail.completed(mAvatarDetailInput, double(mFrameGpuMilliseconds.load()));
         const uint32_t timed = mTimedPasses[slot];
         if (timed != 0 && mPassSamples)
         {
@@ -4237,6 +4247,9 @@ private:
     uint32_t mShadowCascades = 0;
     float mShadowLightStep = 1.f;
     float mShadowLodTexels = 2.f;     // GpuSceneView::shadowLodTexels
+    AvatarDetailInput mAvatarDetailInput{}; // from FrameInput, each frame
+    AvatarDetail mAvatarDetail;       // GpuSceneView::cameraLodPixels, from the frame's GPU time
+    std::atomic<float> mFrameGpuMilliseconds{ 0.f }; // the last completed command buffer's, written by its handler
     float mShadowDistance = 128.f;    // ASRendererShadowDistance: fillShadowView()
     bool mShadowReset = true;
     float mShadowInterval = 30.f;   // ASRendererShadowInterval, milliseconds

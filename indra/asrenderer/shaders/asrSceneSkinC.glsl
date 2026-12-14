@@ -180,6 +180,41 @@ uint chooseLod(ViewRef view, uint id, vec3 center, float size, uint paletteCount
     return chosen;
 }
 
+// The camera's LOD of a skinned binding: SL's choice (chooseLod()), or a coarser LOD of its
+// shadow twin's simplified chain (InstanceDesc::shadowGeometry) whose mean triangle is at most
+// view.cameraLodPixels wide on screen. AvatarDetail sets that from the GPU's frame time, so
+// distant avatars coarsen first (doc/ayanestorm-new-renderer-crowd-camera-lod.md). The main
+// binding and its twin both call this with the main binding's values: they agree.
+uint cameraLod(ViewRef view, Binding main, Binding twin, uint slChosen, vec3 center)
+{
+    if (slChosen == 0u || main.twin == 0u || twin.source == main.source)
+    {
+        return slChosen; // no simplified chain of its own
+    }
+    GeometriesRef geometries = GeometriesRef(push.geometries);
+    // A width in metres at `center`, in pixels: the projection's y scale over half the height.
+    const float toPixels = view.projection.y * view.pixelSize.y * 0.5 / max(distance(center, view.camera.xyz), 1e-3);
+    const uint slClusters = geometries.items[slChosen].clusterCount;
+    uint chosen = slChosen;
+    uint id = twin.source;
+    for (uint lod = 0u; lod < MAX_LODS && id != 0u; ++lod)
+    {
+        const Geometry geometry = geometries.items[id];
+        const float width = twin.lodWidth[lod]; // 0 unknown, negative collapsed: never taken
+        if (width <= 0.0 || width * toPixels > view.cameraLodPixels)
+        {
+            break; // widths only grow from here
+        }
+        if (geometry.clusterCount != 0u && geometry.clusterCount < slClusters &&
+            geometry.skinJoints != 0u && geometry.skinJoints <= main.matrix)
+        {
+            chosen = id;
+        }
+        id = geometry.coarser;
+    }
+    return chosen;
+}
+
 // Shadow LOD, for a shadow twin (GpuBinding::twinOf): the coarsest LOD whose triangles are no
 // wider than SHADOW_LOD_TEXELS texels of the finest cascade holding `center`, never finer than
 // the main binding's `mainChosen`, and never the chain's finest (the twin has no room for it,
@@ -309,7 +344,12 @@ void bind(ViewRef view, uint id)
     // from the main binding's chain.
     const uint mainSource = binding.twinOf != 0u ? bindings.items[binding.twinOf].source : binding.source;
     const bool ownChain = mainSource != binding.source;
-    const uint mainChosen = seen || ownShadow ? chooseLod(view, mainSource, center, size, binding.matrix) : 0u;
+    // The camera's LOD, the same on the main binding and its twin: both from the main binding's
+    // values (cameraLod()). A full detail avatar keeps SL's choice.
+    const Binding mainBinding = binding.twinOf != 0u ? bindings.items[binding.twinOf] : binding;
+    const uint slChosen = seen || ownShadow ? chooseLod(view, mainSource, center, size, binding.matrix) : 0u;
+    const uint mainChosen = fullDetail || mainBinding.twin == 0u ? slChosen
+                          : cameraLod(view, mainBinding, bindings.items[mainBinding.twin], slChosen, center);
     // A shadow twin shares its main binding's chain, size, palette and reach, so the main
     // binding's choice is the same here as there: the twin takes the coarser shadow LOD, or
     // nothing when that is the main one's. Off screen it may still cast into the view.

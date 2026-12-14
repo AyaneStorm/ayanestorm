@@ -323,6 +323,8 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     float aoThickness;
     uint aoLayout;
     uint64_t lights;       // LightsRef in asrLights.glsl
+    float cameraLodPixels; // GpuSceneView::cameraLodPixels: asrSceneSkinC.glsl's cameraLod()
+    uint avatarDetailPad[3];
 };
 
 const uint AO_HALF = 1u << 24; // in aoLayout

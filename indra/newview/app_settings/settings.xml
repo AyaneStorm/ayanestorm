@@ -12105,6 +12105,28 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Value</key>
     <real>8.0</real>
   </map>
+  <key>ASRendererAvatarDetailTargetFps</key>
+  <map>
+    <key>Comment</key>
+    <string>New renderer: frame rate to keep in crowds. While the GPU is slower than this, distant avatars are drawn with simplified meshes, the farthest first; near ones keep their detail. 0 keeps every avatar at its finest that is still visible. Self and avatars set to render fully keep full detail.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>F32</string>
+    <key>Value</key>
+    <real>60.0</real>
+  </map>
+  <key>ASRendererAvatarLodPixelsMax</key>
+  <map>
+    <key>Comment</key>
+    <string>New renderer: how many pixels wide an avatar's triangles may become at most when the frame rate target simplifies avatars. 1 changes nothing visible; 0 draws only the levels of detail meshes come with.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>F32</string>
+    <key>Value</key>
+    <real>8.0</real>
+  </map>
   <key>ASRendererShadowMovingOpacity</key>
   <map>
     <key>Comment</key>

@@ -32,6 +32,7 @@
 #pragma once
 
 #include "asratmosphere.h"
+#include "asravatardetail.h"
 #include "asrcullstats.h"
 #include "asrmemorybudget.h"
 #include "asrscene.h"
@@ -179,6 +180,7 @@ struct FrameInput
     const SkyInput* sky = nullptr;         // the scene's sky; earthSky() when not set
     ToneInput tone{};
     ShadowInput shadow{};
+    AvatarDetailInput avatarDetail{};
     float anisotropy = 1.f; // RenderAnisotropicLevel: every linear sampler's, 1 for none, up to the device's
     bool audit = false; // also looks for clusters occlusion culling lost
     OverlayInput overlay{}; // with the scene only
@@ -247,6 +249,7 @@ struct SceneStats
     uint64_t clusterTableBytes = 0;       // and clusters, sources' and deformed copies'
     uint64_t textureCopiesRebased = 0;    // queued shrink used a different actual resident mip
     uint64_t textureCopiesRejected = 0;   // invalid copies kept their previous published image
+    float avatarLodPixels = 0.f;          // GpuSceneView::cameraLodPixels of the last frame recorded
     uint32_t passCount = 0;
     PassTime passes[MAX_TIMED_PASSES];
 };

@@ -55,6 +55,7 @@
 #include "llmaterial.h"
 #include "llmeshrepository.h"
 #include "llmeshoptimizer.h"
+#include "meshoptimizer.h" // meshopt_simplifyWithAttributes(), for the rigged faces' simplified LODs
 #include <atomic>
 #include "llskinningutil.h"
 #include "lltextureentry.h"
@@ -605,6 +606,18 @@ void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::v
     // of the face's size, so the finer copy keeps silhouettes close.
     constexpr F32 SHARES[2] = { 1.f / 48.f, 1.f / 8.f };
     constexpr F32 ERRORS[2] = { 0.04f, 0.01f };
+    // The camera draws these too, when avatar detail asks (asrSceneSkinC.glsl's cameraLod()), so
+    // they keep UVs and normals: a texel's drift counts as error, and open borders stay where
+    // they are, so a hair card's outline and an alpha cut-out do not move.
+    constexpr F32 ATTRIBUTE_WEIGHTS[5] = { 1.f, 1.f, 0.5f, 0.5f, 0.5f }; // u, v, normal
+    std::vector<F32> attributes(size_t(volumeFace.mNumVertices) * 5);
+    for (S32 i = 0; i < volumeFace.mNumVertices; ++i)
+    {
+        F32* to = &attributes[size_t(i) * 5];
+        to[0] = volumeFace.mTexCoords[i].mV[0];
+        to[1] = volumeFace.mTexCoords[i].mV[1];
+        memcpy(to + 2, volumeFace.mNormals[i].getF32ptr(), 3 * sizeof(F32));
+    }
     std::vector<U16> simplified(indexCount);
     std::vector<U32> remap;
     std::vector<asr::SceneVertex> kept;
@@ -613,8 +626,10 @@ void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::v
     for (U32 level = 0; level < 2; ++level)
     {
         const U64 target = llmax(U64(F32(indexCount) * SHARES[level]) / 3 * 3, U64(64 * 3));
-        const U64 count = LLMeshOptimizer::simplify(simplified.data(), volumeFace.mIndices, indexCount, volumeFace.mPositions,
-                                                    volumeFace.mNumVertices, sizeof(LLVector4a), target, ERRORS[level], false, nullptr);
+        const U64 count = meshopt_simplifyWithAttributes<U16>(simplified.data(), volumeFace.mIndices, indexCount,
+                                                              volumeFace.mPositions[0].getF32ptr(), volumeFace.mNumVertices, sizeof(LLVector4a),
+                                                              attributes.data(), 5 * sizeof(F32), ATTRIBUTE_WEIGHTS, 5, nullptr,
+                                                              target, ERRORS[level], meshopt_SimplifyLockBorder);
         if (count < 3 || count > indexCount / 2)
         {
             continue; // nothing gained over the finest

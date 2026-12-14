@@ -972,7 +972,9 @@ struct GpuSceneView
     float aoPower;
     float aoThickness;
     uint32_t aoLayout;        // SkyInput::aoLayout(): 0 with it off
-    uint64_t lights;          // GpuLights (asrlights.h); the atmosphere after the view stays 16-byte aligned
+    uint64_t lights;          // GpuLights (asrlights.h)
+    float cameraLodPixels;    // AvatarDetail::pixels(): a skinned binding's widest mean triangle on screen, in pixels
+    uint32_t avatarDetailPad[3]; // the atmosphere after the view stays 16-byte aligned
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).
@@ -998,7 +1000,7 @@ inline uint64_t resolveTilesBytes(uint32_t width, uint32_t height)
 {
     return RESOLVE_TILES_HEADER + uint64_t(RESOLVE_KINDS) * resolveTileCapacity(width, height) * 4;
 }
-static_assert(sizeof(GpuSceneView) == 1040,"shaders read this layout");
+static_assert(sizeof(GpuSceneView) == 1056,"shaders read this layout");
 static_assert(offsetof(GpuSceneView, probes) == 1008, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, shadowDirty) % 8 == 0, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, instanceLods) % 8 == 0, "std430 aligns a uint64_t to 8");

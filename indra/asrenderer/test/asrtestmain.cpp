@@ -148,6 +148,8 @@ float sSceneStep = 0.f;    // --step SECONDS: scene time advances this much per 
 std::string sMoonMaps;  // --moon-maps DIR
 asr::ToneInput sTone;   // the sky's, as the viewer sets it (--sky starley)
 asr::ShadowInput sShadow; // --shadow-detail, --shadow-scale
+// --avatar-target-fps: off by default, so screenshots compare at the finest detail.
+asr::AvatarDetailInput sAvatarDetail{ 0.f };
 bool sShadowScaleSwitch = false; // --shadow-scale-switch: half the scale every other 2 s, new maps alone (F4)
 uint32_t sDebugView = 0;  // --debug-view
 bool sLookHorizon = false; // --look-horizon: a wide view towards the moon
@@ -3681,6 +3683,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             state.camera.debugView = sDebugView;
             state.camera.farClip = sFarClip;
             state.shadow = sShadow;
+            state.avatarDetail = sAvatarDetail;
             if (sShadowScaleSwitch && (uint32_t(secondsSince(sceneStart) / 2.0) & 1u) != 0u)
             {
                 state.shadow.resolutionScale *= 0.5f;
@@ -4466,6 +4469,14 @@ int main(int argc, char** argv)
         {
             sShadow.lodTexels = std::stof(argv[++i]); // ASRendererShadowLodTexels
         }
+        else if (arg == "--avatar-target-fps" && i + 1 < argc)
+        {
+            sAvatarDetail.targetFps = std::stof(argv[++i]); // ASRenderAvatarDetailTargetFps
+        }
+        else if (arg == "--avatar-lod-pixels-max" && i + 1 < argc)
+        {
+            sAvatarDetail.pixelsMax = std::stof(argv[++i]); // ASRenderAvatarLodPixelsMax
+        }
         else if (arg == "--shadow-chain")
         {
             asrtest::gCrowdShadow = asrtest::CrowdShadow::Separate;
@@ -4575,6 +4586,7 @@ int main(int argc, char** argv)
 
 #ifdef ASR_HAS_DEVICE
     asrtest::gShadowInput = sShadow;
+    asrtest::gAvatarDetail = sAvatarDetail;
     if (vramStress) return asrtest::runVramStress(options, seconds, windowWidth, windowHeight, vramMode, audit, sScreenshot);
     if (encodeTest) return asrtest::runEncodeTest(options);
 #endif

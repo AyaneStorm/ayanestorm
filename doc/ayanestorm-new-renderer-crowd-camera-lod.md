@@ -1,6 +1,23 @@
 # Crowd camera LOD: simplified meshes under a triangle budget
 
-Status: design, 14 Dec 2026. Not built. Work tracker item H (camera draw).
+Status: built 14 Dec 2026, tested in asrenderer_test (Windows + Mac); viewer build pending. Work tracker item H (camera draw).
+
+## As built (differs from the design below)
+
+- No GPU triangle counter: the controller needs only GPU frame time, and `--audit` already gives triangle counts. Section 2's counting and readback are not built.
+- Code: `asravatardetail.h` (controller), `cameraLod()` in asrSceneSkinC.glsl, `GpuSceneView::cameraLodPixels`, `FrameInput`/`FrameState::avatarDetail`. GPU time: Vulkan first to last scene timestamp; Metal command buffer `GPUEndTime - GPUStartTime`.
+- Settings: `ASRendererAvatarDetailTargetFps` (60) and `ASRendererAvatarLodPixelsMax` (8; 0 = SL's LODs only), the `ASRenderer` prefix of the neighbouring keys. Test options `--avatar-target-fps` (default 0 in tests) and `--avatar-lod-pixels-max`.
+- Borders locked on every face, not only alpha ones (open edges are rare on bodies; it keeps card outlines everywhere).
+- Snapshots: the new renderer has no snapshot path yet; `AvatarDetailInput::full` is ready for it.
+
+Measured, `--avatar-sweep --shadow-chain --shadow-lod-texels 8 --shadow-interval 66`, 'back on crowd':
+
+| | SL LODs only (`pixels-max 0`) | P = 1 (target off) | target 30 | target 60 | target 250 |
+|---|---|---|---|---|---|
+| Windows 3080 Ti | 110 fps | 157–160 | – | 160 (P 1.0) | 256–258 (P ~1.45) |
+| Mac M4 | 16.4–16.6 | 23.1–23.7 | 30.2–30.9 (P 1.55) | 51–56 (P 1.4–3.4) | – |
+
+Image: Windows P = 1 vs SL only, 38 pixels differ by more than 8/255 (distant silhouettes); Mac target 60 vs SL only, no visible difference in a side-by-side. P returns to 1.0 when the camera looks aside. Not yet checked: GPU-AV and Metal validation on these runs, and the UV-preserving simplification, which only the viewer builds (the test's tubes are already clean LODs).
 
 ## Problem (measured)
 
