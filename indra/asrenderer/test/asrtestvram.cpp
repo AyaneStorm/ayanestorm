@@ -29,6 +29,7 @@
 #include "asrtestscene.h"
 #include "asrtestwindow.h"
 #include "asravatarresidency.h"
+#include "asrsimplify.h"
 #include "asrtexturestreaming.h"
 
 #include <algorithm>
@@ -73,12 +74,42 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     constexpr uint32_t LODS = 4;
     constexpr float LOD_SWITCH[LODS] = { 0.f, 60.f, 30.f, 14.f }; // the ratio each finer LOD hands over at
     std::vector<asr::GeometryData> lods;
+    Mesh finest;
+    std::vector<asr::SkinWeights> finestWeights;
     for (uint32_t lod = 0; lod < LODS; ++lod)
     {
         std::vector<asr::SkinWeights> weights;
         const uint32_t rings = 16u << lod; // 16, 32, 64, 128
         const Mesh mesh = makeTube(rings, rings, weights);
         lods.push_back(build(mesh, &CREATURE_BOX, weights.data()));
+        finest = mesh;
+        finestWeights = weights;
+    }
+    // --shadow-chain: the shadow chain the viewer makes, from the finest (asrsimplify.cpp).
+    std::vector<asr::GeometryData> simplified;
+    if (gCrowdShadow == CrowdShadow::Separate)
+    {
+        asr::SimplifiedLod made[asr::SIMPLIFIED_LODS];
+        asr::simplifyFace(finest.indices.data(), uint32_t(finest.indices.size()), finest.vertices[0].position, sizeof(asr::SceneVertex),
+                          finest.vertices[0].normal, sizeof(asr::SceneVertex), finest.vertices[0].uv, sizeof(asr::SceneVertex),
+                          uint32_t(finest.vertices.size()), made);
+        for (const asr::SimplifiedLod& lod : made)
+        {
+            if (lod.indices.empty())
+            {
+                continue;
+            }
+            Mesh mesh;
+            std::vector<asr::SkinWeights> weights;
+            for (const uint32_t source : lod.vertices)
+            {
+                mesh.vertices.push_back(finest.vertices[source]);
+                weights.push_back(finestWeights[source]);
+            }
+            mesh.indices = lod.indices;
+            simplified.push_back(build(mesh, &CREATURE_BOX, weights.data()));
+            printf("crowd shadow chain: %zu triangles from %zu\n", mesh.indices.size() / 3, finest.indices.size() / 3);
+        }
     }
     const uint32_t skin = scene.addSkin(creatureSkin());
     std::vector<uint32_t> skeletons, materials;
@@ -91,10 +122,21 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
             // Unique source storage, as different mesh outfits do not share geometry.
             // --shadow-chain: the finest alone, as a rigged SL face with no usable coarser LOD,
             // and the coarser ones as its shadow chain (the viewer's simplified LODs).
-            uint32_t ownGeometry = scene.addGeometry(asr::GeometryData(lods[0]));
-            for (uint32_t lod = 1; lod + 1 < LODS; ++lod)
+            uint32_t ownGeometry = 0;
+            if (gCrowdShadow == CrowdShadow::Separate)
             {
-                ownGeometry = scene.addGeometry(asr::GeometryData(lods[lod]), ownGeometry, LOD_SWITCH[lod]);
+                for (const asr::GeometryData& lod : simplified)
+                {
+                    ownGeometry = scene.addGeometry(asr::GeometryData(lod), ownGeometry, 0.f);
+                }
+            }
+            else
+            {
+                ownGeometry = scene.addGeometry(asr::GeometryData(lods[0]));
+                for (uint32_t lod = 1; lod + 1 < LODS; ++lod)
+                {
+                    ownGeometry = scene.addGeometry(asr::GeometryData(lods[lod]), ownGeometry, LOD_SWITCH[lod]);
+                }
             }
             // --shadow-main-only uploads the same meshes but links neither chain.
             // A shared camera chain would still allocate a twin in bindTwin().

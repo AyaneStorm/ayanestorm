@@ -55,7 +55,7 @@
 #include "llmaterial.h"
 #include "llmeshrepository.h"
 #include "llmeshoptimizer.h"
-#include "meshoptimizer.h" // meshopt_simplifyWithAttributes(), for the rigged faces' simplified LODs
+#include "asrsimplify.h" // the rigged faces' simplified LODs
 #include <atomic>
 #include "llskinningutil.h"
 #include "lltextureentry.h"
@@ -566,7 +566,6 @@ void removeShadowLods(ShapeFace& face)
 // gets two simplified copies instead, about an eighth and a fiftieth of its triangles, each
 // keeping only the vertices it uses. The shadow twin takes the coarsest whose triangles its
 // cascade's texels cannot tell from the finest's (shadowLod() in asrSceneSkinC.glsl).
-constexpr U32 SHADOW_LOD_MIN_TRIANGLES = 512;
 // Temporary: rigged faces' shadow LOD outcomes, for the log (worker threads add to them).
 std::atomic<U32> sShadowLodsMade{ 0 };
 std::atomic<U32> sShadowLodsSmall{ 0 };
@@ -597,58 +596,37 @@ void addShadowLods(ShapeFace& face, const LLVolumeFace& volumeFace, const std::v
     {
         return;
     }
-    if (indexCount < SHADOW_LOD_MIN_TRIANGLES * 3)
+    // asrsimplify.cpp makes them, as for asrenderer_test's crowd. Coarsest first: each is added
+    // with the last as its coarser LOD.
+    asr::SimplifiedLod lods[asr::SIMPLIFIED_LODS];
+    const asr::SimplifyResult result = asr::simplifyFace(volumeFace.mIndices, indexCount,
+                                                         vertices[0].position, sizeof(asr::SceneVertex),
+                                                         vertices[0].normal, sizeof(asr::SceneVertex),
+                                                         vertices[0].uv, sizeof(asr::SceneVertex),
+                                                         U32(vertices.size()), lods);
+    if (result == asr::SimplifyResult::Small)
     {
         ++sShadowLodsSmall;
         return;
     }
-    // Coarsest first: each is added with the last as its coarser LOD. The error is a share
-    // of the face's size, so the finer copy keeps silhouettes close.
-    constexpr F32 SHARES[2] = { 1.f / 48.f, 1.f / 8.f };
-    constexpr F32 ERRORS[2] = { 0.04f, 0.01f };
-    // The camera draws these too, when avatar detail asks (asrSceneSkinC.glsl's cameraLod()), so
-    // they keep UVs and normals: a texel's drift counts as error, and open borders stay where
-    // they are, so a hair card's outline and an alpha cut-out do not move.
-    constexpr F32 ATTRIBUTE_WEIGHTS[5] = { 1.f, 1.f, 0.5f, 0.5f, 0.5f }; // u, v, normal
-    std::vector<F32> attributes(size_t(volumeFace.mNumVertices) * 5);
-    for (S32 i = 0; i < volumeFace.mNumVertices; ++i)
-    {
-        F32* to = &attributes[size_t(i) * 5];
-        to[0] = volumeFace.mTexCoords[i].mV[0];
-        to[1] = volumeFace.mTexCoords[i].mV[1];
-        memcpy(to + 2, volumeFace.mNormals[i].getF32ptr(), 3 * sizeof(F32));
-    }
-    std::vector<U16> simplified(indexCount);
-    std::vector<U32> remap;
     std::vector<asr::SceneVertex> kept;
     std::vector<asr::SkinWeights> keptWeights;
     U32 coarser = 0;
-    for (U32 level = 0; level < 2; ++level)
+    for (U32 level = 0; level < asr::SIMPLIFIED_LODS; ++level)
     {
-        const U64 target = llmax(U64(F32(indexCount) * SHARES[level]) / 3 * 3, U64(64 * 3));
-        const U64 count = meshopt_simplifyWithAttributes<U16>(simplified.data(), volumeFace.mIndices, indexCount,
-                                                              volumeFace.mPositions[0].getF32ptr(), volumeFace.mNumVertices, sizeof(LLVector4a),
-                                                              attributes.data(), 5 * sizeof(F32), ATTRIBUTE_WEIGHTS, 5, nullptr,
-                                                              target, ERRORS[level], meshopt_SimplifyLockBorder);
-        if (count < 3 || count > indexCount / 2)
+        const asr::SimplifiedLod& lod = lods[level];
+        if (lod.indices.empty())
         {
-            continue; // nothing gained over the finest
+            continue;
         }
-        remap.assign(vertices.size(), U32_MAX);
         kept.clear();
         keptWeights.clear();
-        for (U64 i = 0; i < count; ++i)
+        for (const U32 source : lod.vertices)
         {
-            U32& to = remap[simplified[i]];
-            if (to == U32_MAX)
-            {
-                to = U32(kept.size());
-                kept.push_back(vertices[simplified[i]]);
-                keptWeights.push_back(weights[simplified[i]]);
-            }
-            simplified[i] = U16(to);
+            kept.push_back(vertices[source]);
+            keptWeights.push_back(weights[source]);
         }
-        coarser = sScene->addGeometry(asr::buildGeometry(kept.data(), U32(kept.size()), simplified.data(), U32(count), &face.box, keptWeights.data()),
+        coarser = sScene->addGeometry(asr::buildGeometry(kept.data(), U32(kept.size()), lod.indices.data(), U32(lod.indices.size()), &face.box, keptWeights.data()),
                                       coarser, 0.f);
         face.shadowGeometries[level] = coarser;
     }
@@ -5003,6 +4981,8 @@ void logMain(LogLines& out, F64 elapsed)
                  << stats.shadowMovingClusters << " (by kind opaque/two-sided/masked/masked two-sided/blended/blended two-sided "
                  << stats.shadowMovingKinds[0] << "/" << stats.shadowMovingKinds[1] << "/" << stats.shadowMovingKinds[2] << "/"
                  << stats.shadowMovingKinds[3] << "/" << stats.shadowMovingKinds[4] << "/" << stats.shadowMovingKinds[5]
+                 << "; moving triangles per cascade " << stats.shadowViewTriangles[1][0] << "/" << stats.shadowViewTriangles[1][1] << "/"
+                 << stats.shadowViewTriangles[1][2] << "/" << stats.shadowViewTriangles[1][3]
                  << "; moving instances "<< stats.movingInstances << ", skinned faces " << stats.skinnedInstances << " of which with a shadow twin "
                  << (stats.skinnedBindings - stats.skinnedInstances)
                  << "), retest entries " << stats.retestEntries << ", groups " << stats.groupEntries

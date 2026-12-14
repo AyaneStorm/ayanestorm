@@ -18,10 +18,14 @@ set(ASR_SHADER_OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 
 # --- Portable code, built on every platform. ---------------------------------
 find_package(Threads REQUIRED)
+# Mesh simplification, one copy for the renderer, its tests and the viewer (llmeshoptimizer).
+file(GLOB ASR_MESHOPTIMIZER_SOURCES ${ASR_THIRD_PARTY}/meshoptimizer/*.cpp)
+add_library(asr_meshoptimizer STATIC ${ASR_MESHOPTIMIZER_SOURCES})
+target_include_directories(asr_meshoptimizer PUBLIC ${ASR_THIRD_PARTY}/meshoptimizer)
 add_library(asrenderer STATIC asratmosphere.cpp asrcullstats.cpp asrframegraph.cpp asrlights.cpp asrmemorybudget.cpp asrprobes.cpp asrrenderthread.cpp asrscene.cpp asrscenefile.cpp
-    asrscenegraph.cpp asrscenestore.cpp asrscenestorememory.cpp asrjointpose.cpp asrtexturefeedback.cpp asrtexturequeue.cpp asruilist.cpp)
+    asrscenegraph.cpp asrscenestore.cpp asrscenestorememory.cpp asrsimplify.cpp asrjointpose.cpp asrtexturefeedback.cpp asrtexturequeue.cpp asruilist.cpp)
 target_include_directories(asrenderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(asrenderer PUBLIC Threads::Threads)
+target_link_libraries(asrenderer PUBLIC Threads::Threads asr_meshoptimizer)
 
 # --- Graphics backend. Linux gets its surface code with the P8 Linux pass. ---
 if(WIN32)
