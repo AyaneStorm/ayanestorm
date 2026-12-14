@@ -50,6 +50,7 @@
  *   asrenderer_test --vram-stress        real VRAM overcommit, mip retirement and recovery
  *   asrenderer_test --vram-managed       same asset arrivals with bounded first-image mips
  *   asrenderer_test --avatar-sweep        crowd camera turn with and without VRAM pressure
+ *                   [--shadow-chain | --shadow-main-only]  fixed camera mesh with or without shadow twins
  *   asrenderer_test --mouse-probe [--seconds N]  Mac: does mouse motion arrive while the main thread reads no events
  *
  * Exit code 0 means every check passed.
@@ -4466,7 +4467,11 @@ int main(int argc, char** argv)
         }
         else if (arg == "--shadow-chain")
         {
-            asrtest::gShadowChain = true;
+            asrtest::gCrowdShadow = asrtest::CrowdShadow::Separate;
+        }
+        else if (arg == "--shadow-main-only")
+        {
+            asrtest::gCrowdShadow = asrtest::CrowdShadow::MainOnly;
         }
         else if (arg == "--sun-elevation" && i + 1 < argc)
         {

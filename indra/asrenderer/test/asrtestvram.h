@@ -34,7 +34,9 @@ enum class VramTestMode { Overcommit, ManagedTextures, AvatarSweep };
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
                   const std::string& screenshot);
 extern asr::ShadowInput gShadowInput; // the shadow options the main program read
-extern bool gShadowChain; // --shadow-chain: the crowd's faces cast through shadow chains (InstanceDesc::shadowGeometry)
+// Separate and MainOnly keep the same finest camera mesh for the twin comparison.
+enum class CrowdShadow { Shared, Separate, MainOnly };
+extern CrowdShadow gCrowdShadow;
 }
 
 // asrtestmain.cpp: an uncompressed PNG of 8-bit RGBA rows, top first.

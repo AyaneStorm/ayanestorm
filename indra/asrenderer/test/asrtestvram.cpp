@@ -42,7 +42,7 @@
 
 namespace asrtest
 {
-bool gShadowChain = false;
+CrowdShadow gCrowdShadow = CrowdShadow::Shared;
 asr::ShadowInput gShadowInput{};
 
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
@@ -94,8 +94,11 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
             {
                 ownGeometry = scene.addGeometry(asr::GeometryData(lods[lod]), ownGeometry, LOD_SWITCH[lod]);
             }
-            const uint32_t shadowGeometry = gShadowChain ? ownGeometry : 0;
-            ownGeometry = scene.addGeometry(asr::GeometryData(lods[LODS - 1]), gShadowChain ? 0 : ownGeometry, LOD_SWITCH[LODS - 1]);
+            // --shadow-main-only uploads the same meshes but links neither chain.
+            // A shared camera chain would still allocate a twin in bindTwin().
+            const uint32_t shadowGeometry = gCrowdShadow == CrowdShadow::Separate ? ownGeometry : 0;
+            const uint32_t coarser = gCrowdShadow == CrowdShadow::Shared ? ownGeometry : 0;
+            ownGeometry = scene.addGeometry(asr::GeometryData(lods[LODS - 1]), coarser, LOD_SWITCH[LODS - 1]);
             asr::MaterialDesc material;
             material.color[0] = 0.4f + float(avatar % 5) * 0.12f;
             const uint32_t id = scene.addMaterial(material);
@@ -198,6 +201,13 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
                (unsigned long long)stats.pendingGeometries);
         const asr::FrameParts parts = device->frameParts();
         printf("  last frame: GPU wait %.2f ms, record %.2f ms, present %.2f ms\n", parts.waitForGpu * 1000.0, parts.record * 1000.0, parts.present * 1000.0);
+        if (mode == VramTestMode::AvatarSweep)
+        {
+            // Check comparable draw work even on timing runs, where triangle auditing is off.
+            printf("  last sample clusters: %llu camera, %llu moving shadow; live blocks: %llu vertex, %llu cluster\n",
+                   (unsigned long long)(stats.earlyClusters + stats.lateClusters), (unsigned long long)stats.shadowMovingClusters,
+                   (unsigned long long)stats.vertexBlockLive, (unsigned long long)stats.clusterBlockLive);
+        }
         // Where the crowd's GPU time goes, and its shadow casters per cascade (--audit fills those).
         for (uint32_t i = 0; i < stats.passCount; ++i)
         {
@@ -233,6 +243,21 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     } while (okay && elapsed(since) < 60.0 && (device->sceneStats().pendingGeometries != 0 || elapsed(since) < 5.0));
     report("crowd loaded", frames, elapsed(since));
     if (!okay || device->sceneStats().pendingGeometries != 0) return 1;
+    if (mode == VramTestMode::AvatarSweep)
+    {
+        const auto stats = device->sceneStats();
+        const uint32_t twins = stats.skinnedBindings - stats.skinnedInstances;
+        printf("  %u skinned faces, %u shadow twins allocated\n", stats.skinnedInstances, twins);
+        printf("  table capacity: %llu bytes, including %llu skinned position bytes and %llu cluster bytes\n",
+               (unsigned long long)stats.tableBytes, (unsigned long long)stats.skinnedPositionBytes,
+               (unsigned long long)stats.clusterTableBytes);
+        if (stats.skinnedInstances != AVATARS * FACES ||
+            twins != (gCrowdShadow == CrowdShadow::MainOnly ? 0u : AVATARS * FACES))
+        {
+            printf("FAIL unexpected crowd binding counts\n");
+            return 1;
+        }
+    }
     if (!screenshot.empty())
     {
         // --screenshot: the loaded crowd, posed at time 0 so runs compare.
