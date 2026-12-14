@@ -27,6 +27,8 @@
 #include "asrframegraph.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <utility>
 
 namespace asr
@@ -353,6 +355,16 @@ bool FrameGraph::run(uint32_t index)
         return true;
     }
 
+    // Diagnostics: ASR_SKIP_PASSES names passes (comma separated) never recorded, to time a
+    // frame without them. Its output is whatever the pass left last, or nothing.
+    static const std::string skipped = [] {
+        const char* names = std::getenv("ASR_SKIP_PASSES");
+        return names ? "," + std::string(names) + "," : std::string();
+    }();
+    if (!skipped.empty() && skipped.find("," + std::string(pass.name) + ",") != std::string::npos)
+    {
+        return true;
+    }
     if (pass.body && !pass.body())
     {
         return false;
