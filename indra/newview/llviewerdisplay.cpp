@@ -64,6 +64,9 @@
 #include "llglheaders.h"
 #include "llgltfmateriallist.h"
 #include "llhudmanager.h"
+// <AS:Chanayane> Draw attachment text after the native HUD overlay.
+#include "llhudtext.h"
+// </AS:Chanayane>
 #include "llimagepng.h"
 #include "llmachineid.h"
 #include "llmemory.h"
@@ -238,7 +241,7 @@ void display_startup()
 
 // <AS:Chanayane> The new renderer draws the world on its own thread. This keeps alive
 // what the minimized branch of display() keeps alive, gets objects built, hands over
-// what changed, and then draws the UI. Nothing is culled or sorted here.
+// what changed, and then draws the UI. World geometry is culled on the render thread.
 void display_update_camera();
 
 static void display_native(bool rebuild)
@@ -264,6 +267,10 @@ static void display_native(bool rebuild)
         LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Env Update");
         LLEnvironment::instance().update(LLViewerCamera::getInstance());
     }
+
+    // Match display() even on frames that reuse the previous UI recording.
+    LLHUDManager::getInstance()->updateEffects();
+    LLHUDObject::updateAll();
 
     const F32 max_geom_update_time = 0.005f * 10.f * gFrameIntervalSeconds.value(); // 50 ms/second update time
     gPipeline.createObjects(max_geom_update_time);
@@ -302,6 +309,30 @@ static void display_native(bool rebuild)
             LLGLSDefault gls_default;
             LLGLSUIDefault gls_ui;
             gPipeline.disableLights();
+            // Attachment text uses HUD coordinates. Restore both matrix stacks and
+            // the projection globals used by hud_render_text() before drawing 3D UI.
+            if (LLPipeline::sShowHUDAttachments)
+            {
+                const glm::mat4 projection = get_current_projection();
+                const glm::mat4 modelview = get_current_modelview();
+                gGL.matrixMode(LLRender::MM_PROJECTION);
+                gGL.pushMatrix();
+                gGL.matrixMode(LLRender::MM_MODELVIEW);
+                gGL.pushMatrix();
+                if (setup_hud_matrices())
+                {
+                    gUIProgram.bind();
+                    gGL.color4f(1, 1, 1, 1);
+                    LLHUDText::renderAllHUD();
+                    gUIProgram.unbind();
+                }
+                gGL.matrixMode(LLRender::MM_PROJECTION);
+                gGL.popMatrix();
+                gGL.matrixMode(LLRender::MM_MODELVIEW);
+                gGL.popMatrix();
+                set_current_projection(projection);
+                set_current_modelview(modelview);
+            }
             render_ui_3d();
         }
     }
