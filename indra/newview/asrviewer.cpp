@@ -420,7 +420,9 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     static LLCachedControl<F32> aoThickness(gSavedSettings, "ASVBAOThickness", 0.6f);
     const bool aoBasic = aoTechnique() == 0;
     const S32 quality = aoBasic ? 1 : llclamp(S32(aoQuality()), 1, 4);
-    sky.aoSlices = !aoOn() ? 0 : quality == 1 ? 3 : quality == 4 ? 9 : 4;
+    // Quality 4 takes quality 3's 4 slices: 9 measured twice the time (1.63 against 0.86 ms, close
+    // crowd at 3440x1328) for no visible change after the denoise (max 5/255, 14 Dec 2026).
+    sky.aoSlices = !aoOn() ? 0 : quality == 1 ? 3 : 4;
     sky.aoHalf = quality < 3;
     sky.aoBlur = 2 * (aoBasic ? 2 : llclamp(S32(aoDenoise()), 0, 3)); // cells, a multiple of 2
     sky.aoRadius = llclamp(F32(aoRadius()), 0.05f, 10.f);
@@ -1020,6 +1022,10 @@ void ASRViewer::publishFrame(LLWindow* window)
     static LLCachedControl<F32> avatarLodPixelsMax(gSavedSettings, "ASRendererAvatarLodPixelsMax", 8.f);
     state.avatarDetail.targetFps = llclamp(F32(avatarTargetFps()), 0.f, 1000.f);
     state.avatarDetail.pixelsMax = llclamp(F32(avatarLodPixelsMax()), 0.f, 64.f);
+    // Diagnostic: asrenderer_test's --audit, for the counters that contend (per-cascade shadow
+    // triangles in the log). Costs GPU time while on.
+    static LLCachedControl<bool> audit(gSavedSettings, "ASRendererAudit", false);
+    state.audit = audit();
     static LLCachedControl<F32> shadowInterval(gSavedSettings, "ASRendererShadowInterval", 66.f);
     state.shadow.interval = llclamp(F32(shadowInterval()), 0.f, 1000.f);
     static LLCachedControl<F32> shadowDistance(gSavedSettings, "ASRendererShadowDistance", 128.f);

@@ -38,7 +38,7 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 
 **Other passes**
 - W opaque resolve 6.32 ms: split attribute reconstruction, probes, local lights, material.
-- W/H AO 3.5 ms: sampling loop vs blur, depth fetch reuse.
+- W/H AO 3.5 ms: step 1 done 14 Dec (uncommitted, viewer build pending). The crowd sweep now runs `--sky`/`--ao`; AO cost grows as the camera nears (city 0.37 ms, close crowd 1.63 ms at 3440x1328, viewer 3.7 ms). Quality 4's 9 slices against quality 3's 4: 1.63 vs 0.86 ms, image max 5/255 after the denoise, so the new renderer maps quality 4 to 4 slices (asrviewer.cpp; GL setting untouched; test `--ao 9` keeps 9). Open: why closer costs more (taps spread across levels), then the blur.
 - M section 2 tile tail bit / cluster filtering (only if the tail grows); shared skin normal+tangent loop; section 3 compositing reference test; section 4 memory.
 - P steps 1-2 decode/hoist once per pixel; step 5 probe sampling cost; timing of skipped lookups; probes storing metallic/roughness (parked).
 - J candidate culling by projected frustum in asrLightTilesC; shadow-map ranking by coverage; per-projector avatar draw counts; dirty-only shadow store; rect fix full-mask reference; per-axis normal offset in asrShadow.glsl.

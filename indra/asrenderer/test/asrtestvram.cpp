@@ -47,6 +47,7 @@ CrowdShadow gCrowdShadow = CrowdShadow::Shared;
 bool gCrowdNear = false;
 asr::ShadowInput gShadowInput{};
 asr::AvatarDetailInput gAvatarDetail{ 0.f };
+asr::SkyInput gSky = asr::earthSky();
 
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
                   const std::string& screenshot)
@@ -214,6 +215,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         input.audit = audit; // --audit: also counts shadow casters per cascade
         input.shadow = gShadowInput; // --shadow-interval, --shadow-lod-texels
         input.avatarDetail = gAvatarDetail; // --avatar-target-fps
+        input.sky = &gSky;                  // --sky, --ao
         input.capture = capture;
         if (!device->renderFrame(input))
         {

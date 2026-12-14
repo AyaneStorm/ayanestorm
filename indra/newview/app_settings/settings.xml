@@ -12116,6 +12116,17 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Value</key>
     <real>60.0</real>
   </map>
+  <key>ASRendererAudit</key>
+  <map>
+    <key>Comment</key>
+    <string>New renderer diagnostic: also counts what is costly to count every frame (shadow triangles per cascade, occlusion checks) for the log. Slower while on.</string>
+    <key>Persist</key>
+    <integer>0</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>0</integer>
+  </map>
   <key>ASRendererAvatarLodPixelsMax</key>
   <map>
     <key>Comment</key>

@@ -35,6 +35,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
                   const std::string& screenshot);
 extern asr::ShadowInput gShadowInput; // the shadow options the main program read
 extern asr::AvatarDetailInput gAvatarDetail; // --avatar-target-fps, --avatar-lod-pixels-max
+extern asr::SkyInput gSky; // --sky, --ao
 // Separate and MainOnly keep the same finest camera mesh for the twin comparison.
 enum class CrowdShadow { Shared, Separate, MainOnly };
 extern CrowdShadow gCrowdShadow;

@@ -4403,7 +4403,8 @@ int main(int argc, char** argv)
         {
             // After --sky: RenderGTAOQuality as asrviewer.cpp maps it, 0 off.
             const int quality = std::stoi(argv[++i]);
-            sSky.aoSlices = quality <= 0 ? 0 : quality == 1 ? 3 : quality == 4 ? 9 : 4;
+            // As asrviewer.cpp maps it; --ao 9 keeps the former quality 4's 9 slices, to compare.
+            sSky.aoSlices = quality <= 0 ? 0 : quality == 1 ? 3 : quality == 9 ? 9 : 4;
             sSky.aoHalf = quality < 3;
         }
         else if (arg == "--edge-aa")
@@ -4587,6 +4588,7 @@ int main(int argc, char** argv)
 #ifdef ASR_HAS_DEVICE
     asrtest::gShadowInput = sShadow;
     asrtest::gAvatarDetail = sAvatarDetail;
+    asrtest::gSky = sSky;
     if (vramStress) return asrtest::runVramStress(options, seconds, windowWidth, windowHeight, vramMode, audit, sScreenshot);
     if (encodeTest) return asrtest::runEncodeTest(options);
 #endif
