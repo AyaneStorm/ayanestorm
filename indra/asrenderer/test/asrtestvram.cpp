@@ -43,6 +43,7 @@
 namespace asrtest
 {
 CrowdShadow gCrowdShadow = CrowdShadow::Shared;
+bool gCrowdNear = false;
 asr::ShadowInput gShadowInput{};
 
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
@@ -125,7 +126,9 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         memcpy(ground.objectToWorld, rows, sizeof(rows));
         scene.addInstance(ground);
     }
-    const float eye[3] = { 0.f, -12.f, 7.f };
+    // --crowd-near: the camera at head height at the crowd's edge, so its nearest faces fall in
+    // the finest cascades, over the --screenshot ground.
+    const float eye[3] = { 0.f, gCrowdNear ? -1.f : -12.f, gCrowdNear ? 1.7f : 7.f };
     const float target[3] = { 0.f, 12.f, 2.f };
     const float aspect = float(width) / height;
     constexpr float FOV = 1.2f;

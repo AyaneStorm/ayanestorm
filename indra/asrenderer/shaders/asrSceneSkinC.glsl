@@ -189,7 +189,6 @@ uint chooseLod(ViewRef view, uint id, vec3 center, float size, uint paletteCount
 // again too wide): a test crowd drew 41 M triangles into a 2.3 cm cascade at the camera's LOD (D1).
 // The cascades are last frame's: this pass runs before the fit; their sizes change only with
 // the reach, and they are placed here around this frame's camera.
-const float SHADOW_LOD_TEXELS = 2.0;
 // extent: bindingBox()'s half size on each axis, so a limb or attachment reaching into a
 // finer window than its centre's gets that window's texels (audit S10).
 // ownChain: id is a shadow chain of the twin's own (simplified LODs the camera never draws).
@@ -202,8 +201,11 @@ uint shadowLod(ViewRef view, uint id, bool ownChain, vec3 center, float extent, 
         return 0u;
     }
     const vec3 relative = center - view.camera.xyz;
-    float texel = 0.0;
-    for (uint v = 0u; v < shadows.count && v < SHADOW_CASCADES && texel == 0.0; ++v)
+    GeometriesRef geometries = GeometriesRef(push.geometries);
+    const uint mainClusters = ownChain && mainChosen != 0u ? geometries.items[mainChosen].clusterCount : 0xffffffffu;
+    // From the finest cascade: the twin takes the first whose texel admits a coarser LOD. The main
+    // binding casts into the finer ones (asrSceneCullC.glsl's twinViews()).
+    for (uint v = 0u; v < shadows.count && v < SHADOW_CASCADES; ++v)
     {
         const mat4 m = shadows.views[v].viewProjection;
         const vec3 axisU = normalize(vec3(m[0].x, m[1].x, m[2].x));
@@ -211,46 +213,48 @@ uint shadowLod(ViewRef view, uint id, bool ownChain, vec3 center, float extent, 
         const vec2 across = vec2(dot(relative, axisU), dot(relative, axisV));
         // The box's half width along each window axis.
         const vec2 reach = extent * vec2(dot(abs(axisU), vec3(1.0)), dot(abs(axisV), vec3(1.0)));
-        const float radius = shadows.views[v].lightDirection.w * view.shadowResolution * 0.5;
-        texel = all(lessThan(abs(across), vec2(radius) + reach)) ? shadows.views[v].lightDirection.w : 0.0;
-    }
-    if (texel == 0.0)
-    {
-        return 0u;
-    }
-    GeometriesRef geometries = GeometriesRef(push.geometries);
-    uint finest = 0u;
-    uint chosen = 0u;
-    bool reached = ownChain || mainChosen == 0u; // past the main binding's LOD: coarser ones may be taken
-    const uint mainClusters = ownChain && mainChosen != 0u ? geometries.items[mainChosen].clusterCount : 0xffffffffu;
-    for (uint lod = 0u; lod < MAX_LODS && id != 0u; ++lod)
-    {
-        const Geometry geometry = geometries.items[id];
-        if (geometry.clusterCount != 0u && geometry.skinJoints != 0u && geometry.skinJoints <= paletteCount)
+        const float texel = shadows.views[v].lightDirection.w;
+        if (any(greaterThanEqual(abs(across), vec2(texel * view.shadowResolution * 0.5) + reach)))
         {
-            reached = reached || id == mainChosen;
-            if (finest == 0u && !ownChain)
-            {
-                finest = id;
-            }
-            else if (reached && geometry.clusterCount < mainClusters)
-            {
-                // The LOD's mean triangle width (GpuBinding::lodWidth); 0 is unknown, never fine
-                // enough; negative is collapsed, never taken.
-                const float width = lodWidth[lod];
-                if (width > 0.0 && width <= max(view.shadowLodTexels, SHADOW_LOD_TEXELS) * texel)
-                {
-                    chosen = id; // coarser and still fine enough; widths only grow from here
-                }
-                else if (chosen == 0u && mainChosen == 0u && width >= 0.0)
-                {
-                    chosen = id; // off screen, so no main LOD casts: the finest the twin holds
-                }
-            }
+            continue;
         }
-        id = geometry.coarser;
+        uint finest = 0u;
+        uint chosen = 0u;
+        bool reached = ownChain || mainChosen == 0u; // past the main binding's LOD: coarser ones may be taken
+        uint lodId = id;
+        for (uint lod = 0u; lod < MAX_LODS && lodId != 0u; ++lod)
+        {
+            const Geometry geometry = geometries.items[lodId];
+            if (geometry.clusterCount != 0u && geometry.skinJoints != 0u && geometry.skinJoints <= paletteCount)
+            {
+                reached = reached || lodId == mainChosen;
+                if (finest == 0u && !ownChain)
+                {
+                    finest = lodId;
+                }
+                else if (reached && geometry.clusterCount < mainClusters)
+                {
+                    // The LOD's mean triangle width (GpuBinding::lodWidth); 0 is unknown, never fine
+                    // enough; negative is collapsed, never taken.
+                    const float width = lodWidth[lod];
+                    if (width > 0.0 && width <= max(view.shadowLodTexels, SHADOW_LOD_TEXELS) * texel)
+                    {
+                        chosen = lodId; // coarser and still fine enough; widths only grow from here
+                    }
+                    else if (chosen == 0u && mainChosen == 0u && width >= 0.0)
+                    {
+                        chosen = lodId; // off screen, so no main LOD casts: the finest the twin holds
+                    }
+                }
+            }
+            lodId = geometry.coarser;
+        }
+        if (chosen != 0u)
+        {
+            return chosen == mainChosen ? 0u : chosen;
+        }
     }
-    return chosen == mainChosen ? 0u : chosen;
+    return 0u;
 }
 
 void bind(ViewRef view, uint id)

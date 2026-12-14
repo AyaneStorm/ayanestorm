@@ -832,6 +832,35 @@ void cullMoving(ViewRef view, uint instanceIndex)
 // drawn with, and a static caster with a proposed LOD counts the larger of both per bucket.
 shared uint sDemand[MAX_SHADOW_VIEWS * LISTS];
 
+// Of the views given, those a shadow twin's chosen LOD is fine enough for: the twin casts into
+// them, its main binding into the rest (asrSceneSkinC.glsl's shadowLod() takes the twin's LOD
+// from the first cascade that admits one, so the finer views go to the main binding).
+uint twinViews(ViewRef view, Binding twin, vec3 offset, uint views)
+{
+    GeometriesRef geometries = GeometriesRef(push.geometries);
+    float width = 0.0;
+    uint id = twin.source;
+    for (uint lod = 0u; lod < MAX_LODS && id != 0u && width == 0.0; ++lod)
+    {
+        width = id == twin.chosen ? twin.lodWidth[lod] : 0.0;
+        id = geometries.items[id].coarser;
+    }
+    if (width <= 0.0)
+    {
+        return 0u; // unknown: the main binding casts
+    }
+    ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
+    const float limit = width / max(view.shadowLodTexels, SHADOW_LOD_TEXELS);
+    uint fine = 0u;
+    for (uint bits = views; bits != 0u; bits &= bits - 1u)
+    {
+        const uint v = uint(findLSB(bits));
+        const float w = (shadows.views[v].viewProjection * vec4(offset, 1.0)).w;
+        fine |= shadowNarrowTexel(shadows.views[v], w) >= limit ? 1u << v : 0u;
+    }
+    return fine;
+}
+
 uint reachOf(ViewRef view, Instance instance, uint instanceIndex, bool moving)
 {
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
@@ -840,15 +869,27 @@ uint reachOf(ViewRef view, Instance instance, uint instanceIndex, bool moving)
     {
         return 0u;
     }
-    // A skinned instance whose shadow twin took a coarser LOD this frame casts through it
-    // (asrSceneSkinC.glsl's shadowLod()).
+    // A skinned binding whose shadow twin took a coarser LOD this frame shares the views with
+    // it (twinViews()). With no main LOD (off screen), the twin casts into them all.
+    uint split = 0u; // 1: the main binding, 2: the twin
+    Binding twin;
     if ((instance.flags & INSTANCE_SKINNED) != 0u)
     {
         BindingsRef bindings = BindingsRef(view.skinTables[SKIN_TABLE_BINDINGS]);
-        const uint twin = bindings.items[instance.binding].twin;
-        if (twin != 0u && bindings.items[twin].chosen != 0u)
+        const Binding own = bindings.items[instance.binding];
+        if (own.twin != 0u)
         {
-            return 0u;
+            twin = bindings.items[own.twin];
+            if (twin.chosen != 0u && own.chosen == 0u)
+            {
+                return 0u;
+            }
+            split = twin.chosen != 0u ? 1u : 0u;
+        }
+        else if (own.twinOf != 0u && bindings.items[own.twinOf].chosen != 0u)
+        {
+            twin = own;
+            split = 2u;
         }
     }
     GeometriesRef geometries = GeometriesRef(push.geometries);
@@ -870,7 +911,12 @@ uint reachOf(ViewRef view, Instance instance, uint instanceIndex, bool moving)
         radius = max(radius, proposed.radius);
     }
     const vec3 offset = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w) - view.camera.xyz;
-    const uint views = castingViewsOf(view, instance, moving, offset, radius * scaleBoundOf(instance), set);
+    uint views = castingViewsOf(view, instance, moving, offset, radius * scaleBoundOf(instance), set);
+    if (split != 0u)
+    {
+        const uint fine = twinViews(view, twin, offset, views);
+        views = split == 2u ? fine : views & ~fine;
+    }
     const uint kind = kindOf(instance.flags);
     for (uint bits = views; bits != 0u; bits &= bits - 1u)
     {

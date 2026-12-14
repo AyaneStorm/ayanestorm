@@ -28,7 +28,7 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 ## Open
 
 **Crowd shadows (H, C) — the largest cost (~11.7 ms moving shadow draw)**
-- H1 per-view shadow detail: near LOD for cascades 0-1, coarse for 2-3 and projector maps.
+- H1 per-view shadow detail (uncommitted, tested Windows + Mac, viewer build pending): `shadowLod()` gives the twin the LOD of the first cascade that admits a coarser one; `reachOf()` splits the views (`twinViews()`): the twin casts where its mean triangle width is within the threshold of that view's texel (cascades and projector maps alike), the main binding into the finer ones. Off screen the twin keeps every view. No new binding or field. Defaults, `--avatar-sweep --shadow-chain`, two runs each: Windows 97.4–98.0 -> 106.7–107.9 fps, shadow moving 2.35 -> 0.88 ms, cascades 2-3 peaks ~27 M -> ~10 M; Mac 9.6–10.0 -> 13.2–13.6 fps. Image vs baseline: 855 pixels differ, max 39/255. New `--crowd-near` (camera inside the crowd, near cascades in use): cascades 0-2 counts equal to `--shadow-main-only` and screenshot byte-identical on both GPUs; cascade 3 7.8–14 M -> 0.3–0.6 M. GPU-AV clean on the sweep. Open: a viewer look at near avatars' shadows.
 - H2 draw each caster only where its shadow lands (projected footprint against receiver tiles).
 - H3 rates for moving casters in cascades 2-3 and projector maps (own shadow never lags).
 - H crowd test must build simplified shadow meshes like the viewer before any before/after.

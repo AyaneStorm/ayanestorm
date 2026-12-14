@@ -37,6 +37,7 @@ extern asr::ShadowInput gShadowInput; // the shadow options the main program rea
 // Separate and MainOnly keep the same finest camera mesh for the twin comparison.
 enum class CrowdShadow { Shared, Separate, MainOnly };
 extern CrowdShadow gCrowdShadow;
+extern bool gCrowdNear; // --crowd-near: the sweep's camera inside the crowd
 }
 
 // asrtestmain.cpp: an uncompressed PNG of 8-bit RGBA rows, top first.

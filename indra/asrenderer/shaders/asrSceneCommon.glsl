@@ -405,6 +405,10 @@ vec4 shadowSphereTexels(ShadowView shadow, vec3 relative, float radius, float si
     return vec4((low.x * 0.5 + 0.5) * size, (high.x * 0.5 + 0.5) * size, (low.y * 0.5 + 0.5) * size, (high.y * 0.5 + 0.5) * size);
 }
 
+// A shadow twin's widest mean triangle, in texels of the view it casts into, at least
+// (GpuSceneView::shadowLodTexels raises it): asrSceneSkinC.glsl's shadowLod().
+const float SHADOW_LOD_TEXELS = 2.0;
+
 // A view's narrowest texel at distance w along its light, metres: a cascade's texel, a local
 // view's along its narrow axis.
 float shadowNarrowTexel(ShadowView shadow, float w)
