@@ -23,7 +23,10 @@ const uint CONTACT_MAX_ENTRIES = 4u * CONTACT_MAX_BANDS;
 // bias's half and a texel for the filter, rounded up (asrShadow.glsl's shadowPlace()).
 const float CONTACT_BIAS_TEXELS = 3.0;
 const float CONTACT_REACH_MAX = 0.06;  // metres towards the light, at most
-const float CONTACT_THICKNESS = 0.03; // metres: a surface in the depth hides the ray this far behind it
+// Metres: a surface in the depth hides the ray this far behind it. Thin worn objects (glasses
+// rims, necklaces) are millimetres thick: 3 cm spread their shadow into a band (user, 10 and
+// 15 December 2026). asrContactShadowsC.glsl never takes less than the ray's own depth step.
+const float CONTACT_THICKNESS = 0.004;
 const float CONTACT_RANGE = 12.0;     // metres along the view; farther, the maps alone
 // How far the light's point may sit from the screen, in pixels: past this, the point is
 // moved in along the same direction (the rays then turn by under 0.3 degrees on an 8K

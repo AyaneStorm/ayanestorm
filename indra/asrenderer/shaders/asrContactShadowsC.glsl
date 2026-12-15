@@ -176,6 +176,9 @@ void main()
     const float alongStep = smallerStep(distanceOf(sharedInverse[t]), here, distanceOf(sharedInverse[t + 2]));
     const float acrossStep = smallerStep(distanceOf(inverseAt(view, pixel - side)), here, distanceOf(inverseAt(view, pixel + side)));
     const float tolerance = max(0.002, 1.5 * max(alongStep, acrossStep));
+    // A caster's thickness, at least the ray's own depth step over a row and a half: a steep
+    // ray must not step past a thin caster between two samples.
+    const float thickness = max(CONTACT_THICKNESS, 1.5 * abs(endDistance - here) / endRows);
 
     float lit = 1.0;
     // Row 1 is the receiver's neighbour: looking towards the light every step lands there,
@@ -192,7 +195,7 @@ void main()
         const float a = ownInverse + stepInverse * float(k);
         const float gap = b - a;
         const float scale = a * b;
-        if (gap > tolerance * scale && gap < CONTACT_THICKNESS * scale)
+        if (gap > tolerance * scale && gap < thickness * scale)
         {
             lit = 0.0;
             break;

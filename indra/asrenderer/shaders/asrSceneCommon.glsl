@@ -437,6 +437,7 @@ const float SHADOW_TENT_RADIUS = 3.0;     // texels: the widest tent asr_shadow_
 const float SHADOW_NORMAL_OFFSET = SHADOW_MIN_RADIUS_TEXELS + 1.0;
 const float SHADOW_FILTER_MARGIN = SHADOW_FILTER_TEXELS + 2.0; // what a point's filter reads around it, texels
 const float SUN_SHADOW_BLUR_MAX = 8.0; // pixels: the screen blur's widest radius (asrSunShadowBlurC.glsl)
+const float SUN_SHADOW_BLUR_MIN = 4.0; // pixels: the narrowest, every edge (asrSceneResolve.glsl's storeSunShadow())
 const float SHADOW_SPLIT_BLEND = 0.1; // the share of a view slice, at its far end, blended into the next cascade (asr_shadow_sun())
 const float SHADOW_RECEIVER_REACH = SHADOW_FILTER_MARGIN + SHADOW_NORMAL_OFFSET; // texels a lookup reads around its point, with the normal offset
 const uint SHADOW_DRAW_STATIC = 0u;

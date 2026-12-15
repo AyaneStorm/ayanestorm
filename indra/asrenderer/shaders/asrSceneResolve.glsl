@@ -60,6 +60,9 @@ void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 se
         const float pixelMetres = 2.0 * length(relative) / (view.projection.y * view.pixelSize.y);
         radius = gShadowDisc * clamp(2.0 * gShadowTexel / pixelMetres, 1.0, SUN_SHADOW_BLUR_MAX);
     }
+    // Every edge at least this soft on screen: a tent edge (a nose over a lip, 1 cm) was razor
+    // sharp in close-ups (user, 15 December 2026). The blur keeps to the surface's depth.
+    radius = max(radius, SUN_SHADOW_BLUR_MIN);
     imageStore(sunShadowScreen, pixel, vec4(reaching, radius / SUN_SHADOW_BLUR_MAX, 0.0, 0.0));
     if (view.aoLayout != 0u)
     {
