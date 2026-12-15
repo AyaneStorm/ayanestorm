@@ -5259,7 +5259,7 @@ private:
     // pass, so before anything is recorded) and cleared flat.
     void prepareRipples(VkCommandBuffer commands)
     {
-        if (mRefractionImage.fresh)
+        if (mRefractionImage.fresh && mRefractionImage.image != VK_NULL_HANDLE)
         {
             // The water's refraction copy, outside the frame graph: always in the general layout.
             mRefractionImage.fresh = false;
@@ -5276,7 +5276,7 @@ private:
             dependency.pImageMemoryBarriers = &barrier;
             vkCmdPipelineBarrier2(commands, &dependency);
         }
-        if (mRippleImage.fresh)
+        if (mRippleImage.fresh && mRippleImage.image != VK_NULL_HANDLE)
         {
             mRipplesCleared = true;
             // Made flat: to the general layout, cleared, then read and written by the steps.
