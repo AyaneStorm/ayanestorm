@@ -246,6 +246,7 @@ struct SkyInput
     // positions each in the camera's frame (xyz, w unused). At most WATER_EXCLUSION_TRIANGLES.
     static constexpr uint32_t WATER_EXCLUSION_TRIANGLES = 16384;
     std::vector<float> waterExclusion;
+    float windVelocity[2]{}; // the region's wind at the camera, m/s (world xy): the wind ripples (asrWater.glsl)
 };
 
 SkyInput earthSky();
@@ -345,9 +346,11 @@ struct GpuAtmosphere
     float rippleCells[4];       // the camera's grid cell xy now, at the previous frame's steps
     float rippleSources[SkyInput::RIPPLE_SOURCES][4];
     uint32_t rippleSourceCount;
-    uint32_t ripplePad[3];
+    float windStrength;         // the wind ripples' share of the waves, 0 calm to 1 strong
+    float windPad[2];
+    float windRipple[4];        // xy: the wind layer's scroll in repeats, zw: the wind's direction (cos, sin)
 };
-static_assert(sizeof(GpuAtmosphere) == 1040, "asrAtmosphere.glsl reads this layout");
+static_assert(sizeof(GpuAtmosphere) == 1056, "asrAtmosphere.glsl reads this layout");
 
 // cameraZ: the camera's world height in metres. drawDistance: the view's, in metres; 0 is
 // none, and the aerial perspective volume then reaches AERIAL_DEFAULT_DISTANCE.
@@ -364,6 +367,8 @@ constexpr uint32_t RIPPLE_MAX_STEPS = 8;    // per frame; a longer frame drops t
 struct RippleClock
 {
     double time = -1.0; // the simulated time; < 0: not started
+    double windOffset[2]{}; // the wind layer's scroll, repeats, kept under 1
+    double windTime = -1.0; // the last frame's waterTime
     float cell[2]{};
 };
 

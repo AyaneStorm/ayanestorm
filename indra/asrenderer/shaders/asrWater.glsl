@@ -274,6 +274,22 @@ void main()
         wave2 = waveLayer(pixel, w, littleWave1, xyDx * vec2(0.45, 0.9), xyDy * vec2(0.45, 0.9));
         wave3 = waveLayer(pixel, w, littleWave2, xyDx * vec2(0.1, 0.2), xyDy * vec2(0.1, 0.2));
     }
+    // Wind ripples (advanceRipples()): the same map in the wind's frame, 1.5 m a repeat,
+    // scrolled downwind; its slopes, turned back to the world, roughen the small layers.
+    float windVariance = 0.0;
+    if (w.waterNormalTexture != WATER_NO_TEXTURE && w.windStrength > 0.0)
+    {
+        const vec2 along = w.windRipple.zw;
+        const vec2 across = vec2(-along.y, along.x);
+        const mat2 toWind = mat2(along.x, across.x, along.y, across.y) / 1.5; // rows: along, across
+        const vec2 windUv = toWind * point.xy - vec2(w.windRipple.x, 0.0);
+        const vec3 n = waveLayer(pixel, w, windUv, toWind * xyDx, toWind * xyDy);
+        const vec2 slope = (along * n.x + across * n.y) * w.windStrength;
+        wave2.xy += slope;
+        wave3.xy += slope;
+        const float l = length(n);
+        windVariance = max((1.0 - l) / max(l, 1e-3), 0.0) * w.windStrength * w.windStrength;
+    }
     // The wave slopes the mips averaged away, as roughness (Toksvig): a filtered normal is
     // shorter the more its texels disagreed. Far water then shows the sun as a wide glitter
     // path, as the sea does, instead of a mirror's thin line (the ocean BRDF idea of
@@ -282,7 +298,7 @@ void main()
     {
         const vec3 lengths = vec3(length(wave1), length(wave2), length(wave3));
         const vec3 variance = max((1.0 - lengths) / max(lengths, vec3(1e-3)), vec3(0.0));
-        slopeVariance = dot(variance, vec3(1.0, 0.16, 0.36)) * 0.25; // the layers' weights in wavef, squared
+        slopeVariance = dot(variance, vec3(1.0, 0.16, 0.36)) * 0.25 + windVariance; // the layers' weights in wavef, squared
     }
 
     // Ripples and wakes tilt every layer, so they reach the Fresnel factors as the waves do.

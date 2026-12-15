@@ -122,6 +122,7 @@ bool sDenySelection = false; // --deny-selection
 asr::SkyInput sSky = asr::earthSky(); // --sky
 bool sWake = false;                    // --wake
 bool sExclusion = false;               // --exclusion
+float sWind = 0.f;                     // --wind <m/s>, along +x
 float sFarClip = 0.f; // --far: the draw distance, metres; 0 is no limit
 bool sSkyView = false; // --sky-view
 bool sCalm = false;    // --calm: see TestCity::calm
@@ -3745,6 +3746,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             }
             state.sky = sSky;
             state.sky.waterTime = secondsSince(sceneStart);
+            state.sky.windVelocity[0] = sWind;
             if (sWake && sSky.water)
             {
                 // --wake: a body circling the camera 8 m out at 2 m/s, half under the water.
@@ -4472,6 +4474,10 @@ int main(int argc, char** argv)
             {
                 h = height;
             }
+        }
+        else if (arg == "--wind" && i + 1 < argc)
+        {
+            sWind = float(atof(argv[++i]));
         }
         else if (arg == "--exclusion")
         {

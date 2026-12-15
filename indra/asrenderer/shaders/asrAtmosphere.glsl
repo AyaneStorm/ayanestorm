@@ -102,9 +102,10 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     vec4 rippleCells;          // the camera's cell now (xy) and at the previous steps (zw)
     vec4 rippleSources[16];    // xyz centre, w radius
     uint rippleSourceCount;
-    uint ripplePad0;
-    uint ripplePad1;
-    uint ripplePad2;
+    float windStrength;        // GpuAtmosphere::windStrength
+    float windPad0;
+    float windPad1;
+    vec4 windRipple;           // xy scroll (repeats), zw direction (cos, sin)
 };
 
 // SkyStar in asratmosphere.h.

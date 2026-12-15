@@ -291,7 +291,9 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     out.rippleSteps = 0;
     std::fill(std::begin(out.rippleCells), std::end(out.rippleCells), 0.f);
     out.rippleSourceCount = 0;
-    std::fill(std::begin(out.ripplePad), std::end(out.ripplePad), 0u);
+    out.windStrength = 0.f;
+    out.windPad[0] = out.windPad[1] = 0.f;
+    std::fill(std::begin(out.windRipple), std::end(out.windRipple), 0.f);
 }
 
 bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2])
@@ -343,6 +345,25 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
         clock.cell[0] = cellX;
         clock.cell[1] = cellY;
     }
+    // Wind ripples: a layer of the EEP normal map turned to the wind and scrolled with it,
+    // stronger as it blows (calm water stays as EEP made it). The scroll is integrated, so a
+    // changing wind never makes the pattern jump. One repeat is WIND_REPEAT metres.
+    constexpr double WIND_REPEAT = 1.5;     // metres a repeat of the wind layer covers
+    constexpr double WIND_DRIFT = 0.12;     // the ripples' speed as a share of the wind's
+    constexpr float WIND_STRONG = 10.f;     // m/s: full strength
+    const float windX = sky.windVelocity[0];
+    const float windY = sky.windVelocity[1];
+    const float windSpeed = std::sqrt(windX * windX + windY * windY);
+    const double dt = clock.windTime < 0.0 ? 0.0 : std::clamp(sky.waterTime - clock.windTime, 0.0, 0.25);
+    clock.windTime = sky.waterTime;
+    // In the layer's own frame (turned to the wind) it moves along x.
+    clock.windOffset[0] = std::fmod(clock.windOffset[0] + dt * windSpeed * WIND_DRIFT / WIND_REPEAT, 1.0);
+    out.windStrength = std::clamp(windSpeed / WIND_STRONG, 0.f, 1.f);
+    out.windRipple[0] = float(clock.windOffset[0]);
+    out.windRipple[1] = float(clock.windOffset[1]);
+    out.windRipple[2] = windSpeed > 1e-3f ? windX / windSpeed : 1.f;
+    out.windRipple[3] = windSpeed > 1e-3f ? windY / windSpeed : 0.f;
+
     out.rippleSourceCount = std::min(sky.rippleSourceCount, SkyInput::RIPPLE_SOURCES);
     for (uint32_t i = 0; i < out.rippleSourceCount; ++i)
     {

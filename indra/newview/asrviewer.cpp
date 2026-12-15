@@ -459,6 +459,9 @@ void fillWater(asr::SkyInput& sky)
     // waterV.glsl's scroll: the directions times OpenGL's water time.
     const F32 time = F32(LLFrameTimer::getElapsedSeconds()) * 0.5f;
     sky.waterTime = LLFrameTimer::getElapsedSeconds(); // the ripples' clock
+    const LLVector3 wind = here->mWind.getVelocity(here->getPosRegionFromAgent(camera)); // m/s, the wind ripples
+    sky.windVelocity[0] = wind.mV[VX];
+    sky.windVelocity[1] = wind.mV[VY];
     const LLVector2 wave1 = water->getWave1Dir();
     const LLVector2 wave2 = water->getWave2Dir();
     sky.waterWave1[0] = wave1.mV[0] * time;
