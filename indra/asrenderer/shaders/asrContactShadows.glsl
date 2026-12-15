@@ -27,6 +27,7 @@ const float CONTACT_REACH_MAX = 0.06;  // metres towards the light, at most
 // rims, necklaces) are millimetres thick: 3 cm spread their shadow into a band (user, 10 and
 // 15 December 2026). asrContactShadowsC.glsl never takes less than the ray's own depth step.
 const float CONTACT_THICKNESS = 0.004;
+const float CONTACT_STRENGTH = 0.6; // the most a contact shadow darkens, next to its caster
 const float CONTACT_RANGE = 12.0;     // metres along the view; farther, the maps alone
 // How far the light's point may sit from the screen, in pixels: past this, the point is
 // moved in along the same direction (the rays then turn by under 0.3 degrees on an 8K

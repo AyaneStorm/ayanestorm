@@ -293,6 +293,7 @@ void declareSceneGraph(FrameGraph& graph)
                                   { ResultExposure, ComputeRead },
                                   { ResultShadowViews, ComputeRead },
                                   { ResultSunShadow, ComputeRead },
+                                  { ResultSunShadowMask, ComputeRead }, // contact shadows join the maps' before the blur
                                   { ResultSunShadowScreen, ComputeWrite },
                                   { ResultSurfaceNormals, ComputeWrite } });
     graph.addPass("sun shadow blur", { { ResultDepth, ComputeRead | Keep },

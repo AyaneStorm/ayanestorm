@@ -197,7 +197,11 @@ void main()
         const float scale = a * b;
         if (gap > tolerance * scale && gap < thickness * scale)
         {
-            lit = 0.0;
+            // Darkest where the caster is next to the receiver, fading out along the ray, and
+            // never black: full on/off showed as flat dark stamps under a nose and a lip
+            // (user, 15 December 2026). The sun shadow maps give the deep shadow.
+            const float along = float(k - 2) / float(max(samples - 1, 1));
+            lit = 1.0 - CONTACT_STRENGTH * (1.0 - along);
             break;
         }
     }

@@ -51,7 +51,21 @@ void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 se
     gShadowDisc = 0.0;
     const uint light = ShadowViewsRef(view.shadowViews).light;
     const vec2 both = unlit ? vec2(1.0) : sunMoonShadow(relative, normal, seen);
-    const float reaching = light == SHADOW_LIGHT_MOON ? both.y : both.x;
+    float reaching = light == SHADOW_LIGHT_MOON ? both.y : both.x;
+    // The contact shadow joins the maps' here, before the screen blur: applied after it, its
+    // on/off mask showed as hard flat patches under a nose and a lip (user, 15 December 2026).
+    if (!unlit && light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && reaching > 0.0 && view.debugView != DEBUG_VIEW_NO_CONTACT)
+    {
+        ExposureRef e = ExposureRef(view.exposure);
+        const vec3 toLight = light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;
+        // Where the light grazes the side seen, the trace skims that surface and finds
+        // itself in the depth: blocky false shadows on curved skin (user's capture,
+        // 26 November 2026). Faded out there, where the light is faint anyway.
+        // The smooth normal, turned to the side seen: a flat face's steps showed as facets.
+        const vec3 turned = dot(normal, seen) < 0.0 ? -normal : normal;
+        const float facing = smoothstep(0.05, 0.25, dot(turned, toLight));
+        reaching *= mix(1.0, contactShadow(pixel), facing);
+    }
     float radius = 0.0;
     if (gShadowDisc > 0.0)
     {
@@ -858,25 +872,9 @@ void main()
     return;
     vec2 shadow = vec2(1.0); // the rest is never reached here, but compiled
 #else
+    // The contact shadow is in it already (storeSunShadow()), blurred with the maps' edges.
     vec2 shadow = unlit ? vec2(1.0) : screenSunShadow(pixel);
 #endif
-    {
-        const uint light = ShadowViewsRef(view.shadowViews).light;
-        const float reaching = light == SHADOW_LIGHT_SUN ? shadow.x : shadow.y;
-        if (!unlit && light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && reaching > 0.0 && view.debugView != DEBUG_VIEW_NO_CONTACT)
-        {
-            ExposureRef e = ExposureRef(view.exposure);
-            const vec3 toLight = light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;
-            // Where the light grazes the side seen, the trace skims that surface and finds
-            // itself in the depth: blocky false shadows on curved skin (user's capture,
-            // 26 November 2026). Faded out there, where the light is faint anyway.
-            // The smooth normal, turned to the side seen: a flat face's steps showed as facets.
-            const vec3 turned = dot(worldNormal, seen) < 0.0 ? -worldNormal : worldNormal;
-            const float facing = smoothstep(0.05, 0.25, dot(turned, toLight));
-            const float contact = mix(1.0, contactShadow(pixel), facing);
-            shadow *= light == SHADOW_LIGHT_SUN ? vec2(contact, 1.0) : vec2(1.0, contact);
-        }
-    }
     findProbes(surfacePoint, surfaceNormal);
     findLocalLights(vec2(pixel), surfacePoint);
 #ifndef RESOLVE_SHADOW
