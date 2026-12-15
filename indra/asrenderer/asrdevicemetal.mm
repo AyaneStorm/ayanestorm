@@ -2114,6 +2114,7 @@ private:
         mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8,
                                          "scene colour target");
         mRefractionTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8, "water refraction");
+        mRefractionDummy = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, 1, 1, 8, "unused water argument");
         if (!mRippleTarget)
         {
             // asrWater.glsl's ripple grid, kept across frames: shared so it starts flat from here.
@@ -2160,7 +2161,7 @@ private:
         mLightMasks = createSceneBuffer(uint64_t(lightTilesAcross(width)) * lightTilesAcross(height) * LIGHT_WORDS * sizeof(uint32_t),
                                         MemoryCategory::RenderTargets, "light tiles", true);
         return recreateOcclusionTargets() && mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mRefractionTarget && mScenePyramid && mResolveTiles &&
-               mLightMasks;
+               mLightMasks && mRefractionDummy;
     }
 
     // Frames still running may read the old table, so it stays until they are done.
@@ -2843,13 +2844,14 @@ private:
             [encoder setTexture:mSceneColorTarget atIndex:9];
             [encoder setTexture:mSunShadow atIndex:20];
             [encoder setTexture:mProbeAtlas atIndex:24];
-            [encoder setTexture:mRefractionTarget atIndex:28];
-            [encoder setTexture:mRefractionTarget atIndex:29];
             [encoder setTexture:mRippleTarget atIndex:30];
             bindSkyTables(encoder);
             return encoder;
         };
         id<MTLComputeCommandEncoder> water = begin();
+        // Metal forbids aliasing a writable texture argument even when the phase skips one access.
+        [water setTexture:mRefractionTarget atIndex:28];
+        [water setTexture:mRefractionDummy atIndex:29];
         // The ripple steps, each after the last.
         for (uint32_t step = 0; step < mRippleSteps; ++step)
         {
@@ -2895,6 +2897,12 @@ private:
             else if (phase == 1)
             {
                 [water memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            if (phase == 1)
+            {
+                // Switch both arguments whether the exclusion draw restarted the encoder or not.
+                [water setTexture:mRefractionDummy atIndex:28];
+                [water setTexture:mRefractionTarget atIndex:29];
             }
             mScenePush.phase = phase;
             [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
@@ -4376,6 +4384,7 @@ private:
     id<MTLBuffer> mWaterExclusion[FRAMES_IN_FLIGHT]{}; // the exclusion triangles, per slot
     uint32_t mWaterExclusionTriangles = 0; // this frame's
     id<MTLTexture> mRefractionTarget = nil; // the lit image before the water, which it refracts
+    id<MTLTexture> mRefractionDummy = nil; // fills the unused refraction slot in each phase
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;
     bool mWaterVisible = false; // waterInView() this frame
