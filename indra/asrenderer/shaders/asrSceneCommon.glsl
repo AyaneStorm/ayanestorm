@@ -583,8 +583,8 @@ const uint DEBUG_VIEW_NO_PROBE_REFLECTION = 15u; // reflections from the sky alo
 const uint DEBUG_VIEW_AMBIENT_OCCLUSION = 16u; // the ambient's share past what is near, white all of it
 const uint DEBUG_VIEW_LOCAL_LIGHTS = 17u; // red: lights listed for the pixel's cell, green: those reaching it, an eighth per light
 
-// The sphere touches the view frustum and is nearer than the far clip.
-bool insideView(ViewRef view, vec3 center, float radius)
+// The sphere touches the view frustum, whatever its distance.
+bool insideFrustum(ViewRef view, vec3 center, float radius)
 {
     for (int i = 0; i < 6; ++i)
     {
@@ -593,7 +593,15 @@ bool insideView(ViewRef view, vec3 center, float radius)
             return false;
         }
     }
-    return view.farClip <= 0.0 || distance(center, view.camera.xyz) - radius <= view.farClip;
+    return true;
+}
+
+// The sphere touches the view frustum and is nearer than the far clip. Objects only: an object
+// that starts inside the draw distance is drawn whole (user), so its clusters and groups test
+// insideFrustum() alone; cutting them there left pieces of buildings at the limit.
+bool insideView(ViewRef view, vec3 center, float radius)
+{
+    return insideFrustum(view, center, radius) && (view.farClip <= 0.0 || distance(center, view.camera.xyz) - radius <= view.farClip);
 }
 
 layout(buffer_reference, std430) readonly buffer InstancesRef { Instance items[]; };

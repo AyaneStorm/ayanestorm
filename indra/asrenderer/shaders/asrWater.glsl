@@ -57,7 +57,20 @@ float waterHit(AtmosphereRef a, vec3 camera, vec3 direction, out float height)
         {
             continue;
         }
-        const float t = (h - camera.z) / direction.z;
+        // The water is a sphere about the sky's planet centre (camera height above sea level
+        // plus the planet's radius, both km), so it meets the sky's horizon exactly; a flat
+        // plane left the sky's ground showing as a band below it. Written so that the huge
+        // radius cancels without float error: c = D^2 - r^2 = (D - r)(D + r).
+        const float centre = (a.absorptionExtinction.w + a.rayleighScattering.w) * 1000.0;
+        const float above = camera.z - h;
+        const float c = above * (2.0 * centre - above);
+        const float b = direction.z * centre;
+        const float disc = b * b - c;
+        if (disc < 0.0)
+        {
+            continue; // above the sea's horizon
+        }
+        const float t = c / (-b + sqrt(disc));
         if ((best >= 0.0 && t >= best) || abs(waterHeightAt(a, camera.xy + direction.xy * t) - h) > 1e-3)
         {
             continue;
@@ -261,6 +274,17 @@ void main()
         wave2 = waveLayer(pixel, w, littleWave1, xyDx * vec2(0.45, 0.9), xyDy * vec2(0.45, 0.9));
         wave3 = waveLayer(pixel, w, littleWave2, xyDx * vec2(0.1, 0.2), xyDy * vec2(0.1, 0.2));
     }
+    // The wave slopes the mips averaged away, as roughness (Toksvig): a filtered normal is
+    // shorter the more its texels disagreed. Far water then shows the sun as a wide glitter
+    // path, as the sea does, instead of a mirror's thin line (the ocean BRDF idea of
+    // Bruneton, Neyret and Holzschuch 2010).
+    float slopeVariance = 0.0;
+    {
+        const vec3 lengths = vec3(length(wave1), length(wave2), length(wave3));
+        const vec3 variance = max((1.0 - lengths) / max(lengths, vec3(1e-3)), vec3(0.0));
+        slopeVariance = dot(variance, vec3(1.0, 0.16, 0.36)) * 0.25; // the layers' weights in wavef, squared
+    }
+
     // Ripples and wakes tilt every layer, so they reach the Fresnel factors as the waves do.
     const vec3 ripple = vec3(-rippleSlope(w, point.xy) * RIPPLE_SLOPE_SCALE, 0.0);
     wave1 += ripple;
@@ -324,11 +348,12 @@ void main()
     const vec3 sky = reflected.z > 0.0 ? environmentSky(atmosphere, reflected) : ambient;
     const vec3 radiance = probeReflection(reflected, gloss, mix(ambient, sky, gloss)) * df2.y;
 
-    // The sun's and moon's glints, as pbrPunctual() on a metal of white colour, its normal
-    // flattened with distance as OpenGL's; held to 10 times the light, as its clamp.
+    // The sun's and moon's glints, as pbrPunctual() on a metal of white colour; held to 10
+    // times the light, as its clamp. Not flattened with distance as OpenGL's (that narrowed
+    // the sun's path to a line): the filtered slopes widen it instead (slopeVariance).
     LegacySurface s;
     s.diffuse = vec4(1.0);
-    s.normal = normalize(wavef + up * max(dist, 32.0) / 32.0 * (1.0 - vdu));
+    s.normal = normalize(wavef);
     s.specular = vec3(0.0);
     s.glossiness = 0.0;
     s.envIntensity = 0.0;
@@ -336,7 +361,11 @@ void main()
     s.shadow = shadow;
     s.pbr = true;
     s.metallic = 1.0;
-    s.roughness = clamp(w.waterShade.w, 0.0, 1.0);
+    const float baseAlpha = w.waterShade.w * w.waterShade.w; // roughness squared, as the BRDF's alpha
+    // The sun is a disc, not a point: its angular radius widens the lobe (Karis 2013, sphere
+    // lights), so on calm water its reflection is as large as the disc the sky draws.
+    const float discAlpha = 0.5 * acos(clamp(atmosphere.sunCosRadius, -1.0, 1.0));
+    s.roughness = clamp(sqrt(sqrt(baseAlpha * baseAlpha + 2.0 * slopeVariance) + discAlpha), 0.0, 1.0);
     vec3 glints = vec3(0.0);
     if (view.debugView != DEBUG_VIEW_NO_HIGHLIGHT)
     {

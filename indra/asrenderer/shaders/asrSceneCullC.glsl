@@ -383,7 +383,7 @@ void testCluster(ViewRef view, Instance instance, uint instanceIndex, uint clust
     }
     const vec3 center = transformPoint(instance.rows, cluster.center);
     const float radius = cluster.radius * scaleBound;
-    if (!insideView(view, center, radius))
+    if (!insideFrustum(view, center, radius))
     {
         return;
     }
@@ -410,7 +410,7 @@ void testGroup(ViewRef view, Instance instance, uint instanceIndex, uint groupId
     }
     const vec3 center = transformPoint(instance.rows, group.center);
     const float radius = group.radius * scaleBound;
-    if (!insideView(view, center, radius))
+    if (!insideFrustum(view, center, radius))
     {
         return;
     }
