@@ -260,6 +260,35 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     out.cloudOffsets[1] = sky.cloudWorldOffset[1];
     out.cloudOffsets[2] = sky.cloudShadowOffset[0];
     out.cloudOffsets[3] = sky.cloudShadowOffset[1];
+
+    const uint32_t centre = SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2;
+    out.waterGrid[0] = sky.waterGridOrigin[0];
+    out.waterGrid[1] = sky.waterGridOrigin[1];
+    out.waterGrid[2] = sky.water ? std::max(sky.waterRegionWidth, 1.f) : 0.f;
+    out.waterGrid[3] = sky.waterHeights[centre];
+    for (uint32_t i = 0; i < 12; ++i)
+    {
+        out.waterHeights[i] = i < SkyInput::WATER_GRID * SkyInput::WATER_GRID ? sky.waterHeights[i] : sky.waterHeights[centre];
+    }
+    out.waterWaves[0] = sky.waterWave1[0];
+    out.waterWaves[1] = sky.waterWave1[1];
+    out.waterWaves[2] = sky.waterWave2[0];
+    out.waterWaves[3] = sky.waterWave2[1];
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        out.waterNormalScale[i] = sky.waterNormalScale[i];
+        out.waterFog[i] = std::max(sky.waterFogColor[i], 0.f);
+    }
+    out.waterNormalScale[3] = sky.waterFresnelScale;
+    out.waterShade[0] = sky.waterFresnelOffset;
+    out.waterShade[1] = sky.waterScaleAbove;
+    out.waterShade[2] = sky.waterScaleBelow;
+    out.waterShade[3] = sky.waterBlur;
+    out.waterFog[3] = std::max(sky.waterFogDensity, 0.f);
+    out.waterNormalTexture = sky.waterNormalTexture;
+    out.waterNormalTextureNext = sky.waterNormalTextureNext;
+    out.waterBlend = sky.waterNormalTextureNext == NO_SKY_TEXTURE ? 0.f : std::clamp(sky.waterBlend, 0.f, 1.f);
+    out.waterPad = 0;
 }
 
 } // namespace asr

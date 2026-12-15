@@ -16,7 +16,11 @@ layout(set = 0, binding = 1) uniform sampler samplers[4];
 layout(set = 1, binding = 0, r32ui) uniform readonly uimage2D visibility;
 // The opaque image, in the scene colour, which Mac OIT then composites over in place: lit
 // surfaces, and the sky where nothing is drawn. Alpha is glow.
+#ifdef ASR_WATER // asrWaterC.glsl copies it, then shades the water over it
+layout(set = 1, binding = 9, rgba16f) uniform image2D sceneColor;
+#else
 layout(set = 1, binding = 9, rgba16f) uniform writeonly image2D sceneColor;
+#endif
 #include "asrAtmosphere.glsl"
 #include "asrSkyClouds.glsl"
 #define ASR_LOCAL_LIGHTS
@@ -667,6 +671,9 @@ vec4 terrainColor(ivec2 pixel, Terrain terrain, vec3 region, vec3 regionDx, vec3
 #define REJECT(pixel, guard, value)
 #endif
 
+#ifdef ASR_WATER
+#include "asrWater.glsl" // its own main()
+#else
 void main()
 {
     ViewRef view = ViewRef(push.view);
@@ -1014,3 +1021,4 @@ void main()
     imageStore(sceneColor, pixel, vec4(min(shown.rgb * ExposureRef(view.exposure).exposure, vec3(60000.0)), shown.a));
 #endif
 }
+#endif // ASR_WATER

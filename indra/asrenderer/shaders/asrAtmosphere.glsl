@@ -89,6 +89,16 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     vec4 cloudPos2;            // xy, z density, w: EEP dome radius
     vec4 cloudColor;           // rgb: albedo
     vec4 cloudOffsets;         // xy: world offset, zw: self-shadow step
+    vec4 waterGrid;            // GpuAtmosphere::waterGrid
+    vec4 waterHeights[3];
+    vec4 waterWaves;
+    vec4 waterNormalScale;
+    vec4 waterShade;
+    vec4 waterFog;
+    uint waterNormalTexture;
+    uint waterNormalTextureNext;
+    float waterBlend;
+    uint waterPad;
 };
 
 // SkyStar in asratmosphere.h.

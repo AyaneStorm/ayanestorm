@@ -331,6 +331,20 @@ void declareSceneGraph(FrameGraph& graph)
                              { ResultDepth, DepthTarget | Keep },
                              { ResultSceneColor, ColorTarget | Keep },
                              { ResultTextureFeedback, FragmentWrite | Keep } });
+    // SL water (asrWaterC.glsl): the lit image copied into its own refraction image, then the
+    // water shaded over it, before the blended layers. Its body does nothing without water.
+    graph.addPass("water", { { ResultSceneData, ComputeRead },
+                             { ResultLightTiles, ComputeRead },
+                             { ResultProbes, ComputeRead },
+                             { ResultDepth, ComputeRead | Keep },
+                             { ResultTransmittanceLut, ComputeRead },
+                             { ResultSkyViewLut, ComputeRead },
+                             { ResultAerialLut, ComputeRead },
+                             { ResultExposure, ComputeRead },
+                             { ResultShadowViews, ComputeRead },
+                             { ResultSunShadow, ComputeRead },
+                             { ResultSceneColor, ComputeRead | ComputeWrite | Keep },
+                             { ResultTextureFeedback, ComputeWrite | Keep } });
     declareMacOIT(graph);
     // Bloom and SL glow from the scene colour: all its levels, down then up, in one pass.
     graph.addPass("bloom", { { ResultSceneColor, ComputeRead },

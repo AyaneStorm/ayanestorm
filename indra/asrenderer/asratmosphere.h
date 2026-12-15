@@ -208,6 +208,32 @@ struct SkyInput
     float milkyWayIntensity = 0.f;
     float deepSkyIntensity = 0.f;
     float milkyWaySaturation = 1.f;
+
+    // Water (asrWaterC.glsl), from EEP's water settings and the regions around the camera's.
+    // Positions and heights in the renderer's world frame (as the camera's), metres; a 3 x 3
+    // grid of regions centred on the camera's, anything outside it (void water included) at
+    // the camera region's height.
+    static constexpr uint32_t WATER_GRID = 3;
+    bool water = false;
+    uint32_t waterNormalTexture = NO_SKY_TEXTURE;
+    uint32_t waterNormalTextureNext = NO_SKY_TEXTURE; // a day cycle's next normal map, or none
+    float waterBlend = 0.f;                           // towards it
+    float waterGridOrigin[2]{};  // world xy of the grid's first region's corner, metres
+    float waterRegionWidth = 256.f;
+    float waterHeights[WATER_GRID * WATER_GRID]{};
+    // EEP's wave directions times OpenGL's water time (elapsed seconds / 2): waterV.glsl's
+    // scroll, before its per-layer speeds.
+    float waterWave1[2]{};
+    float waterWave2[2]{};
+    float waterNormalScale[3] = { 2.f, 2.f, 2.f };
+    float waterFresnelScale = 0.4f;
+    float waterFresnelOffset = 0.5f;
+    float waterScaleAbove = 0.03f;
+    float waterScaleBelow = 0.2f;
+    float waterBlur = 0.04f;
+    float waterFogColor[3] = { 0.0156f, 0.149f, 0.250f }; // linear
+    // LLSettingsWater::getModifiedWaterFogDensity(): light through d metres of water keeps 0.98^(d * density).
+    float waterFogDensity = 16.f;
 };
 
 SkyInput earthSky();
@@ -293,8 +319,19 @@ struct GpuAtmosphere
     float cloudPos2[4];      // xy, z density, w: EEP dome radius
     float cloudColor[4];     // rgb: the albedo, -
     float cloudOffsets[4];   // xy: world offset, zw: self-shadow step
+    // Water (SkyInput::water...), in the frame of GpuView::camera; 0 region width: no water.
+    float waterGrid[4];        // xy: the grid's corner; z: region width; w: void and outer height
+    float waterHeights[12];    // 3 x 3; 3 unused
+    float waterWaves[4];       // the two normal layers' offsets, in repeats
+    float waterNormalScale[4]; // xyz per layer, w: Fresnel scale
+    float waterShade[4];       // Fresnel offset, refraction scale above, below, blur
+    float waterFog[4];         // rgb linear colour, w: density
+    uint32_t waterNormalTexture;
+    uint32_t waterNormalTextureNext;
+    float waterBlend;
+    uint32_t waterPad;
 };
-static_assert(sizeof(GpuAtmosphere) == 608, "asrAtmosphere.glsl reads this layout");
+static_assert(sizeof(GpuAtmosphere) == 752, "asrAtmosphere.glsl reads this layout");
 
 // cameraZ: the camera's world height in metres. drawDistance: the view's, in metres; 0 is
 // none, and the aerial perspective volume then reaches AERIAL_DEFAULT_DISTANCE.

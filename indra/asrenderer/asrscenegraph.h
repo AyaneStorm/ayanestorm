@@ -147,6 +147,7 @@ enum ScenePass : PassId
     PassAmbientOcclusion, // asrAmbientOcclusionC.glsl
     PassResolve,       // one indirect dispatch per kind
     PassStars,         // only while the sky has stars to show
+    PassWater,         // asrWaterC.glsl, over the lit image before the blended layers
     PassMacOITKeys,   // Mac OIT, declared by declareMacOIT()
     PassMacOITGate,
     PassMacOITTail,

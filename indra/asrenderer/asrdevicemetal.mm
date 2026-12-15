@@ -1037,7 +1037,8 @@ private:
         mSunShadowPipelines[1] = createComputePipeline(shaderDir, "asrSunShadowTerrainC", error);
         mSunShadowBlurPipeline = createComputePipeline(shaderDir, "asrSunShadowBlurC", error);
         mAmbientOcclusionPipeline = createComputePipeline(shaderDir, "asrAmbientOcclusionC", error);
-        if (!mSunShadowPipelines[0] || !mSunShadowPipelines[1] || !mSunShadowBlurPipeline || !mAmbientOcclusionPipeline)
+        mWaterPipeline = createComputePipeline(shaderDir, "asrWaterC", error);
+        if (!mSunShadowPipelines[0] || !mSunShadowPipelines[1] || !mSunShadowBlurPipeline || !mAmbientOcclusionPipeline || !mWaterPipeline)
         {
             return false; // the pipeline said why
         }
@@ -2094,6 +2095,7 @@ private:
         mSunShadowBlur = createTarget(MTLPixelFormatRG8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 2, "sun shadow blur");
         mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8,
                                          "scene colour target");
+        mRefractionTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 8, "water refraction");
         mSelectionMask = createTarget(MTLPixelFormatRGBA8Unorm, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "selection mask");
         mSelectionTiles = createTarget(MTLPixelFormatR32Uint, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, (width + SELECTION_TILE - 1) / SELECTION_TILE,
                                        (height + SELECTION_TILE - 1) / SELECTION_TILE, 4, "selection tiles");
@@ -2122,7 +2124,7 @@ private:
         }
         mLightMasks = createSceneBuffer(uint64_t(lightTilesAcross(width)) * lightTilesAcross(height) * LIGHT_WORDS * sizeof(uint32_t),
                                         MemoryCategory::RenderTargets, "light tiles", true);
-        return recreateOcclusionTargets() && mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mScenePyramid && mResolveTiles &&
+        return recreateOcclusionTargets() && mVisibilityTarget && mDepthTarget && mContactMask && mSunShadowScreen && mSunShadowBlur && mRefractionTarget && mScenePyramid && mResolveTiles &&
                mLightMasks;
     }
 
@@ -2757,6 +2759,40 @@ private:
         return true;
     }
 
+    // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
+    bool passWater()
+    {
+        if (!mRecordSky.water)
+        {
+            return true;
+        }
+        id<MTLComputeCommandEncoder> water = beginCompute();
+        [water setComputePipelineState:mWaterPipeline];
+        [water setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        [water setTexture:mDepthTarget atIndex:3];
+        [water setTexture:mSceneColorTarget atIndex:9];
+        [water setTexture:mSunShadow atIndex:20];
+        [water setTexture:mProbeAtlas atIndex:24];
+        [water setTexture:mRefractionTarget atIndex:28];
+        [water setTexture:mRefractionTarget atIndex:29];
+        bindSkyTables(water);
+        const MTLSize groups = MTLSizeMake((mSceneWidth + 7) / 8, (mSceneHeight + 7) / 8, 1);
+        for (uint32_t phase = 0; phase < 2; ++phase)
+        {
+            if (phase == 1)
+            {
+                [water memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            mScenePush.phase = phase;
+            [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [water dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        mScenePush.phase = 0;
+        [water updateFence:mSceneFence];
+        [water endEncoding];
+        return true;
+    }
+
     bool passLightTiles()
     {
         if (mLightCount == 0)
@@ -2962,6 +2998,7 @@ private:
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
+        mGraph.setBody(PassWater, [this]() { return passWater(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
         setSkyBodies();
         mGraph.setBody(PassReadCounts, [this]() { return passReadCounts(); });
@@ -4221,6 +4258,8 @@ private:
     id<MTLTexture> mAmbientOcclusion = nil;     // R8
     id<MTLTexture> mAmbientOcclusionBlur = nil; // R8, the blur's pass along x
     id<MTLComputePipelineState> mAmbientOcclusionPipeline = nil;
+    id<MTLComputePipelineState> mWaterPipeline = nil; // asrWaterC.glsl
+    id<MTLTexture> mRefractionTarget = nil; // the lit image before the water, which it refracts
     uint32_t mAOLayout = 0; // SkyInput::aoLayout() its targets were made for
     uint64_t mAOBytes = 0;  // their share of mSceneTargetBytes
     // Reflection probes (asrprobes.h, asrProbes.glsl).

@@ -5088,6 +5088,11 @@ void ASRWorld::start()
     }
 }
 
+LLVector3 ASRWorld::renderOrigin()
+{
+    return sRenderOrigin;
+}
+
 void ASRWorld::stop()
 {
     if (!sRunning)
@@ -5682,6 +5687,7 @@ void ASRWorld::fillOverlay(asr::OverlayInput& overlay)
 
 void ASRWorld::start() {}
 void ASRWorld::stop() {}
+LLVector3 ASRWorld::renderOrigin() { return LLVector3(); }
 void ASRWorld::objectChanged(LLDrawable*) {}
 void ASRWorld::objectMoved(LLDrawable*) {}
 void ASRWorld::objectRemoved(LLDrawable*) {}

@@ -54,6 +54,9 @@ namespace ASRWorld
     void start();
     void stop();
 
+    // Added to an agent position, the renderer's world position (moved at region crossings).
+    LLVector3 renderOrigin();
+
     // Its shape, textures or faces changed, or it is new.
     void objectChanged(LLDrawable* drawable);
 

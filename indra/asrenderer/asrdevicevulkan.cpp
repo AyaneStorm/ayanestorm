@@ -79,17 +79,19 @@ constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 28; // set 1, see createScene()
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 30; // set 1, see createScene()
+constexpr uint32_t SCENE_BINDING_REFRACTION = 29; // asrWater.glsl's refractionImage; 28 writes it
 constexpr uint32_t SCENE_BINDING_PROBES = 24; // asrProbeLighting.glsl's probeAtlas; 23 writes it
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 8; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
 constexpr uint32_t SKY_FIRST_SAMPLED_BINDING = 15; // the sky's tables read through samplers: 15 to 18
-constexpr uint32_t SCENE_SAMPLED_BINDINGS = 8; // the depth, the sky's four tables, the sun's shadow and its cache, the probes
+constexpr uint32_t SCENE_SAMPLED_BINDINGS = 9; // the depth, the sky's four tables, the sun's shadow and its cache, the probes, the refraction
 
 // Set 1's sampled images: the depth, the sky's tables, the sun's shadow and its cache. The rest are storage images.
 bool sceneBindingSampled(uint32_t binding)
 {
     return binding == 3 || binding == SCENE_BINDING_SHADOW_CACHE || binding == SCENE_BINDING_SUN_SHADOW || binding == SCENE_BINDING_PROBES ||
+           binding == SCENE_BINDING_REFRACTION ||
            (binding >= SKY_FIRST_SAMPLED_BINDING && binding < SKY_FIRST_SAMPLED_BINDING + 4);
 }
 
@@ -1581,7 +1583,8 @@ private:
         mSunShadowPipelines[1] = mSunShadowPipelines[0] ? createComputePipeline("asrSunShadowTerrainC", error) : VK_NULL_HANDLE;
         mSunShadowBlurPipeline = mSunShadowPipelines[1] ? createComputePipeline("asrSunShadowBlurC", error) : VK_NULL_HANDLE;
         mAmbientOcclusionPipeline = mSunShadowBlurPipeline ? createComputePipeline("asrAmbientOcclusionC", error) : VK_NULL_HANDLE;
-        mVisibilityPipeline = mAmbientOcclusionPipeline ?createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
+        mWaterPipeline = mAmbientOcclusionPipeline ? createComputePipeline("asrWaterC", error) : VK_NULL_HANDLE;
+        mVisibilityPipeline = mWaterPipeline ?createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mMaskedPipeline = mVisibilityPipeline ? createSceneRasterPipeline("asrSceneMaskedV", "asrSceneMaskedF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mCompositePipeline = mMaskedPipeline ? createSceneRasterPipeline("asrSceneCompositeV", "asrSceneCompositeF", mSurfaceFormat.format, false, error) : VK_NULL_HANDLE;
         mBloomPipeline = mCompositePipeline ? createComputePipeline("asrSceneBloomC", error) : VK_NULL_HANDLE;
@@ -2170,6 +2173,7 @@ private:
         destroyTarget(mSunShadowBlur);
         destroyTarget(mAuditImage);
         destroyTarget(mSceneColorImage);
+        destroyTarget(mRefractionImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
@@ -2191,6 +2195,7 @@ private:
             !createTarget(mSunShadowBlur, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "sun shadow blur") ||
             !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                           VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
+            !createTarget(mRefractionImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "water refraction") ||
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
                           { bloomAtlasWidth(mSceneExtent.width), bloomAtlasHeight(mSceneExtent.height) }) ||
             !createTarget(mSelectionMask, SELECTION_MASK_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "selection mask") ||
@@ -2226,7 +2231,8 @@ private:
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
                                                           mBloomImage.view,       mSunShadow.view,
                                                           mSunShadowScreen.view,  mSunShadowBlur.view,  mProbeAtlas.view,      mProbeAtlas.view,
-                                                          mSurfaceNormals.view,   mAmbientOcclusion.view, mAmbientOcclusionBlur.view };
+                                                          mSurfaceNormals.view,   mAmbientOcclusion.view, mAmbientOcclusionBlur.view,
+                                                          mRefractionImage.view,  mRefractionImage.view };
         VkDescriptorImageInfo images[SCENE_IMAGE_BINDINGS]{};
         VkWriteDescriptorSet writes[SCENE_IMAGE_BINDINGS]{};
         uint32_t count = 0;
@@ -3202,6 +3208,7 @@ private:
         destroyTarget(mSunShadowBlur);
         destroyTarget(mAuditImage);
         destroyTarget(mSceneColorImage);
+        destroyTarget(mRefractionImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
@@ -3214,7 +3221,7 @@ private:
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
                                      mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
-                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
+                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWaterPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
@@ -5128,6 +5135,32 @@ private:
         return true;
     }
 
+    // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
+    bool passWater()
+    {
+        if (!mRecordSky.water)
+        {
+            return true;
+        }
+        VkCommandBuffer commands = mRecordCommands;
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
+        for (uint32_t phase = 0; phase < 2; ++phase)
+        {
+            if (phase == 1)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
+            mScenePush.phase = phase;
+            pushScene(commands);
+            vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
+        }
+        mScenePush.phase = 0;
+        return true;
+    }
+
     bool passResolve()
     {
         VkCommandBuffer commands = mRecordCommands;
@@ -5333,6 +5366,7 @@ private:
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
+        mGraph.setBody(PassWater, [this]() { return passWater(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
         mGraph.setBody(PassReadCounts, [this]() { return passReadCounts(); });
         mGraph.setBody(PassAuditReset, [this]() { return passAuditReset(); });
@@ -6135,6 +6169,8 @@ private:
     TargetImage mAmbientOcclusion;     // R8
     TargetImage mAmbientOcclusionBlur; // R8, the blur's pass along x
     VkPipeline mAmbientOcclusionPipeline = VK_NULL_HANDLE;
+    VkPipeline mWaterPipeline = VK_NULL_HANDLE; // asrWaterC.glsl
+    TargetImage mRefractionImage; // the lit image before the water, which it refracts
     uint32_t mAOLayout = 0;       // SkyInput::aoLayout() its targets were made for
     uint32_t mWantedAOLayout = 0; // this frame's
     TargetImage mAuditImage;

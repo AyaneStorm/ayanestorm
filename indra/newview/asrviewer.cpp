@@ -45,6 +45,9 @@
 #include "llappviewer.h"
 #include "llenvironment.h"
 #include "llsettingssky.h"
+#include "llsettingswater.h"
+#include "llviewercamera.h"
+#include "llworld.h"
 #include "llstartup.h"
 #include "llviewerregion.h"
 #include "llviewertexture.h"
@@ -333,6 +336,86 @@ void fillClouds(asr::SkyInput& sky, const LLSettingsSky& current)
     sky.cloudShadowOffset[1] = light.mV[VX] * 0.0125f;
 }
 
+// EEP water and the heights of the regions around the camera's (asrWaterC.glsl). As OpenGL
+// (LLDrawPoolWater): no water with the camera at 1024 m or higher, or with water hidden.
+void fillWater(asr::SkyInput& sky)
+{
+    sky.water = false;
+    const LLSettingsWater::ptr_t water = LLEnvironment::instance().getCurrentWater(); // inside worldReady()
+    LLViewerRegion* here = gAgent.getRegion();
+    const LLVector3 camera = LLViewerCamera::getInstance()->getOrigin();
+    if (!water || !here || camera.mV[VZ] >= 1024.f ||
+        !(gPipeline.hasRenderType(LLPipeline::RENDER_TYPE_WATER) || gPipeline.hasRenderType(LLPipeline::RENDER_TYPE_VOIDWATER)))
+    {
+        return;
+    }
+    const LLUUID fallback = LLSettingsWater::GetDefaultWaterNormalAssetId();
+    const LLUUID mapId = water->getNormalMapID().notNull() ? water->getNormalMapID() : fallback;
+    const LLUUID nextId = water->getNextNormalMapID().notNull() ? water->getNextNormalMapID() : mapId;
+    LLViewerFetchedTexture* map = LLViewerTextureManager::getFetchedTexture(mapId);
+    LLViewerFetchedTexture* next = LLViewerTextureManager::getFetchedTexture(nextId);
+    if (!map)
+    {
+        return;
+    }
+    map->addTextureStats(1024.f * 1024.f);
+    sky.water = true;
+    sky.waterNormalTexture = skyTextureBits(map, asr::UISampler::LinearWrap);
+    sky.waterNormalTextureNext = asr::NO_SKY_TEXTURE;
+    sky.waterBlend = 0.f;
+    if (next && next != map)
+    {
+        next->addTextureStats(1024.f * 1024.f);
+        sky.waterNormalTextureNext = skyTextureBits(next, asr::UISampler::LinearWrap);
+        sky.waterBlend = F32(water->getBlendFactor());
+    }
+
+    // The 3 x 3 regions around the camera's, by their centres; a missing one is void water at
+    // the camera region's height.
+    // In the renderer's world frame: agent space plus ASRWorld::renderOrigin().
+    const F32 width = here->getWidth();
+    const LLVector3 corner = here->getOriginAgent() - LLVector3(width, width, 0.f);
+    const LLVector3 shift = ASRWorld::renderOrigin();
+    const F32 ownHeight = here->getWaterHeight();
+    sky.waterRegionWidth = width;
+    sky.waterGridOrigin[0] = corner.mV[VX] + shift.mV[VX];
+    sky.waterGridOrigin[1] = corner.mV[VY] + shift.mV[VY];
+    for (U32 y = 0; y < asr::SkyInput::WATER_GRID; ++y)
+    {
+        for (U32 x = 0; x < asr::SkyInput::WATER_GRID; ++x)
+        {
+            const LLVector3 centre(corner.mV[VX] + (F32(x) + 0.5f) * width, corner.mV[VY] + (F32(y) + 0.5f) * width, 0.f);
+            const LLViewerRegion* region = LLWorld::getInstance()->getRegionFromPosAgent(centre);
+            sky.waterHeights[y * asr::SkyInput::WATER_GRID + x] = (region ? region->getWaterHeight() : ownHeight) + shift.mV[VZ];
+        }
+    }
+
+    // waterV.glsl's scroll: the directions times OpenGL's water time.
+    const F32 time = F32(LLFrameTimer::getElapsedSeconds()) * 0.5f;
+    const LLVector2 wave1 = water->getWave1Dir();
+    const LLVector2 wave2 = water->getWave2Dir();
+    sky.waterWave1[0] = wave1.mV[0] * time;
+    sky.waterWave1[1] = wave1.mV[1] * time;
+    sky.waterWave2[0] = wave2.mV[0] * time;
+    sky.waterWave2[1] = wave2.mV[1] * time;
+    const LLVector3 normalScale = water->getNormalScale();
+    for (S32 i = 0; i < 3; ++i)
+    {
+        sky.waterNormalScale[i] = normalScale.mV[i];
+    }
+    sky.waterFresnelScale = water->getFresnelScale();
+    sky.waterFresnelOffset = water->getFresnelOffset();
+    sky.waterScaleAbove = water->getScaleAbove();
+    sky.waterScaleBelow = water->getScaleBelow();
+    sky.waterBlur = llmax(0.f, water->getBlurMultiplier()) * 2.f; // as LLDrawPoolWater: a roughness
+    const LLColor3 fog = linearColor3(water->getWaterFogColor()); // as waterFogF.glsl's srgb_to_linear()
+    for (S32 i = 0; i < 3; ++i)
+    {
+        sky.waterFogColor[i] = fog.mV[i];
+    }
+    sky.waterFogDensity = water->getModifiedWaterFogDensity(camera.mV[VZ] <= ownHeight);
+}
+
 void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
 {
     sky = asr::earthSky();
@@ -453,6 +536,7 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     fillStars(sky, *current); // first: the moon takes its orientation from the stars' frame
     fillMoon(sky, *current);
     fillClouds(sky, *current);
+    fillWater(sky);
 }
 
 constexpr char STALL_SETTING[] = "ASRendererStallTestAt";

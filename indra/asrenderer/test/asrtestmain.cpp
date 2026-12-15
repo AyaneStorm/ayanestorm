@@ -415,6 +415,59 @@ uint32_t loadCloudMap(asr::TextureQueue& textures, const std::string& path)
     return slot;
 }
 
+// --water: a wave normal map that tiles, in place of EEP's default: a few sine waves at whole
+// frequencies, as a normal map's 0..1 encoding.
+void addTestWaterNormals(asr::TextureQueue& textures, asr::SkyInput& sky)
+{
+    constexpr uint32_t SIZE = 256;
+    struct Wave
+    {
+        float kx, ky, amplitude, phase;
+    };
+    // 24 waves of random direction and whole frequency, amplitude falling as 1 / frequency.
+    Wave waves[24];
+    uint32_t seed = 12345u;
+    const auto next = [&seed]() { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / 16777216.f; };
+    for (Wave& w : waves)
+    {
+        const float frequency = 2.f + next() * 14.f;
+        const float angle = next() * 6.2831853f;
+        w.kx = std::round(std::cos(angle) * frequency);
+        w.ky = std::round(std::sin(angle) * frequency);
+        w.amplitude = 1.5f / frequency;
+        w.phase = next() * 6.2831853f;
+    }
+    constexpr float TAU = 6.2831853f;
+    std::vector<uint8_t> pixels(size_t(SIZE) * SIZE * 4);
+    for (uint32_t y = 0; y < SIZE; ++y)
+    {
+        for (uint32_t x = 0; x < SIZE; ++x)
+        {
+            float dx = 0.f, dy = 0.f;
+            for (const Wave& w : waves)
+            {
+                const float c = std::cos(TAU * (w.kx * x + w.ky * y) / SIZE + w.phase) * w.amplitude * TAU / SIZE * 6.f;
+                dx += c * w.kx;
+                dy += c * w.ky;
+            }
+            const float length = std::sqrt(dx * dx + dy * dy + 1.f);
+            uint8_t* p = &pixels[(size_t(y) * SIZE + x) * 4];
+            p[0] = uint8_t((-dx / length * 0.5f + 0.5f) * 255.f + 0.5f);
+            p[1] = uint8_t((-dy / length * 0.5f + 0.5f) * 255.f + 0.5f);
+            p[2] = uint8_t((1.f / length * 0.5f + 0.5f) * 255.f + 0.5f);
+            p[3] = 255;
+        }
+    }
+    asr::TextureDesc desc;
+    desc.width = SIZE;
+    desc.height = SIZE;
+    desc.mipLevels = 9;
+    const uint32_t slot = textures.create(desc);
+    textures.upload(slot, 0, 0, 0, SIZE, SIZE, pixels.data(), pixels.size());
+    textures.generateMips(slot);
+    sky.waterNormalTexture = slot | (uint32_t(asr::UISampler::LinearWrap) << asr::UI_SAMPLER_SHIFT);
+}
+
 // Without --cloud-map: a soft noise that tiles, as SL's default cloud texture, four octaves
 // of value noise that wrap at the edge. Too smooth to judge the clouds' look by.
 uint32_t makeTestNoise(asr::TextureQueue& textures)
@@ -3890,6 +3943,10 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         {
             return 1;
         }
+        if (sSky.water)
+        {
+            addTestWaterNormals(device->textures(), sSky);
+        }
         if (sClouds)
         {
             addTestClouds(device->textures(), sSky, sCloudMap);
@@ -4369,6 +4426,18 @@ int main(int argc, char** argv)
         {
             sSkyView = true;
             drawScene = true;
+        }
+        else if (arg == "--water" && i + 1 < argc)
+        {
+            // Flat water at this world height everywhere, LL's default EEP water, no normal map.
+            const float height = float(atof(argv[++i]));
+            sSky.water = true;
+            sSky.waterRegionWidth = 256.f;
+            sSky.waterGridOrigin[0] = sSky.waterGridOrigin[1] = -384.f;
+            for (float& h : sSky.waterHeights)
+            {
+                h = height;
+            }
         }
         else if (arg == "--sky" && i + 1 < argc)
         {
