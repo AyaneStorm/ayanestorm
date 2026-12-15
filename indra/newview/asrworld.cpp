@@ -3916,6 +3916,16 @@ void writeTerrainInstance(const TerrainRegion& region, TerrainPatch& state)
         desc.lodCenter[axis] = origin.mV[axis] + state.centre.mV[axis];
     }
     desc.lodSize = lodScale() * region.spacing;
+    // The draw distance tests the whole region, so land is never cut patch by patch into
+    // steps (user's report, 16 December 2026).
+    if (region.region)
+    {
+        const F32 width = region.region->getWidth();
+        desc.cullCenter[0] = origin.mV[VX] + width * 0.5f;
+        desc.cullCenter[1] = origin.mV[VY] + width * 0.5f;
+        desc.cullCenter[2] = origin.mV[VZ] + state.centre.mV[VZ];
+        desc.cullRadius = width * 0.7072f;
+    }
     if (state.instance == NO_INSTANCE)
     {
         state.instance = sScene->addInstance(desc);
