@@ -79,7 +79,7 @@ constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 30; // set 1, see createScene()
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 31; // set 1, see createScene(); 30: the ripple grid
 constexpr uint32_t SCENE_BINDING_REFRACTION = 29; // asrWater.glsl's refractionImage; 28 writes it
 constexpr uint32_t SCENE_BINDING_PROBES = 24; // asrProbeLighting.glsl's probeAtlas; 23 writes it
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 8; // asrShadowShiftF.glsl's shadowCache
@@ -2174,6 +2174,7 @@ private:
         destroyTarget(mAuditImage);
         destroyTarget(mSceneColorImage);
         destroyTarget(mRefractionImage);
+        destroyTarget(mRippleImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
@@ -2196,6 +2197,8 @@ private:
             !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                           VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
             !createTarget(mRefractionImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "water refraction") ||
+            !createTarget(mRippleImage, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, 16, "water ripples", { RIPPLE_SIZE, RIPPLE_SIZE }, 2) ||
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
                           { bloomAtlasWidth(mSceneExtent.width), bloomAtlasHeight(mSceneExtent.height) }) ||
             !createTarget(mSelectionMask, SELECTION_MASK_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "selection mask") ||
@@ -2232,7 +2235,8 @@ private:
                                                           mBloomImage.view,       mSunShadow.view,
                                                           mSunShadowScreen.view,  mSunShadowBlur.view,  mProbeAtlas.view,      mProbeAtlas.view,
                                                           mSurfaceNormals.view,   mAmbientOcclusion.view, mAmbientOcclusionBlur.view,
-                                                          mRefractionImage.view,  mRefractionImage.view };
+                                                          mRefractionImage.view,  mRefractionImage.view,
+                                                          mRippleImage.view };
         VkDescriptorImageInfo images[SCENE_IMAGE_BINDINGS]{};
         VkWriteDescriptorSet writes[SCENE_IMAGE_BINDINGS]{};
         uint32_t count = 0;
@@ -3209,6 +3213,7 @@ private:
         destroyTarget(mAuditImage);
         destroyTarget(mSceneColorImage);
         destroyTarget(mRefractionImage);
+        destroyTarget(mRippleImage);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
@@ -4784,6 +4789,9 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
+        mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
+        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
+        mRippleSteps = atmosphere.rippleSteps;
         invalidateAtmosphereTables(mGraph, atmosphere, mAtmosphereTables);
         atmosphere.stars = prepareStars(slot);
         atmosphere.starCount = mSky.starCount;
@@ -5138,14 +5146,32 @@ private:
     // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
     bool passWater()
     {
-        if (!mRecordSky.water)
+        if (!mWaterVisible)
         {
             return true;
         }
         VkCommandBuffer commands = mRecordCommands;
+        const bool cleared = mRipplesCleared;
+        mRipplesCleared = false;
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
+        // The ripple steps, each after the last (the first after the previous frame's shading).
+        for (uint32_t step = 0; step < mRippleSteps; ++step)
+        {
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            mScenePush.phase = 2 + step;
+            pushScene(commands);
+            vkCmdDispatch(commands, RIPPLE_SIZE / 8, RIPPLE_SIZE / 8, 1);
+        }
+        if (mRippleSteps > 0 || cleared)
+        {
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        }
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
             if (phase == 1)
@@ -5159,6 +5185,50 @@ private:
         }
         mScenePush.phase = 0;
         return true;
+    }
+
+    // The ripple grid's images, when new: to the general layout (set 1 names them in every
+    // pass, so before anything is recorded) and cleared flat.
+    void prepareRipples(VkCommandBuffer commands)
+    {
+        if (mRefractionImage.fresh)
+        {
+            // The water's refraction copy, outside the frame graph: always in the general layout.
+            mRefractionImage.fresh = false;
+            VkImageMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = mRefractionImage.image;
+            barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(commands, &dependency);
+        }
+        if (mRippleImage.fresh)
+        {
+            mRipplesCleared = true;
+            // Made flat: to the general layout, cleared, then read and written by the steps.
+            mRippleImage.fresh = false;
+            VkImageMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = mRippleImage.image;
+            barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(commands, &dependency);
+            const VkClearColorValue flat{};
+            const VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            vkCmdClearColorImage(commands, mRippleImage.image, VK_IMAGE_LAYOUT_GENERAL, &flat, 1, &range);
+        }
     }
 
     bool passResolve()
@@ -5747,6 +5817,7 @@ private:
         }
         mDiagnostics.beginFrame(mFrame);
         mDiagnostics.checkpoint(commands, PassCount, "texture commands");
+        prepareRipples(commands);
 
         const auto retireStart = std::chrono::steady_clock::now();
         releaseFreedTextures(false);
@@ -6171,6 +6242,11 @@ private:
     VkPipeline mAmbientOcclusionPipeline = VK_NULL_HANDLE;
     VkPipeline mWaterPipeline = VK_NULL_HANDLE; // asrWaterC.glsl
     TargetImage mRefractionImage; // the lit image before the water, which it refracts
+    TargetImage mRippleImage;     // asrWater.glsl's ripple grid, two layers, kept across frames (cleared when made)
+    RippleClock mRippleClock;
+    bool mWaterVisible = false; // waterInView() this frame
+    uint32_t mRippleSteps = 0;    // this frame's, from advanceRipples()
+    bool mRipplesCleared = false; // prepareRipples() cleared them this frame
     uint32_t mAOLayout = 0;       // SkyInput::aoLayout() its targets were made for
     uint32_t mWantedAOLayout = 0; // this frame's
     TargetImage mAuditImage;

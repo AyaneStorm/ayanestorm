@@ -234,6 +234,14 @@ struct SkyInput
     float waterFogColor[3] = { 0.0156f, 0.149f, 0.250f }; // linear
     // LLSettingsWater::getModifiedWaterFogDensity(): light through d metres of water keeps 0.98^(d * density).
     float waterFogDensity = 16.f;
+    // Ripples and wakes (asrWater.glsl, water study decision 3): a wave simulation on a grid
+    // that follows the camera, stepped at a fixed rate by advanceRipples(). Sources are
+    // spheres (centre in the camera's frame, w: radius, metres) that push the water where they
+    // cross it: avatars' bodies, moving objects. Only moving sources make waves.
+    static constexpr uint32_t RIPPLE_SOURCES = 16;
+    double waterTime = 0.0; // seconds, any origin; the simulation's clock
+    uint32_t rippleSourceCount = 0;
+    float rippleSources[RIPPLE_SOURCES][4]{};
 };
 
 SkyInput earthSky();
@@ -329,12 +337,40 @@ struct GpuAtmosphere
     uint32_t waterNormalTexture;
     uint32_t waterNormalTextureNext;
     float waterBlend;
-    uint32_t waterPad;
+    uint32_t rippleSteps;       // simulation steps this frame, even: the latest state is image A
+    float rippleCells[4];       // the camera's grid cell xy now, at the previous frame's steps
+    float rippleSources[SkyInput::RIPPLE_SOURCES][4];
+    uint32_t rippleSourceCount;
+    uint32_t ripplePad[3];
 };
-static_assert(sizeof(GpuAtmosphere) == 752, "asrAtmosphere.glsl reads this layout");
+static_assert(sizeof(GpuAtmosphere) == 1040, "asrAtmosphere.glsl reads this layout");
 
 // cameraZ: the camera's world height in metres. drawDistance: the view's, in metres; 0 is
 // none, and the aerial perspective volume then reaches AERIAL_DEFAULT_DISTANCE.
 void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, float drawDistance);
+
+// The ripple grid (asrWater.glsl): RIPPLE_SIZE cells a side, RIPPLE_CELL metres each, held in
+// two images (set 1, bindings 30 and 31) addressed by world cell modulo the size.
+constexpr uint32_t RIPPLE_SIZE = 256;
+constexpr float RIPPLE_CELL = 0.25f;
+constexpr double RIPPLE_STEP = 1.0 / 120.0; // seconds; steps run in pairs
+constexpr uint32_t RIPPLE_MAX_STEPS = 8;    // per frame; a longer frame drops time
+
+// A device's ripple clock, kept across frames.
+struct RippleClock
+{
+    double time = -1.0; // the simulated time; < 0: not started
+    float cell[2]{};
+};
+
+// Fills out's ripple fields from the sky's sources and clock, and advances the clock. Call
+// once per frame after fillAtmosphere(); camera: the camera's position in its frame. Hidden
+// water (waterInView() false) runs no steps.
+void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[3], bool visible, RippleClock& clock);
+
+// Whether any of the view's rays can meet water from above: the camera above the lowest
+// water and its lowest frustum ray pointing down. Else the water pass is skipped entirely.
+// viewRows, focal: SceneCamera3D's (world to camera, looking down -Z; projection scales).
+bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2]);
 
 } // namespace asr

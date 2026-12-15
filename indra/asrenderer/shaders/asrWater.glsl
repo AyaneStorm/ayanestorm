@@ -14,6 +14,17 @@
  */
 layout(set = 1, binding = 28, rgba16f) uniform writeonly image2D refractionCopy;
 layout(set = 1, binding = 29) uniform texture2D refractionImage;
+// The ripple grid (RIPPLE_SIZE in asratmosphere.h): x the height now, y the step before, in
+// metres. A world cell lives at its index modulo the size; steps go A to B, then B to A
+// (one image of two layers: Metal names textures only up to index 30).
+layout(set = 1, binding = 30, rgba32f) uniform image3D ripples; // layer 0: A, 1: B
+
+const int RIPPLE_SIZE = 256;
+const float RIPPLE_CELL = 0.25;          // metres
+const float RIPPLE_COURANT2 = 0.09;      // (speed x step / cell)^2: 2.7 m/s at 120 steps a second
+const float RIPPLE_DAMPING = 0.996;      // per step: a wake fades over a few seconds
+const float RIPPLE_DEPTH = 0.06;         // metres a source pushes the water down at its centre
+const float RIPPLE_SLOPE_SCALE = 1.5;    // ripple slopes into the EEP wave normals
 
 const float WATER_FOG_LIGHT_CLAMP = 0.3; // LLSettingsVOWater::WATER_FOG_LIGHT_CLAMP
 const uint WATER_NO_TEXTURE = 0xFFFFFFFFu; // NO_SKY_TEXTURE
@@ -75,6 +86,104 @@ vec3 waveLayer(ivec2 pixel, AtmosphereRef a, vec2 uv, vec2 uvDx, vec2 uvDy)
 }
 
 // The eye depth of the opaque surface at a pixel; 0 for the sky.
+// The world cell of a grid texel inside the window centred on a camera cell.
+vec2 rippleWorldCell(ivec2 texel, vec2 cameraCell)
+{
+    const vec2 low = cameraCell - float(RIPPLE_SIZE / 2);
+    return low + mod(vec2(texel) - low, float(RIPPLE_SIZE));
+}
+
+float rippleHeight(bool fromA, ivec2 texel)
+{
+    texel &= RIPPLE_SIZE - 1;
+    return imageLoad(ripples, ivec3(texel, fromA ? 0 : 1)).x;
+}
+
+// A cell's heights before a step; a frame's first step reads cells new to the window as flat.
+vec2 rippleState(AtmosphereRef w, bool fromA, ivec2 texel, vec2 cell, uint stepIndex)
+{
+    if (stepIndex == 0u && any(greaterThan(abs(cell + 0.5 - w.rippleCells.zw), vec2(float(RIPPLE_SIZE / 2) - 1.0))))
+    {
+        return vec2(0.0);
+    }
+    texel &= RIPPLE_SIZE - 1;
+    return imageLoad(ripples, ivec3(texel, fromA ? 0 : 1)).xy;
+}
+
+// One wave equation step (phases 2 and up): cells new to the window start flat, the window's
+// border holds the water flat, and sources crossing the water push it down.
+void rippleStep(AtmosphereRef w, ivec2 texel, uint stepIndex)
+{
+    const bool fromA = (stepIndex & 1u) == 0u;
+    const vec2 cell = rippleWorldCell(texel, w.rippleCells.xy);
+    const vec2 fromWindow = abs(cell + 0.5 - w.rippleCells.xy);
+    const vec2 state = rippleState(w, fromA, texel, cell, stepIndex);
+    float next = 0.0;
+    if (all(lessThan(fromWindow, vec2(float(RIPPLE_SIZE / 2) - 1.0))))
+    {
+        float sum = 0.0;
+        for (int k = 0; k < 4; ++k)
+        {
+            const ivec2 o = ivec2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0);
+            sum += rippleState(w, fromA, texel + o, cell + vec2(o), stepIndex).x;
+        }
+        next = (2.0 * state.x - state.y + RIPPLE_COURANT2 * (sum - 4.0 * state.x)) * RIPPLE_DAMPING;
+    }
+    const vec2 xy = (cell + 0.5) * RIPPLE_CELL;
+    const float height = waterHeightAt(w, xy);
+    for (uint i = 0u; i < min(w.rippleSourceCount, 16u); ++i)
+    {
+        const vec4 s = w.rippleSources[i];
+        const float dz = s.z - height;
+        const float r2 = s.w * s.w - dz * dz;
+        const float d2 = dot(xy - s.xy, xy - s.xy);
+        if (r2 > 0.0 && d2 < r2)
+        {
+            const float f = 1.0 - d2 / r2;
+            next = min(next, mix(next, -RIPPLE_DEPTH * f, 0.5 * f));
+        }
+    }
+    next = clamp(next, -0.5, 0.5);
+    if (fromA)
+    {
+        imageStore(ripples, ivec3(texel, 1), vec4(next, state.x, 0.0, 0.0));
+    }
+    else
+    {
+        imageStore(ripples, ivec3(texel, 0), vec4(next, state.x, 0.0, 0.0));
+    }
+}
+
+// The ripples' slope at a world point (bilinear heights, central differences), fading out
+// towards the window's edge.
+vec2 rippleSlope(AtmosphereRef w, vec2 xy)
+{
+    const vec2 g = xy / RIPPLE_CELL - 0.5;
+    const vec2 edge = abs(g + 0.5 - (w.rippleCells.xy + 0.5)) / float(RIPPLE_SIZE / 2);
+    const float fade = 1.0 - smoothstep(0.7, 0.95, max(edge.x, edge.y));
+    if (fade <= 0.0)
+    {
+        return vec2(0.0);
+    }
+    const ivec2 i = ivec2(floor(g));
+    const vec2 f = g - floor(g);
+    float h[4][4];
+    for (int y = 0; y < 4; ++y)
+    {
+        for (int x = 0; x < 4; ++x)
+        {
+            h[y][x] = rippleHeight(true, i + ivec2(x - 1, y - 1));
+        }
+    }
+    // Central-difference slopes at the four texels around the point, then bilinear.
+    vec2 s00 = vec2(h[1][2] - h[1][0], h[2][1] - h[0][1]);
+    vec2 s10 = vec2(h[1][3] - h[1][1], h[2][2] - h[0][2]);
+    vec2 s01 = vec2(h[2][2] - h[2][0], h[3][1] - h[1][1]);
+    vec2 s11 = vec2(h[2][3] - h[2][1], h[3][2] - h[1][2]);
+    const vec2 s = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+    return s * (0.5 / RIPPLE_CELL) * fade;
+}
+
 float opaqueDepth(ViewRef view, ivec2 pixel)
 {
     const float stored = texelFetch(sampler2D(depthImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).r;
@@ -85,6 +194,14 @@ void main()
 {
     ViewRef view = ViewRef(push.view);
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (push.phase >= 2u)
+    {
+        if (pixel.x < RIPPLE_SIZE && pixel.y < RIPPLE_SIZE)
+        {
+            rippleStep(AtmosphereRef(view.atmosphere), pixel, push.phase - 2u);
+        }
+        return;
+    }
     if (pixel.x >= int(view.pixelSize.x) || pixel.y >= int(view.pixelSize.y))
     {
         return;
@@ -144,6 +261,11 @@ void main()
         wave2 = waveLayer(pixel, w, littleWave1, xyDx * vec2(0.45, 0.9), xyDy * vec2(0.45, 0.9));
         wave3 = waveLayer(pixel, w, littleWave2, xyDx * vec2(0.1, 0.2), xyDy * vec2(0.1, 0.2));
     }
+    // Ripples and wakes tilt every layer, so they reach the Fresnel factors as the waves do.
+    const vec3 ripple = vec3(-rippleSlope(w, point.xy) * RIPPLE_SLOPE_SCALE, 0.0);
+    wave1 += ripple;
+    wave2 += ripple;
+    wave3 += ripple;
     vec3 wavef = (wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5;
 
     // calculateFresnelFactors(): its view vector runs from the eye to the water.

@@ -2096,6 +2096,23 @@ private:
         mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8,
                                          "scene colour target");
         mRefractionTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 8, "water refraction");
+        if (!mRippleTarget)
+        {
+            // asrWater.glsl's ripple grid, kept across frames: shared so it starts flat from here.
+            MTLTextureDescriptor* ripple = [MTLTextureDescriptor new];
+            ripple.textureType = MTLTextureType3D;
+            ripple.pixelFormat = MTLPixelFormatRGBA32Float;
+            ripple.width = RIPPLE_SIZE;
+            ripple.height = RIPPLE_SIZE;
+            ripple.depth = 2;
+            ripple.storageMode = MTLStorageModeShared;
+            ripple.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            const std::vector<float> flat(size_t(RIPPLE_SIZE) * RIPPLE_SIZE * 8, 0.f);
+            mRippleTarget = [mDevice newTextureWithDescriptor:ripple];
+            [mRippleTarget replaceRegion:MTLRegionMake3D(0, 0, 0, RIPPLE_SIZE, RIPPLE_SIZE, 2) mipmapLevel:0 slice:0 withBytes:flat.data()
+                               bytesPerRow:RIPPLE_SIZE * 16 bytesPerImage:RIPPLE_SIZE * RIPPLE_SIZE * 16];
+            mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets, uint64_t(RIPPLE_SIZE) * RIPPLE_SIZE * 32);
+        }
         mSelectionMask = createTarget(MTLPixelFormatRGBA8Unorm, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, width, height, 4, "selection mask");
         mSelectionTiles = createTarget(MTLPixelFormatR32Uint, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, (width + SELECTION_TILE - 1) / SELECTION_TILE,
                                        (height + SELECTION_TILE - 1) / SELECTION_TILE, 4, "selection tiles");
@@ -2356,6 +2373,9 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
+        mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
+        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
+        mRippleSteps = atmosphere.rippleSteps;
         invalidateAtmosphereTables(mGraph, atmosphere, mAtmosphereTables);
         atmosphere.stars = prepareStars(slot);
         atmosphere.starCount = mSky.starCount;
@@ -2762,7 +2782,7 @@ private:
     // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
     bool passWater()
     {
-        if (!mRecordSky.water)
+        if (!mWaterVisible)
         {
             return true;
         }
@@ -2775,7 +2795,23 @@ private:
         [water setTexture:mProbeAtlas atIndex:24];
         [water setTexture:mRefractionTarget atIndex:28];
         [water setTexture:mRefractionTarget atIndex:29];
+        [water setTexture:mRippleTarget atIndex:30];
         bindSkyTables(water);
+        // The ripple steps, each after the last.
+        for (uint32_t step = 0; step < mRippleSteps; ++step)
+        {
+            if (step > 0)
+            {
+                [water memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            mScenePush.phase = 2 + step;
+            [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [water dispatchThreadgroups:MTLSizeMake(RIPPLE_SIZE / 8, RIPPLE_SIZE / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        if (mRippleSteps > 0)
+        {
+            [water memoryBarrierWithScope:MTLBarrierScopeTextures];
+        }
         const MTLSize groups = MTLSizeMake((mSceneWidth + 7) / 8, (mSceneHeight + 7) / 8, 1);
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
@@ -4260,6 +4296,10 @@ private:
     id<MTLComputePipelineState> mAmbientOcclusionPipeline = nil;
     id<MTLComputePipelineState> mWaterPipeline = nil; // asrWaterC.glsl
     id<MTLTexture> mRefractionTarget = nil; // the lit image before the water, which it refracts
+    id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
+    RippleClock mRippleClock;
+    bool mWaterVisible = false; // waterInView() this frame
+    uint32_t mRippleSteps = 0; // this frame's, from advanceRipples()
     uint32_t mAOLayout = 0; // SkyInput::aoLayout() its targets were made for
     uint64_t mAOBytes = 0;  // their share of mSceneTargetBytes
     // Reflection probes (asrprobes.h, asrProbes.glsl).

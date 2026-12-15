@@ -120,6 +120,7 @@ using Clock = std::chrono::steady_clock;
 bool sOverlays = false; // --overlay
 bool sDenySelection = false; // --deny-selection
 asr::SkyInput sSky = asr::earthSky(); // --sky
+bool sWake = false;                    // --wake
 float sFarClip = 0.f; // --far: the draw distance, metres; 0 is no limit
 bool sSkyView = false; // --sky-view
 bool sCalm = false;    // --calm: see TestCity::calm
@@ -3742,6 +3743,18 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                 state.shadow.resolutionScale *= 0.5f;
             }
             state.sky = sSky;
+            state.sky.waterTime = secondsSince(sceneStart);
+            if (sWake && sSky.water)
+            {
+                // --wake: a body circling the camera 8 m out at 2 m/s, half under the water.
+                const double angle = state.sky.waterTime * 0.25;
+                float* s = state.sky.rippleSources[0];
+                s[0] = state.camera.position[0] + 8.f * float(std::cos(angle));
+                s[1] = state.camera.position[1] + 8.f * float(std::sin(angle));
+                s[2] = sSky.waterHeights[4];
+                s[3] = 0.6f;
+                state.sky.rippleSourceCount = 1;
+            }
             state.tone = sTone;
             state.anisotropy = sAnisotropy;
             state.audit = audit;
@@ -4438,6 +4451,10 @@ int main(int argc, char** argv)
             {
                 h = height;
             }
+        }
+        else if (arg == "--wake")
+        {
+            sWake = true; // a ripple source circling the camera (with --water)
         }
         else if (arg == "--sky" && i + 1 < argc)
         {

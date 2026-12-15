@@ -288,7 +288,69 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     out.waterNormalTexture = sky.waterNormalTexture;
     out.waterNormalTextureNext = sky.waterNormalTextureNext;
     out.waterBlend = sky.waterNormalTextureNext == NO_SKY_TEXTURE ? 0.f : std::clamp(sky.waterBlend, 0.f, 1.f);
-    out.waterPad = 0;
+    out.rippleSteps = 0;
+    std::fill(std::begin(out.rippleCells), std::end(out.rippleCells), 0.f);
+    out.rippleSourceCount = 0;
+    std::fill(std::begin(out.ripplePad), std::end(out.ripplePad), 0u);
+}
+
+bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2])
+{
+    if (!sky.water)
+    {
+        return false;
+    }
+    float lowest = sky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2]; // void water's
+    for (float h : sky.waterHeights)
+    {
+        lowest = std::min(lowest, h);
+    }
+    // A ray (x / focal x, y / focal y, -1) in camera space has world z r0z x / fx + r1z y / fy - r2z;
+    // over the corners (x, y = +-1) its least is below.
+    const float lowestRayZ = -std::abs(viewRows[0][2]) / focal[0] - std::abs(viewRows[1][2]) / focal[1] - viewRows[2][2];
+    return position[2] > lowest && lowestRayZ < 0.f;
+}
+
+void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[3], bool visible, RippleClock& clock)
+{
+    const float cellX = std::floor(camera[0] / RIPPLE_CELL);
+    const float cellY = std::floor(camera[1] / RIPPLE_CELL);
+    if (!visible || clock.time < 0.0 || sky.waterTime < clock.time ||
+        sky.waterTime - clock.time > RIPPLE_STEP * RIPPLE_MAX_STEPS * 8)
+    {
+        // Started, restarted or a long pause: steps resume from now, the grid keeps its state.
+        clock.time = sky.waterTime;
+        clock.cell[0] = cellX;
+        clock.cell[1] = cellY;
+    }
+    uint32_t steps = 0;
+    while (steps < RIPPLE_MAX_STEPS && clock.time + 2.0 * RIPPLE_STEP <= sky.waterTime)
+    {
+        clock.time += 2.0 * RIPPLE_STEP;
+        steps += 2;
+    }
+    if (steps == RIPPLE_MAX_STEPS)
+    {
+        clock.time = std::max(clock.time, sky.waterTime - 2.0 * RIPPLE_STEP); // drop what a slow frame cannot run
+    }
+    out.rippleSteps = visible ? steps : 0;
+    out.rippleCells[0] = cellX;
+    out.rippleCells[1] = cellY;
+    out.rippleCells[2] = clock.cell[0];
+    out.rippleCells[3] = clock.cell[1];
+    if (steps > 0)
+    {
+        clock.cell[0] = cellX;
+        clock.cell[1] = cellY;
+    }
+    out.rippleSourceCount = std::min(sky.rippleSourceCount, SkyInput::RIPPLE_SOURCES);
+    for (uint32_t i = 0; i < out.rippleSourceCount; ++i)
+    {
+        for (uint32_t c = 0; c < 4; ++c)
+        {
+            out.rippleSources[i][c] = sky.rippleSources[i][c];
+        }
+    }
 }
 
 } // namespace asr
