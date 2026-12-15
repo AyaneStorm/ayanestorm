@@ -742,6 +742,8 @@ void SceneStore::applyInstance(const InstanceCommand& command, uint64_t frame)
         instance.material = desc.material;
         memcpy(instance.lodCenter, desc.lodCenter, sizeof(instance.lodCenter));
         instance.lodSize = desc.lodSize;
+        memcpy(instance.cullCenter, desc.cullCenter, sizeof(instance.cullCenter));
+        instance.cullRadius = desc.cullRadius;
 
         // On a skeleton, the skin passes write the matrix and LOD centre every frame.
         uint32_t binding = 0;

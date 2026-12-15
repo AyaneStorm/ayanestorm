@@ -38,6 +38,7 @@ struct Instance
     uint material;
     uint flags;
     uint binding; // with INSTANCE_BOUND
+    vec4 cull; // the draw distance's sphere, the whole linkset: w 0 means the instance's own
 };
 
 // Avatars: see asrscene.h and asrSceneSkinC.glsl.
@@ -602,6 +603,18 @@ bool insideFrustum(ViewRef view, vec3 center, float radius)
 bool insideView(ViewRef view, vec3 center, float radius)
 {
     return insideFrustum(view, center, radius) && (view.farClip <= 0.0 || distance(center, view.camera.xyz) - radius <= view.farClip);
+}
+
+// Past the draw distance: the whole linkset's sphere when it has one, so a house that starts
+// inside the distance is drawn whole, not cut prim by prim.
+bool beyondDraw(ViewRef view, Instance instance, vec3 center, float radius)
+{
+    if (instance.cull.w > 0.0)
+    {
+        center = instance.cull.xyz;
+        radius = instance.cull.w;
+    }
+    return view.farClip > 0.0 && distance(center, view.camera.xyz) - radius > view.farClip;
 }
 
 layout(buffer_reference, std430) readonly buffer InstancesRef { Instance items[]; };

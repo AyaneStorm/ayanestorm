@@ -724,7 +724,7 @@ void selectLod(ViewRef view, uint instanceIndex)
     // no other limit, and at a low sun houses nobody sees shaded the street (user's report,
     // 10 December 2026). As an LOD, so a static caster's cached shadow goes and comes with it.
     const vec3 origin = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w);
-    if (view.farClip > 0.0 && distance(origin, view.camera.xyz) - GeometriesRef(push.geometries).items[id].radius * scaleBound > view.farClip)
+    if (beyondDraw(view, instance, origin, GeometriesRef(push.geometries).items[id].radius * scaleBound))
     {
         id = 0u;
     }
@@ -1114,7 +1114,7 @@ void cullInstance(ViewRef view, uint instanceIndex)
 
     const vec3 center = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w);
     const float radius = geometry.radius * scaleBound;
-    if (!insideView(view, center, radius))
+    if (!insideFrustum(view, center, radius) || beyondDraw(view, instance, center, radius))
     {
         return;
     }

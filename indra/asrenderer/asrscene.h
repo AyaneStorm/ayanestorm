@@ -348,8 +348,10 @@ struct GpuInstance
     uint32_t material;
     uint32_t flags;
     uint32_t binding; // with INSTANCE_BOUND: its GpuBinding
+    float cullCenter[3]; // the draw distance tests this sphere: a whole linkset, drawn whole
+    float cullRadius;    // 0 means this instance's own bounding sphere
 };
-static_assert(sizeof(GpuInstance) == 80, "shaders read this layout");
+static_assert(sizeof(GpuInstance) == 96, "shaders read this layout");
 
 // Avatars. A skeleton's joints carry the two newest poses the main thread gave, and the GPU
 // carries the motion on from them to the frame's own time, so avatars move at render rate.
@@ -1077,6 +1079,8 @@ struct InstanceDesc
     float objectToWorld[12]; // three rows
     float lodCenter[3] = { 0.f, 0.f, 0.f }; // shared by an object's faces, so they agree on an LOD
     float lodSize = 0.f;     // 0 uses the instance's own bounding sphere
+    float cullCenter[3] = { 0.f, 0.f, 0.f }; // the draw distance's sphere: the whole linkset
+    float cullRadius = 0.f;  // 0 uses the instance's own bounding sphere
     float hudDepth = 0.f;    // INSTANCE_HUD: the HUD pass's sort distance along the HUD camera, as OpenGL's
 
     // On a skeleton: with a skin, the geometry is skinned, objectToWorld and lodCenter are

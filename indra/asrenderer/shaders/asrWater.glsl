@@ -359,10 +359,18 @@ void main()
 
     // The reflection: probes and the sky at the waves' angle, as blurred as blur_multiplier.
     const float gloss = clamp(1.0 - w.waterShade.w, 0.0, 1.0);
-    const vec3 reflected = reflect(direction, waveIbl);
+    // A ray the waves send downward meets the next wave and goes up again: at grazing angles
+    // most do, and lit by the ambient instead they drew a grey band along the horizon.
+    vec3 reflected = reflect(direction, waveIbl);
+    reflected.z = abs(reflected.z);
     const vec3 ambient = ambientIrradiance(reflected) * (1.0 / ATMOSPHERE_PI);
-    const vec3 sky = reflected.z > 0.0 ? environmentSky(atmosphere, reflected) : ambient;
-    const vec3 radiance = probeReflection(reflected, gloss, mix(ambient, sky, gloss)) * df2.y;
+    const vec3 sky = environmentSky(atmosphere, reflected);
+    // The probes hold no water: round their horizon they blur the sky into their dark ground,
+    // which grazing water reflected as a grey band along the horizon (user, 16 Dec 2026). Near
+    // the horizon the reflection is the sky's own.
+    const float probeShare = smoothstep(0.02, 0.12, reflected.z);
+    const vec3 fallback = mix(ambient, sky, gloss);
+    const vec3 radiance = mix(fallback, probeReflection(reflected, gloss, fallback), probeShare) * df2.y;
 
     // The sun's and moon's glints, as pbrPunctual() on a metal of white colour; held to 10
     // times the light, as its clamp. Not flattened with distance as OpenGL's (that narrowed

@@ -1745,6 +1745,29 @@ void fillTransform(asr::InstanceDesc& desc, LLDrawable* drawable, LLVOVolume* vo
         desc.lodCenter[2] += sShift;
     }
     desc.lodSize = shape.lodBias.scaledVec(volume->getScale()).length();
+
+    // The draw distance tests the whole linkset, so a house that starts inside it is drawn
+    // whole (user's report, 16 December 2026). Worn and HUD objects keep their own sphere.
+    desc.cullRadius = 0.f;
+    LLViewerObject* root = volume->getRootEdit();
+    if (root && !volume->isAttachment() && !volume->isHUDAttachment() && !root->getChildren().empty())
+    {
+        const LLVector3 centre = root->getPositionAgent();
+        F32 radius = root->getScale().length() * 0.5f;
+        for (LLViewerObject* child : root->getChildren())
+        {
+            radius = llmax(radius, dist_vec(child->getPositionAgent(), centre) + child->getScale().length() * 0.5f);
+        }
+        for (U32 axis = 0; axis < 3; ++axis)
+        {
+            desc.cullCenter[axis] = centre.mV[axis] + sRenderOrigin.mV[axis];
+        }
+        if (drawable == sShifted)
+        {
+            desc.cullCenter[2] += sShift;
+        }
+        desc.cullRadius = radius;
+    }
 }
 
 // An object that is a reflection probe, or no longer is. Mirrors are no probes, and worn
