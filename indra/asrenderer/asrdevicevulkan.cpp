@@ -1394,6 +1394,7 @@ private:
         bool shadow = false;          // a shadow map: SHADOW_FORMAT, depth clamp, both sides; no fragment shader with a null name
         bool depthAlways = false;     // every fragment's depth is written, whatever was there
         bool colorsOff = false;       // the targets are bound but not written
+        bool alphaOnly = false;       // only alpha is written (the water exclusion mask)
         float slopeBias = 0.f;        // depth bias times the triangle's depth slope (shadow casters: SHADOW_SLOPE_BIAS)
     };
 
@@ -1448,7 +1449,7 @@ private:
             std::vector<VkPipelineColorBlendAttachmentState> attachments(setup.colors.size());
             for (VkPipelineColorBlendAttachmentState& attachment : attachments)
             {
-                attachment.colorWriteMask = setup.colorsOff ? 0 : VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+                attachment.colorWriteMask = setup.colorsOff ? 0 : setup.alphaOnly ? VK_COLOR_COMPONENT_A_BIT : VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
                 if (setup.additive)
                 {
                     attachment.blendEnable = VK_TRUE;
@@ -1584,6 +1585,14 @@ private:
         mSunShadowBlurPipeline = mSunShadowPipelines[1] ? createComputePipeline("asrSunShadowBlurC", error) : VK_NULL_HANDLE;
         mAmbientOcclusionPipeline = mSunShadowBlurPipeline ? createComputePipeline("asrAmbientOcclusionC", error) : VK_NULL_HANDLE;
         mWaterPipeline = mAmbientOcclusionPipeline ? createComputePipeline("asrWaterC", error) : VK_NULL_HANDLE;
+        if (mWaterPipeline)
+        {
+            RasterSetup exclusion;
+            exclusion.colors = { COLOR_FORMAT }; // the refraction copy's alpha
+            exclusion.alphaOnly = true;
+            mWaterExclusionPipeline = createSceneRasterPipeline("asrWaterExclusionV", "asrWaterExclusionF", exclusion, error);
+            mWaterPipeline = mWaterExclusionPipeline ? mWaterPipeline : VK_NULL_HANDLE;
+        }
         mVisibilityPipeline = mWaterPipeline ?createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mMaskedPipeline = mVisibilityPipeline ? createSceneRasterPipeline("asrSceneMaskedV", "asrSceneMaskedF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
         mCompositePipeline = mMaskedPipeline ? createSceneRasterPipeline("asrSceneCompositeV", "asrSceneCompositeF", mSurfaceFormat.format, false, error) : VK_NULL_HANDLE;
@@ -2196,7 +2205,7 @@ private:
             !createTarget(mSunShadowBlur, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "sun shadow blur") ||
             !createTarget(mSceneColorImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                           VK_IMAGE_ASPECT_COLOR_BIT, 8, "scene colour target") ||
-            !createTarget(mRefractionImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "water refraction") ||
+            !createTarget(mRefractionImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "water refraction") ||
             !createTarget(mRippleImage, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           VK_IMAGE_ASPECT_COLOR_BIT, 16, "water ripples", { RIPPLE_SIZE, RIPPLE_SIZE }, 2) ||
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
@@ -3226,7 +3235,7 @@ private:
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
                                      mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
-                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWaterPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
+                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWaterPipeline, mWaterExclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
@@ -4792,6 +4801,31 @@ private:
         mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
+        // The exclusion triangles, as vec4 positions (asrWaterExclusionV.glsl).
+        mWaterExclusionTriangles = 0;
+        if (mWaterVisible && !mRecordSky.waterExclusion.empty())
+        {
+            const uint32_t triangles = std::min(uint32_t(mRecordSky.waterExclusion.size() / 9), SkyInput::WATER_EXCLUSION_TRIANGLES);
+            MappedBuffer& buffer = mWaterExclusion[slot];
+            if (growBuffer(buffer, uint64_t(triangles) * 3 * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                           MemoryCategory::Staging, "water exclusion"))
+            {
+                float* out = static_cast<float*>(buffer.mapped);
+                const float* in = mRecordSky.waterExclusion.data();
+                for (uint32_t v = 0; v < triangles * 3; ++v)
+                {
+                    out[v * 4 + 0] = in[v * 3 + 0];
+                    out[v * 4 + 1] = in[v * 3 + 1];
+                    out[v * 4 + 2] = in[v * 3 + 2];
+                    out[v * 4 + 3] = 1.f;
+                }
+                vmaFlushAllocation(mAllocator, buffer.allocation, 0, uint64_t(triangles) * 3 * 16);
+                VkBufferDeviceAddressInfo exclusionAddress{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+                exclusionAddress.buffer = buffer.buffer;
+                mWaterExclusionAddress = vkGetBufferDeviceAddress(mDevice, &exclusionAddress);
+                mWaterExclusionTriangles = triangles;
+            }
+        }
         invalidateAtmosphereTables(mGraph, atmosphere, mAtmosphereTables);
         atmosphere.stars = prepareStars(slot);
         atmosphere.starCount = mSky.starCount;
@@ -5174,6 +5208,40 @@ private:
         }
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
+            if (phase == 1 && mWaterExclusionTriangles > 0)
+            {
+                // The exclusion faces into the copy's alpha, between the copy and the shading.
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT); // the scene depth, read by the fragments
+                VkRenderingAttachmentInfo color{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+                color.imageView = mRefractionImage.view;
+                color.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                VkRenderingInfo rendering{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+                rendering.renderArea = { { 0, 0 }, mSceneExtent };
+                rendering.layerCount = 1;
+                rendering.colorAttachmentCount = 1;
+                rendering.pColorAttachments = &color;
+                vkCmdBeginRendering(commands, &rendering);
+                const VkViewport viewport{ 0.f, 0.f, float(mSceneExtent.width), float(mSceneExtent.height), 0.f, 1.f };
+                const VkRect2D scissor{ { 0, 0 }, mSceneExtent };
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mWaterExclusionPipeline);
+                const uint64_t visible = mScenePush.visible;
+                mScenePush.visible = mWaterExclusionAddress;
+                pushScene(commands);
+                vkCmdDraw(commands, mWaterExclusionTriangles * 3, 1, 0, 0);
+                mScenePush.visible = visible;
+                vkCmdEndRendering(commands);
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
             if (phase == 1)
             {
                 memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -5952,6 +6020,7 @@ private:
             for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i)
             {
                 destroyBuffer(mUIBuffers[i], MemoryCategory::UI);
+                destroyBuffer(mWaterExclusion[i], MemoryCategory::Staging);
             }
             mTextures.setUploadRing(nullptr, 0, 0); // what comes later waits, and is never written
             destroyBuffer(mUploadRing, MemoryCategory::Staging);
@@ -6241,6 +6310,10 @@ private:
     TargetImage mAmbientOcclusionBlur; // R8, the blur's pass along x
     VkPipeline mAmbientOcclusionPipeline = VK_NULL_HANDLE;
     VkPipeline mWaterPipeline = VK_NULL_HANDLE; // asrWaterC.glsl
+    VkPipeline mWaterExclusionPipeline = VK_NULL_HANDLE; // asrWaterExclusionV/F.glsl
+    MappedBuffer mWaterExclusion[FRAMES_IN_FLIGHT]; // the exclusion triangles, per slot
+    VkDeviceAddress mWaterExclusionAddress = 0;
+    uint32_t mWaterExclusionTriangles = 0; // this frame's
     TargetImage mRefractionImage; // the lit image before the water, which it refracts
     TargetImage mRippleImage;     // asrWater.glsl's ripple grid, two layers, kept across frames (cleared when made)
     RippleClock mRippleClock;

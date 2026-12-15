@@ -1038,6 +1038,24 @@ private:
         mSunShadowBlurPipeline = createComputePipeline(shaderDir, "asrSunShadowBlurC", error);
         mAmbientOcclusionPipeline = createComputePipeline(shaderDir, "asrAmbientOcclusionC", error);
         mWaterPipeline = createComputePipeline(shaderDir, "asrWaterC", error);
+        if (mWaterPipeline)
+        {
+            // The water exclusion faces into the refraction copy's alpha (asrWaterExclusionF.glsl).
+            id<MTLFunction> vertex = loadFunction(shaderDir, "asrWaterExclusionV", error);
+            id<MTLFunction> fragment = vertex ? loadFunction(shaderDir, "asrWaterExclusionF", error) : nil;
+            MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
+            descriptor.vertexFunction = vertex;
+            descriptor.fragmentFunction = fragment;
+            descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            descriptor.colorAttachments[0].writeMask = MTLColorWriteMaskAlpha;
+            NSError* failure = nil;
+            mWaterExclusionPipeline = fragment ? [mDevice newRenderPipelineStateWithDescriptor:descriptor error:&failure] : nil;
+            if (!mWaterExclusionPipeline && failure)
+            {
+                error = std::string("water exclusion pipeline: ") + failure.localizedDescription.UTF8String;
+            }
+            mWaterPipeline = mWaterExclusionPipeline ? mWaterPipeline : nil;
+        }
         if (!mSunShadowPipelines[0] || !mSunShadowPipelines[1] || !mSunShadowBlurPipeline || !mAmbientOcclusionPipeline || !mWaterPipeline)
         {
             return false; // the pipeline said why
@@ -2095,7 +2113,7 @@ private:
         mSunShadowBlur = createTarget(MTLPixelFormatRG8Unorm, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 2, "sun shadow blur");
         mSceneColorTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8,
                                          "scene colour target");
-        mRefractionTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, width, height, 8, "water refraction");
+        mRefractionTarget = createTarget(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, width, height, 8, "water refraction");
         if (!mRippleTarget)
         {
             // asrWater.glsl's ripple grid, kept across frames: shared so it starts flat from here.
@@ -2376,6 +2394,36 @@ private:
         mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
+        // The exclusion triangles, as float4 positions (asrWaterExclusionV.glsl).
+        mWaterExclusionTriangles = 0;
+        if (mWaterVisible && !mRecordSky.waterExclusion.empty())
+        {
+            const uint32_t triangles = std::min(uint32_t(mRecordSky.waterExclusion.size() / 9), SkyInput::WATER_EXCLUSION_TRIANGLES);
+            const uint64_t bytes = uint64_t(triangles) * 3 * 16;
+            id<MTLBuffer> __strong& buffer = mWaterExclusion[slot];
+            if (buffer && buffer.length < bytes)
+            {
+                mMemoryBudget.release(MemoryCategory::Staging, buffer.length);
+                buffer = nil;
+            }
+            if (!buffer)
+            {
+                buffer = createSceneBuffer(std::max<uint64_t>(bytes, 64 * 1024), MemoryCategory::Staging, "water exclusion");
+            }
+            if (buffer)
+            {
+                float* out = static_cast<float*>(buffer.contents);
+                const float* in = mRecordSky.waterExclusion.data();
+                for (uint32_t v = 0; v < triangles * 3; ++v)
+                {
+                    out[v * 4 + 0] = in[v * 3 + 0];
+                    out[v * 4 + 1] = in[v * 3 + 1];
+                    out[v * 4 + 2] = in[v * 3 + 2];
+                    out[v * 4 + 3] = 1.f;
+                }
+                mWaterExclusionTriangles = triangles;
+            }
+        }
         invalidateAtmosphereTables(mGraph, atmosphere, mAtmosphereTables);
         atmosphere.stars = prepareStars(slot);
         atmosphere.starCount = mSky.starCount;
@@ -2786,17 +2834,22 @@ private:
         {
             return true;
         }
-        id<MTLComputeCommandEncoder> water = beginCompute();
-        [water setComputePipelineState:mWaterPipeline];
-        [water setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
-        [water setTexture:mDepthTarget atIndex:3];
-        [water setTexture:mSceneColorTarget atIndex:9];
-        [water setTexture:mSunShadow atIndex:20];
-        [water setTexture:mProbeAtlas atIndex:24];
-        [water setTexture:mRefractionTarget atIndex:28];
-        [water setTexture:mRefractionTarget atIndex:29];
-        [water setTexture:mRippleTarget atIndex:30];
-        bindSkyTables(water);
+        auto begin = [this]()
+        {
+            id<MTLComputeCommandEncoder> encoder = beginCompute();
+            [encoder setComputePipelineState:mWaterPipeline];
+            [encoder setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+            [encoder setTexture:mDepthTarget atIndex:3];
+            [encoder setTexture:mSceneColorTarget atIndex:9];
+            [encoder setTexture:mSunShadow atIndex:20];
+            [encoder setTexture:mProbeAtlas atIndex:24];
+            [encoder setTexture:mRefractionTarget atIndex:28];
+            [encoder setTexture:mRefractionTarget atIndex:29];
+            [encoder setTexture:mRippleTarget atIndex:30];
+            bindSkyTables(encoder);
+            return encoder;
+        };
+        id<MTLComputeCommandEncoder> water = begin();
         // The ripple steps, each after the last.
         for (uint32_t step = 0; step < mRippleSteps; ++step)
         {
@@ -2815,7 +2868,31 @@ private:
         const MTLSize groups = MTLSizeMake((mSceneWidth + 7) / 8, (mSceneHeight + 7) / 8, 1);
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
-            if (phase == 1)
+            if (phase == 1 && mWaterExclusionTriangles > 0)
+            {
+                // The exclusion faces into the copy's alpha, between the copy and the shading.
+                [water updateFence:mSceneFence];
+                [water endEncoding];
+                MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+                pass.colorAttachments[0].texture = mRefractionTarget;
+                pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTLRenderCommandEncoder> draw = [mRecordCommands renderCommandEncoderWithDescriptor:pass];
+                draw.label = passLabel();
+                [draw waitForFence:mSceneFence beforeStages:MTLRenderStageVertex];
+                [draw setRenderPipelineState:mWaterExclusionPipeline];
+                [draw setCullMode:MTLCullModeNone];
+                [draw setFragmentBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+                [draw setFragmentTexture:mDepthTarget atIndex:3];
+                ScenePush push = mScenePush;
+                push.visible = addressOf(mWaterExclusion[mRecordSlot]);
+                setOverlayPush(draw, push);
+                [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:mWaterExclusionTriangles * 3];
+                [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
+                [draw endEncoding];
+                water = begin();
+            }
+            else if (phase == 1)
             {
                 [water memoryBarrierWithScope:MTLBarrierScopeTextures];
             }
@@ -4295,6 +4372,9 @@ private:
     id<MTLTexture> mAmbientOcclusionBlur = nil; // R8, the blur's pass along x
     id<MTLComputePipelineState> mAmbientOcclusionPipeline = nil;
     id<MTLComputePipelineState> mWaterPipeline = nil; // asrWaterC.glsl
+    id<MTLRenderPipelineState> mWaterExclusionPipeline = nil; // asrWaterExclusionV/F.glsl
+    id<MTLBuffer> mWaterExclusion[FRAMES_IN_FLIGHT]{}; // the exclusion triangles, per slot
+    uint32_t mWaterExclusionTriangles = 0; // this frame's
     id<MTLTexture> mRefractionTarget = nil; // the lit image before the water, which it refracts
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;

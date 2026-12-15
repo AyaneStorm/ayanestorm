@@ -114,7 +114,7 @@ set(ASR_SHADER_OUTPUTS)
 foreach(shader asrTestTriangleV asrTestTriangleF asrUIV asrUIF asrSceneCullC asrScenePyramidC asrSceneVisibilityV
         asrSceneVisibilityF asrSceneMaskedV asrSceneMaskedF asrSceneClassifyC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSceneCompositeV asrSceneCompositeF asrSceneSkinC
         asrSceneMacOITV asrSceneMacOITLitV asrSceneMacOITKeysF asrSceneMacOITTailF asrSceneMacOITColorF asrSceneMacOITResolveC asrSceneMacOITClearC
-        asrOverlayV asrOverlayMaskF asrOverlayHudF asrOverlayOutlineF asrOverlayDepthF
+        asrOverlayV asrOverlayMaskF asrOverlayHudF asrOverlayOutlineF asrOverlayDepthF asrWaterExclusionV asrWaterExclusionF
         asrTextureMipC asrEncodeBC1C asrEncodeBC45C asrEncodeBC7C
         asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC
         asrSkyStarsV asrSkyStarsF asrSceneBloomC

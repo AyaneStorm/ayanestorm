@@ -242,6 +242,10 @@ struct SkyInput
     double waterTime = 0.0; // seconds, any origin; the simulation's clock
     uint32_t rippleSourceCount = 0;
     float rippleSources[RIPPLE_SOURCES][4]{};
+    // Water exclusion (asrWaterExclusionV.glsl): triangles that hold the water out, three
+    // positions each in the camera's frame (xyz, w unused). At most WATER_EXCLUSION_TRIANGLES.
+    static constexpr uint32_t WATER_EXCLUSION_TRIANGLES = 16384;
+    std::vector<float> waterExclusion;
 };
 
 SkyInput earthSky();

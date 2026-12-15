@@ -1546,6 +1546,17 @@ void fillLegacyLighting(asr::MaterialDesc& material, LLViewerTexture* maps[asr::
     }
 }
 
+// Water exclusion faces (fillMaterial()), a face bit per object, read every frame by
+// fillWaterExclusion(): objects move, and a face that changed texture drops out there.
+std::unordered_map<LLVOVolume*, std::pair<LLPointer<LLVOVolume>, U32>> sWaterExclusion;
+
+void noteWaterExclusion(LLVOVolume* volume, S32 index)
+{
+    auto& entry = sWaterExclusion[volume];
+    entry.first = volume;
+    entry.second |= 1u << (index & 31);
+}
+
 bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& image, LLViewerTexture* maps[asr::MATERIAL_EXTRA_MAPS], LLVOVolume* volume,
                   S32 index, const asr::GeometryBox& box)
 {
@@ -1628,6 +1639,13 @@ bool fillMaterial(asr::MaterialDesc& material, U32& flags, LLViewerTexture*& ima
     {
         image = volume->getTEImage(index);
         memcpy(material.color, te->getColor().mV, sizeof(material.color));
+        // LL's water exclusion (invisiprim): an alpha-only texture on a face that does not
+        // blend, not on an attachment or rigged mesh. Not drawn: it holds the water out.
+        if (image && image->getPrimaryFormat() == GL_ALPHA && material.color[3] >= 1.f && !volume->isAttachment() && !volume->isRiggedMesh())
+        {
+            noteWaterExclusion(volume, index);
+            return false;
+        }
 
         // A HUD's faces have no legacy material, as OpenGL's rebuildGeom() ignores it for
         // HUD groups: any alpha in texture or colour blends, never cut or dropped.
@@ -5681,6 +5699,55 @@ void ASRWorld::fillOverlay(asr::OverlayInput& overlay)
     {
         memcpy(overlay.selectionColors[colour], colors[colour].mV, sizeof(overlay.selectionColors[colour]));
     }
+}
+
+// The water exclusion faces near the camera as triangles in the renderer's frame (asrviewer.cpp's
+// fillWater(), SkyInput::waterExclusion): each face as its volume holds it, placed as GL draws it.
+void fillWaterExclusion(std::vector<float>& out, const LLVector3& camera, const LLVector3& shift)
+{
+    out.clear();
+    constexpr F32 REACH = 256.f; // past this, the water there is too small to show a hull
+    const size_t limit = size_t(asr::SkyInput::WATER_EXCLUSION_TRIANGLES) * 9;
+    for (auto it = sWaterExclusion.begin(); it != sWaterExclusion.end();)
+    {
+        LLVOVolume* volume = it->second.first.get();
+        if (!volume || volume->isDead() || !volume->getVolume())
+        {
+            it = sWaterExclusion.erase(it);
+            continue;
+        }
+        U32& faces = it->second.second;
+        ++it;
+        if (dist_vec_squared(volume->getPositionAgent(), camera) > REACH * REACH)
+        {
+            continue;
+        }
+        const LLMatrix4 matrix = volume->getRenderMatrix();
+        const LLVolume* shape = volume->getVolume();
+        for (S32 index = 0; index < 32 && faces != 0; ++index)
+        {
+            if ((faces & (1u << index)) == 0)
+            {
+                continue;
+            }
+            const LLViewerTexture* image = index < volume->getNumTEs() ? volume->getTEImage(index) : nullptr;
+            if (!image || image->getPrimaryFormat() != GL_ALPHA || index >= shape->getNumVolumeFaces())
+            {
+                faces &= ~(1u << index); // no longer an exclusion face
+                continue;
+            }
+            const LLVolumeFace& face = shape->getVolumeFace(index);
+            for (S32 i = 0; i + 2 < face.mNumIndices && out.size() + 9 <= limit; i += 3)
+            {
+                for (S32 corner = 0; corner < 3; ++corner)
+                {
+                    const LLVector3 p = LLVector3(face.mPositions[face.mIndices[i + corner]].getF32ptr()) * matrix + shift;
+                    out.insert(out.end(), { p.mV[VX], p.mV[VY], p.mV[VZ] });
+                }
+            }
+        }
+    }
+    out.resize(out.size() / 9 * 9);
 }
 
 #else // the new renderer is not in this build

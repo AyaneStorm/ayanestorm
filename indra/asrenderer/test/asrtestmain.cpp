@@ -121,6 +121,7 @@ bool sOverlays = false; // --overlay
 bool sDenySelection = false; // --deny-selection
 asr::SkyInput sSky = asr::earthSky(); // --sky
 bool sWake = false;                    // --wake
+bool sExclusion = false;               // --exclusion
 float sFarClip = 0.f; // --far: the draw distance, metres; 0 is no limit
 bool sSkyView = false; // --sky-view
 bool sCalm = false;    // --calm: see TestCity::calm
@@ -3755,6 +3756,26 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                 s[3] = 0.6f;
                 state.sky.rippleSourceCount = 1;
             }
+            if (sExclusion && sSky.water)
+            {
+                // --exclusion: a 3 x 3 x 1.6 m box at (5.5, 1) across the water line, as a hull.
+                const float lo[3] = { 4.f, -0.5f, sSky.waterHeights[4] - 0.8f };
+                const float hi[3] = { 7.f, 2.5f, sSky.waterHeights[4] + 0.8f };
+                static const int faces[6][4] = { { 0, 1, 3, 2 }, { 4, 6, 7, 5 }, { 0, 4, 5, 1 }, { 2, 3, 7, 6 }, { 0, 2, 6, 4 }, { 1, 5, 7, 3 } };
+                auto corner = [&](int c, std::vector<float>& out)
+                {
+                    out.push_back((c & 4) ? hi[0] : lo[0]);
+                    out.push_back((c & 2) ? hi[1] : lo[1]);
+                    out.push_back((c & 1) ? hi[2] : lo[2]);
+                };
+                for (const auto& f : faces)
+                {
+                    for (int c : { f[0], f[1], f[2], f[0], f[2], f[3] })
+                    {
+                        corner(c, state.sky.waterExclusion);
+                    }
+                }
+            }
             state.tone = sTone;
             state.anisotropy = sAnisotropy;
             state.audit = audit;
@@ -4451,6 +4472,10 @@ int main(int argc, char** argv)
             {
                 h = height;
             }
+        }
+        else if (arg == "--exclusion")
+        {
+            sExclusion = true; // a box that holds the water out (with --water)
         }
         else if (arg == "--wake")
         {

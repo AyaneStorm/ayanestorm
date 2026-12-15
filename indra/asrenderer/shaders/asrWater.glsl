@@ -208,7 +208,7 @@ void main()
     }
     if (push.phase == 0u)
     {
-        imageStore(refractionCopy, pixel, imageLoad(sceneColor, pixel));
+        imageStore(refractionCopy, pixel, vec4(imageLoad(sceneColor, pixel).rgb, 0.0)); // alpha: the exclusion mask
         return;
     }
 
@@ -231,9 +231,9 @@ void main()
     const float along = dot(direction, forward);
     const float waterDepth = t * along; // eye depth of the water here
     const float behind = opaqueDepth(view, pixel);
-    if (behind > 0.0 && behind <= waterDepth)
+    if ((behind > 0.0 && behind <= waterDepth) || texelFetch(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).a > 0.5)
     {
-        return; // the opaque surface is in front
+        return; // the opaque surface is in front, or an exclusion face (asrWaterExclusionF.glsl)
     }
 
     const vec3 relative = direction * t;

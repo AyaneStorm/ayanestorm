@@ -85,6 +85,8 @@
 #include <utility>
 #include <vector>
 
+void fillWaterExclusion(std::vector<float>& out, const LLVector3& camera, const LLVector3& shift); // asrworld.cpp
+
 namespace
 {
 
@@ -343,6 +345,7 @@ void fillClouds(asr::SkyInput& sky, const LLSettingsSky& current)
 // Ripple sources (asrWater.glsl): avatars whose body crosses their region's water, and the
 // root objects avatars sit on (boats, vehicles), each a sphere at the water line; the
 // nearest to the camera first. The renderer makes waves only where they move.
+
 void fillRippleSources(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& shift)
 {
     struct Source
@@ -479,6 +482,7 @@ void fillWater(asr::SkyInput& sky)
     }
     sky.waterFogDensity = water->getModifiedWaterFogDensity(camera.mV[VZ] <= ownHeight);
     fillRippleSources(sky, camera, shift);
+    fillWaterExclusion(sky.waterExclusion, camera, shift);
 }
 
 void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
