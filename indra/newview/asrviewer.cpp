@@ -46,7 +46,9 @@
 #include "llenvironment.h"
 #include "llsettingssky.h"
 #include "llsettingswater.h"
+#include "llcharacter.h"
 #include "llviewercamera.h"
+#include "llvoavatar.h"
 #include "llworld.h"
 #include "llstartup.h"
 #include "llviewerregion.h"
@@ -338,6 +340,67 @@ void fillClouds(asr::SkyInput& sky, const LLSettingsSky& current)
 
 // EEP water and the heights of the regions around the camera's (asrWaterC.glsl). As OpenGL
 // (LLDrawPoolWater): no water with the camera at 1024 m or higher, or with water hidden.
+// Ripple sources (asrWater.glsl): avatars whose body crosses their region's water, and the
+// root objects avatars sit on (boats, vehicles), each a sphere at the water line; the
+// nearest to the camera first. The renderer makes waves only where they move.
+void fillRippleSources(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& shift)
+{
+    struct Source
+    {
+        F32 distance;
+        LLVector3 centre;
+        F32 radius;
+    };
+    std::vector<Source> sources;
+    std::vector<const LLViewerObject*> seats;
+    for (LLCharacter* character : LLCharacter::sInstances)
+    {
+        LLVOAvatar* avatar = static_cast<LLVOAvatar*>(character);
+        LLViewerRegion* region = avatar ? avatar->getRegion() : nullptr;
+        if (!region || avatar->isDead())
+        {
+            continue;
+        }
+        const F32 waterZ = region->getWaterHeight();
+        const LLVector3 pelvis = avatar->getPositionAgent();
+        const LLVector2 toCamera(pelvis.mV[VX] - camera.mV[VX], pelvis.mV[VY] - camera.mV[VY]);
+        if (toCamera.lengthSquared() > 32.f * 32.f)
+        {
+            continue; // past the ripple grid
+        }
+        const F32 feet = pelvis.mV[VZ] - avatar->getPelvisToFoot();
+        const F32 head = feet + avatar->mBodySize.mV[VZ];
+        if (feet < waterZ && head > waterZ)
+        {
+            sources.push_back({ toCamera.length(), LLVector3(pelvis.mV[VX], pelvis.mV[VY], waterZ), 0.35f });
+        }
+        const LLViewerObject* seat = avatar->isSitting() && avatar->getParent() ? static_cast<LLViewerObject*>(avatar->getParent())->getRootEdit() : nullptr;
+        if (seat && std::find(seats.begin(), seats.end(), seat) == seats.end())
+        {
+            seats.push_back(seat);
+            const LLVector3 centre = seat->getPositionAgent();
+            const LLVector3 scale = seat->getScale();
+            const F32 halfHeight = scale.mV[VZ] * 0.5f + 0.5f;
+            if (std::abs(centre.mV[VZ] - waterZ) < halfHeight)
+            {
+                const F32 radius = llclamp(llmin(scale.mV[VX], scale.mV[VY]) * 0.5f, 0.3f, 3.f);
+                const LLVector2 seatToCamera(centre.mV[VX] - camera.mV[VX], centre.mV[VY] - camera.mV[VY]);
+                sources.push_back({ seatToCamera.length(), LLVector3(centre.mV[VX], centre.mV[VY], waterZ), radius });
+            }
+        }
+    }
+    std::sort(sources.begin(), sources.end(), [](const Source& a, const Source& b) { return a.distance < b.distance; });
+    sky.rippleSourceCount = U32(llmin(sources.size(), size_t(asr::SkyInput::RIPPLE_SOURCES)));
+    for (U32 i = 0; i < sky.rippleSourceCount; ++i)
+    {
+        const LLVector3 c = sources[i].centre + shift;
+        sky.rippleSources[i][0] = c.mV[VX];
+        sky.rippleSources[i][1] = c.mV[VY];
+        sky.rippleSources[i][2] = c.mV[VZ];
+        sky.rippleSources[i][3] = sources[i].radius;
+    }
+}
+
 void fillWater(asr::SkyInput& sky)
 {
     sky.water = false;
@@ -415,6 +478,7 @@ void fillWater(asr::SkyInput& sky)
         sky.waterFogColor[i] = fog.mV[i];
     }
     sky.waterFogDensity = water->getModifiedWaterFogDensity(camera.mV[VZ] <= ownHeight);
+    fillRippleSources(sky, camera, shift);
 }
 
 void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
