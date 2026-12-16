@@ -32,6 +32,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -40,6 +41,37 @@ namespace asr
 {
 
 constexpr uint32_t NO_SKY_TEXTURE = 0xFFFFFFFFu;
+
+// Wake inputs in the renderer's world frame. Three vec4s in asrAtmosphere.glsl.
+struct RippleSource
+{
+    float centre[2];
+    float velocity[2]; // metres/second, also used to place the hull between frames
+    float heading[2];
+    float halfLength;
+    float halfBeam;
+    float draft;
+    float trim; // bow rise over a half-length
+    float speed;
+    float roundBody; // 1 for wading and swimming
+};
+static_assert(sizeof(RippleSource) == 48);
+
+// Sierra Water (MIT) wake-bed.js, sampled every two metres. Four depths per word.
+struct RippleBed
+{
+    float origin[2];
+    uint32_t depths[32 * 32 / 4]{};
+
+    // Sierra's R8 encoding reserves half a metre above the surface for dry banks.
+    void setDepth(uint32_t i, float metres)
+    {
+        const float d = 32.5f + 64.f * metres;
+        const uint32_t value = d > 255.f ? 255u : d > 0.f ? uint32_t(d) : 0u;
+        const uint32_t shift = 8 * (i % 4);
+        depths[i / 4] = (depths[i / 4] & ~(255u << shift)) | (value << shift);
+    }
+};
 
 // One star of the viewer's catalogue (ASStars), in the stars' own frame (SkyInput::
 // starRotation). Also the GPU layout of the star list: std430, read by asrSkyStarsV.glsl.
@@ -235,13 +267,12 @@ struct SkyInput
     // LLSettingsWater::getModifiedWaterFogDensity(): light through d metres of water keeps 0.98^(d * density).
     float waterFogDensity = 16.f;
     // Ripples and wakes (asrWater.glsl, water study decision 3): a wave simulation on a grid
-    // that follows the camera, stepped at a fixed rate by advanceRipples(). Sources are
-    // spheres (centre in the camera's frame, w: radius, metres) that push the water where they
-    // cross it: avatars' bodies, moving objects. Only moving sources make waves.
+    // that follows the camera, stepped at a fixed rate by advanceRipples().
     static constexpr uint32_t RIPPLE_SOURCES = 16;
     double waterTime = 0.0; // seconds, any origin; the simulation's clock
     uint32_t rippleSourceCount = 0;
-    float rippleSources[RIPPLE_SOURCES][4]{};
+    RippleSource rippleSources[RIPPLE_SOURCES]{};
+    std::shared_ptr<const RippleBed> rippleBed; // null for deep water
     // Water exclusion (asrWaterExclusionV.glsl): triangles that hold the water out, three
     // positions each in the camera's frame (xyz, w unused). At most WATER_EXCLUSION_TRIANGLES.
     static constexpr uint32_t WATER_EXCLUSION_TRIANGLES = 16384;
@@ -344,16 +375,20 @@ struct GpuAtmosphere
     float waterBlend;
     uint32_t rippleSteps;       // simulation steps this frame, even: the latest state is image A
     float rippleCells[4];       // the camera's grid cell xy now, at the previous frame's steps
-    float rippleSources[SkyInput::RIPPLE_SOURCES][4];
+    RippleSource rippleSources[SkyInput::RIPPLE_SOURCES];
     uint32_t rippleSourceCount;
     float windStrength;         // the wind ripples' share of the waves, 0 calm to 1 strong
     float spectrumClock;        // the wave spectrum's seconds (waterTime, wrapped)
-    float windPad;
+    uint32_t rippleBand; // first of four stencil directions, continues between frames
     float windRipple[4];        // xy: the wind layer's scroll in repeats, zw: the wind's direction (cos, sin)
     uint64_t waterSpectrum;     // the wave spectrum's work buffer (asrWater.glsl), 0 without one
-    float spectrumPad[2];
+    float rippleLag; // seconds from the last step to the input pose
+    uint32_t rippleActive; // 0 idle, 1 deep water, 2 sampled bed
+    RippleBed rippleBed;
+    uint32_t ripplePadding[2];
 };
-static_assert(sizeof(GpuAtmosphere) == 1072, "asrAtmosphere.glsl reads this layout");
+static_assert(sizeof(GpuAtmosphere) == 2624, "asrAtmosphere.glsl reads this layout");
+static_assert(offsetof(GpuAtmosphere, rippleBed) == 1584 && offsetof(RippleBed, depths) == 8);
 
 // The wave spectrum (Sierra Water, MIT: spectrum.js): two square bands, WAVE_SPECTRUM_LENGTHS
 // metres across, of WAVE_SPECTRUM_SIZE^2 modes, advanced and transformed on the GPU each frame
@@ -384,8 +419,7 @@ std::vector<float> waveSpectrumSeeds();
 // none, and the aerial perspective volume then reaches AERIAL_DEFAULT_DISTANCE.
 void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, float drawDistance);
 
-// The ripple grid (asrWater.glsl): RIPPLE_SIZE cells a side, RIPPLE_CELL metres each, held in
-// two images (set 1, bindings 30 and 31) addressed by world cell modulo the size.
+// The ripple grid (asrWaterWakeC.glsl): two slices at binding 30, addressed by world cell.
 constexpr uint32_t RIPPLE_SIZE = 256;
 constexpr float RIPPLE_CELL = 0.25f;
 constexpr double RIPPLE_STEP = 1.0 / 120.0; // seconds; steps run in pairs
@@ -394,6 +428,9 @@ constexpr uint32_t RIPPLE_MAX_STEPS = 8;    // per frame; a longer frame drops t
 // A device's ripple clock, kept across frames.
 struct RippleClock
 {
+    uint32_t band = 0;
+    double wakeUntil = -1.0; // let a shed trail fade before parking the simulation
+    bool fresh = true;
     double time = -1.0; // the simulated time; < 0: not started
     double windOffset[2]{}; // the wind layer's scroll, repeats, kept under 1
     double windTime = -1.0; // the last frame's waterTime

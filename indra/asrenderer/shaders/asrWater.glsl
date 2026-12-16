@@ -36,16 +36,11 @@
  */
 layout(set = 1, binding = 28, rgba16f) uniform writeonly image2D refractionCopy;
 layout(set = 1, binding = 29) uniform texture2D refractionImage;
-// The ripple grid (RIPPLE_SIZE in asratmosphere.h): x the height now, y the step before, in
-// metres. A world cell lives at its index modulo the size; steps go A to B, then B to A
-// (one image of two layers: Metal names textures only up to index 30).
-layout(set = 1, binding = 30, rgba32f) uniform image3D ripples; // layer 0: A, 1: B
+// asrWaterWakeC.glsl finishes in layer A. World cells wrap at the grid size.
+layout(set = 1, binding = 30, rgba32f) uniform readonly image3D ripples;
 
 const int RIPPLE_SIZE = 256;
 const float RIPPLE_CELL = 0.25;          // metres
-const float RIPPLE_COURANT2 = 0.09;      // (speed x step / cell)^2: 2.7 m/s at 120 steps a second
-const float RIPPLE_DAMPING = 0.996;      // per step: a wake fades over a few seconds
-const float RIPPLE_DEPTH = 0.06;         // metres a source pushes the water down at its centre
 const float RIPPLE_SLOPE_SCALE = 1.5;    // ripple slopes into the EEP wave normals
 const float WAVE_SCATTER_SLOPE = 4.0;    // wave slope toward the eye at which the light through is full
 const float WAVE_SCATTER_SUN = 0.5;      // the sun's light through a wave, looking against it
@@ -212,105 +207,41 @@ vec2 surfaceWind(ivec2 pixel, vec2 p, vec2 dx, vec2 dy, float amount, out vec2 l
     return (macro + ripples) * amount;
 }
 
-// The eye depth of the opaque surface at a pixel; 0 for the sky.
-// The world cell of a grid texel inside the window centred on a camera cell.
-vec2 rippleWorldCell(ivec2 texel, vec2 cameraCell)
+// Quadratic B-spline slopes stay continuous across cell edges. The same nine
+// samples filter the foam and height, including at the world-space wrap.
+vec3 rippleSurface(AtmosphereRef w, vec2 xy)
 {
-    const vec2 low = cameraCell - float(RIPPLE_SIZE / 2);
-    return low + mod(vec2(texel) - low, float(RIPPLE_SIZE));
-}
-
-float rippleHeight(bool fromA, ivec2 texel)
-{
-    texel &= RIPPLE_SIZE - 1;
-    return imageLoad(ripples, ivec3(texel, fromA ? 0 : 1)).x;
-}
-
-// A cell's heights before a step; a frame's first step reads cells new to the window as flat.
-vec2 rippleState(AtmosphereRef w, bool fromA, ivec2 texel, vec2 cell, uint stepIndex)
-{
-    if (stepIndex == 0u && any(greaterThan(abs(cell + 0.5 - w.rippleCells.zw), vec2(float(RIPPLE_SIZE / 2) - 1.0))))
+    if (w.rippleActive == 0u)
     {
-        return vec2(0.0);
+        return vec3(0.0);
     }
-    texel &= RIPPLE_SIZE - 1;
-    return imageLoad(ripples, ivec3(texel, fromA ? 0 : 1)).xy;
-}
-
-// One wave equation step (phases 2 and up): cells new to the window start flat, the window's
-// border holds the water flat, and sources crossing the water push it down.
-void rippleStep(AtmosphereRef w, ivec2 texel, uint stepIndex)
-{
-    const bool fromA = (stepIndex & 1u) == 0u;
-    const vec2 cell = rippleWorldCell(texel, w.rippleCells.xy);
-    const vec2 fromWindow = abs(cell + 0.5 - w.rippleCells.xy);
-    const vec2 state = rippleState(w, fromA, texel, cell, stepIndex);
-    float next = 0.0;
-    if (all(lessThan(fromWindow, vec2(float(RIPPLE_SIZE / 2) - 1.0))))
-    {
-        float sum = 0.0;
-        for (int k = 0; k < 4; ++k)
-        {
-            const ivec2 o = ivec2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0);
-            sum += rippleState(w, fromA, texel + o, cell + vec2(o), stepIndex).x;
-        }
-        next = (2.0 * state.x - state.y + RIPPLE_COURANT2 * (sum - 4.0 * state.x)) * RIPPLE_DAMPING;
-    }
-    const vec2 xy = (cell + 0.5) * RIPPLE_CELL;
-    const float height = waterHeightAt(w, xy);
-    for (uint i = 0u; i < min(w.rippleSourceCount, 16u); ++i)
-    {
-        const vec4 s = w.rippleSources[i];
-        const float dz = s.z - height;
-        const float r2 = s.w * s.w - dz * dz;
-        const float d2 = dot(xy - s.xy, xy - s.xy);
-        if (r2 > 0.0 && d2 < r2)
-        {
-            const float f = 1.0 - d2 / r2;
-            next = min(next, mix(next, -RIPPLE_DEPTH * f, 0.5 * f));
-        }
-    }
-    next = clamp(next, -0.5, 0.5);
-    if (fromA)
-    {
-        imageStore(ripples, ivec3(texel, 1), vec4(next, state.x, 0.0, 0.0));
-    }
-    else
-    {
-        imageStore(ripples, ivec3(texel, 0), vec4(next, state.x, 0.0, 0.0));
-    }
-}
-
-// The ripples' slope at a world point (bilinear heights, central differences), fading out
-// towards the window's edge.
-vec2 rippleSlope(AtmosphereRef w, vec2 xy)
-{
     const vec2 g = xy / RIPPLE_CELL - 0.5;
-    const vec2 edge = abs(g + 0.5 - (w.rippleCells.xy + 0.5)) / float(RIPPLE_SIZE / 2);
+    const vec2 edge = abs(g + 0.5 - w.rippleCells.xy) / float(RIPPLE_SIZE / 2);
     const float fade = 1.0 - smoothstep(0.7, 0.95, max(edge.x, edge.y));
     if (fade <= 0.0)
     {
-        return vec2(0.0);
+        return vec3(0.0);
     }
-    const ivec2 i = ivec2(floor(g));
-    const vec2 f = g - floor(g);
-    float h[4][4];
-    for (int y = 0; y < 4; ++y)
+    const ivec2 i = ivec2(floor(g + 0.5));
+    const vec2 f = g - vec2(i);
+    const vec2 lo = 0.5 - f, hi = 0.5 + f;
+    const vec3 wx = vec3(0.5 * lo.x * lo.x, 0.75 - f.x * f.x, 0.5 * hi.x * hi.x);
+    const vec3 wy = vec3(0.5 * lo.y * lo.y, 0.75 - f.y * f.y, 0.5 * hi.y * hi.y);
+    const vec3 dx = vec3(-lo.x, -2.0 * f.x, hi.x);
+    const vec3 dy = vec3(-lo.y, -2.0 * f.y, hi.y);
+    vec3 surface = vec3(0.0);
+    for (int y = 0; y < 3; ++y)
     {
-        for (int x = 0; x < 4; ++x)
+        for (int x = 0; x < 3; ++x)
         {
-            h[y][x] = rippleHeight(true, i + ivec2(x - 1, y - 1));
+            const vec4 water = imageLoad(ripples, ivec3((i + ivec2(x, y) - 1) & 255, 0));
+            surface += water.rrb * vec3(dx[x] * wy[y], wx[x] * dy[y], wx[x] * wy[y]);
         }
     }
-    // Central-difference slopes at the four texels around the point, then bilinear.
-    vec2 s00 = vec2(h[1][2] - h[1][0], h[2][1] - h[0][1]);
-    vec2 s10 = vec2(h[1][3] - h[1][1], h[2][2] - h[0][2]);
-    vec2 s01 = vec2(h[2][2] - h[2][0], h[3][1] - h[1][1]);
-    vec2 s11 = vec2(h[2][3] - h[2][1], h[3][2] - h[1][2]);
-    const vec2 s = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
-    return s * (0.5 / RIPPLE_CELL) * fade;
+    return vec3(surface.xy / RIPPLE_CELL, surface.z) * fade;
 }
 
+// The eye depth of the opaque surface at a pixel; 0 for the sky.
 float opaqueDepth(ViewRef view, ivec2 pixel)
 {
     const float stored = texelFetch(sampler2D(depthImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).r;
@@ -743,16 +674,26 @@ void main()
         lightReflection(view, uvec2(pixel));
         return;
     }
-    if (push.phase >= 2u)
-    {
-        if (pixel.x < RIPPLE_SIZE && pixel.y < RIPPLE_SIZE)
-        {
-            rippleStep(AtmosphereRef(view.atmosphere), pixel, push.phase - 2u);
-        }
-        return;
-    }
     if (pixel.x >= int(view.pixelSize.x) || pixel.y >= int(view.pixelSize.y))
     {
+        return;
+    }
+    if (view.debugView == 18u) // DEBUG_VIEW_WAKE_HEIGHTS, asrscenegraph.h
+    {
+        // One square per cell, +Y up. Display the signed height in layer A directly.
+        // The soft compression keeps sub-millimetre arms visible beside the hull.
+        AtmosphereRef grid = AtmosphereRef(view.atmosphere);
+        const vec2 size = view.pixelSize.xy;
+        const vec2 delta = (vec2(pixel) + 0.5 - 0.5 * size) * vec2(1.0, -1.0);
+        const ivec2 offset = ivec2(floor(delta * (float(RIPPLE_SIZE) / min(size.x, size.y))));
+        float shade = 0.0;
+        if (all(lessThan(uvec2(offset + RIPPLE_SIZE / 2), uvec2(RIPPLE_SIZE))))
+        {
+            const ivec2 cell = (ivec2(grid.rippleCells.xy) + offset) & (RIPPLE_SIZE - 1);
+            const float h = grid.rippleActive == 0u ? 0.0 : imageLoad(ripples, ivec3(cell, 0)).r;
+            shade = 0.5 + 0.5 * h / (0.001 + abs(h));
+        }
+        imageStore(sceneColor, pixel, vec4(vec3(shade), 0.0));
         return;
     }
     if (push.phase == 0u)
@@ -877,7 +818,9 @@ void main()
     }
 
     // Ripples and wakes tilt every layer, so they reach the Fresnel factors as the waves do.
-    const vec3 ripple = vec3(-rippleSlope(w, point.xy) * RIPPLE_SLOPE_SCALE, 0.0);
+    const vec3 wake = rippleSurface(w, point.xy);
+    const float foam = wake.z;
+    const vec3 ripple = vec3(-wake.xy * RIPPLE_SLOPE_SCALE, 0.0);
     wave1 += ripple;
     wave2 += ripple;
     wave3 += ripple;
@@ -1072,7 +1015,7 @@ void main()
     s.pbr = true;
     s.metallic = 1.0;
     const float baseAlpha = w.waterShade.w * w.waterShade.w; // roughness squared, as the BRDF's alpha
-    const float alpha = clamp(sqrt(baseAlpha * baseAlpha + 2.0 * slopeVariance), 2e-3, 1.0);
+    const float alpha = mix(clamp(sqrt(baseAlpha * baseAlpha + 2.0 * slopeVariance), 2e-3, 1.0), 0.72, foam);
     s.roughness = sqrt(alpha);
     // The sun is a disc, not a point (Karis 2013, sphere lights): lit from the disc's point
     // nearest the reflected ray, so at grazing angles too its path is as wide as the disc the
@@ -1127,6 +1070,8 @@ void main()
     }
 
     vec3 shown = mix(refracted, radiance, reflectShare) + glints;
+    // Opaque bubbles replace the transmitted and reflected light with diffuse white.
+    shown = mix(shown, irradiance * (0.87 / ATMOSPHERE_PI), foam);
     shown = applyAerial(atmosphere, shown, uv, dist);
     imageStore(sceneColor, pixel, vec4(min(shown * exposure, vec3(60000.0)), 0.0));
 }

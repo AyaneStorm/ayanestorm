@@ -342,19 +342,69 @@ void fillClouds(asr::SkyInput& sky, const LLSettingsSky& current)
 
 // EEP water and the heights of the regions around the camera's (asrWaterC.glsl). As OpenGL
 // (LLDrawPoolWater): no water with the camera at 1024 m or higher, or with water hidden.
-// Ripple sources (asrWater.glsl): avatars whose body crosses their region's water, and the
-// root objects avatars sit on (boats, vehicles), each a sphere at the water line; the
-// nearest to the camera first. The renderer makes waves only where they move.
+// Sierra Water (MIT, wake-bed.js). Cache the terrain under the wake window, including
+// neighbouring regions. The renderer keeps an immutable snapshot across the thread handoff.
+void fillRippleBed(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& shift)
+{
+    static std::shared_ptr<const asr::RippleBed> bed;
+    static LLVector3 sampled;
+    static double updated = -1.0;
+    const LLVector3 world = camera + shift;
+    if (sky.rippleSourceCount && (updated < 0.0 || sky.waterTime - updated > 1.0 ||
+        std::abs(world.mV[VX] - sampled.mV[VX]) > 4.f || std::abs(world.mV[VY] - sampled.mV[VY]) > 4.f))
+    {
+        sampled = world;
+        updated = sky.waterTime;
+        auto patch = std::make_shared<asr::RippleBed>();
+        patch->origin[0] = 2.f * std::floor(world.mV[VX] * 0.5f) - 30.f;
+        patch->origin[1] = 2.f * std::floor(world.mV[VY] * 0.5f) - 30.f;
+        bool shallow = false;
+        LLViewerRegion* region = nullptr;
+        for (U32 i = 0; i < 32 * 32; ++i)
+        {
+            const LLVector3 p(patch->origin[0] + 2.f * (i % 32) - shift.mV[VX],
+                              patch->origin[1] + 2.f * (i / 32) - shift.mV[VY], 0.f);
+            if (!region || !region->pointInRegionGlobal(gAgent.getPosGlobalFromAgent(p)))
+            {
+                region = LLWorld::getInstance()->getRegionFromPosAgent(p);
+            }
+            const F32 depth = region ? region->getWaterHeight() - region->getLandHeightRegion(region->getPosRegionFromAgent(p)) : 4.f;
+            shallow |= depth < 3.f;
+            patch->setDepth(i, depth);
+        }
+        bed = shallow ? patch : nullptr;
+    }
+    sky.rippleBed = bed;
+}
 
+// Waterline sources, nearest moving bodies first. A shared seat contributes one hull.
 void fillRippleSources(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& shift)
 {
     struct Source
     {
         F32 distance;
-        LLVector3 centre;
-        F32 radius;
+        asr::RippleSource ripple;
     };
     std::vector<Source> sources;
+    auto add = [&](const LLVector3& centre, const LLVector3& velocity, LLVector3 axis,
+                   F32 halfLength, F32 halfBeam, F32 draft, bool roundBody)
+    {
+        const F32 speed = std::hypot(velocity.mV[VX], velocity.mV[VY]);
+        if (!(speed >= 0.01f))
+        {
+            return;
+        }
+        const F32 trim = roundBody ? 0.f : halfLength * axis.mV[VZ];
+        axis.mV[VZ] = 0.f;
+        if (axis.normalize() < 1e-4f)
+        {
+            axis = LLVector3::x_axis;
+        }
+        const LLVector3 c = centre + shift;
+        const LLVector2 delta(centre.mV[VX] - camera.mV[VX], centre.mV[VY] - camera.mV[VY]);
+        sources.push_back({ delta.lengthSquared(), { { c.mV[VX], c.mV[VY] }, { velocity.mV[VX], velocity.mV[VY] },
+                            { axis.mV[VX], axis.mV[VY] }, halfLength, halfBeam, draft, trim, speed, roundBody ? 1.f : 0.f } });
+    };
     std::vector<const LLViewerObject*> seats;
     for (LLCharacter* character : LLCharacter::sInstances)
     {
@@ -373,11 +423,12 @@ void fillRippleSources(asr::SkyInput& sky, const LLVector3& camera, const LLVect
         }
         const F32 feet = pelvis.mV[VZ] - avatar->getPelvisToFoot();
         const F32 head = feet + avatar->mBodySize.mV[VZ];
-        if (feet < waterZ && head > waterZ)
-        {
-            sources.push_back({ toCamera.length(), LLVector3(pelvis.mV[VX], pelvis.mV[VY], waterZ), 0.35f });
-        }
         const LLViewerObject* seat = avatar->isSitting() && avatar->getParent() ? static_cast<LLViewerObject*>(avatar->getParent())->getRootEdit() : nullptr;
+        if (!seat && feet < waterZ && head > waterZ)
+        {
+            const LLVector3 velocity = avatar->getVelocity();
+            add(pelvis, velocity, velocity, 0.35f, 0.35f, llmin(waterZ - feet, 0.35f), true);
+        }
         if (seat && std::find(seats.begin(), seats.end(), seat) == seats.end())
         {
             seats.push_back(seat);
@@ -386,9 +437,12 @@ void fillRippleSources(asr::SkyInput& sky, const LLVector3& camera, const LLVect
             const F32 halfHeight = scale.mV[VZ] * 0.5f + 0.5f;
             if (std::abs(centre.mV[VZ] - waterZ) < halfHeight)
             {
-                const F32 radius = llclamp(llmin(scale.mV[VX], scale.mV[VY]) * 0.5f, 0.3f, 3.f);
-                const LLVector2 seatToCamera(centre.mV[VX] - camera.mV[VX], centre.mV[VY] - camera.mV[VY]);
-                sources.push_back({ seatToCamera.length(), LLVector3(centre.mV[VX], centre.mV[VY], waterZ), radius });
+                const bool alongX = scale.mV[VX] >= scale.mV[VY];
+                const LLVector3 axis = (alongX ? LLVector3::x_axis : LLVector3::y_axis) * seat->getRotationRegion();
+                const F32 length = llclamp(0.5f * llmax(scale.mV[VX], scale.mV[VY]), 0.35f, 8.f);
+                const F32 beam = llclamp(0.5f * llmin(scale.mV[VX], scale.mV[VY]), 0.3f, 3.f);
+                const F32 draft = llclamp(waterZ - centre.mV[VZ] + 0.5f * scale.mV[VZ], 0.05f, 1.5f);
+                add(centre, seat->getVelocity(), axis, length, beam, draft, false);
             }
         }
     }
@@ -396,12 +450,9 @@ void fillRippleSources(asr::SkyInput& sky, const LLVector3& camera, const LLVect
     sky.rippleSourceCount = U32(llmin(sources.size(), size_t(asr::SkyInput::RIPPLE_SOURCES)));
     for (U32 i = 0; i < sky.rippleSourceCount; ++i)
     {
-        const LLVector3 c = sources[i].centre + shift;
-        sky.rippleSources[i][0] = c.mV[VX];
-        sky.rippleSources[i][1] = c.mV[VY];
-        sky.rippleSources[i][2] = c.mV[VZ];
-        sky.rippleSources[i][3] = sources[i].radius;
+        sky.rippleSources[i] = sources[i].ripple;
     }
+    fillRippleBed(sky, camera, shift);
 }
 
 void fillWater(asr::SkyInput& sky)

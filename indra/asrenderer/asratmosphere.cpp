@@ -294,9 +294,10 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     out.windStrength = 0.f;
     // The spectrum's clock, wrapped once an hour and a bit to keep float seconds fine.
     out.spectrumClock = float(std::fmod(std::max(sky.waterTime, 0.0), 4096.0));
-    out.windPad = 0.f;
+    out.rippleBand = 0;
     out.waterSpectrum = 0; // the device's buffer, when it has one
-    out.spectrumPad[0] = out.spectrumPad[1] = 0.f;
+    out.rippleLag = 0.f;
+    out.rippleActive = 0;
     std::fill(std::begin(out.windRipple), std::end(out.windRipple), 0.f);
 }
 
@@ -331,7 +332,9 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
     if (!visible || clock.time < 0.0 || sky.waterTime < clock.time ||
         sky.waterTime - clock.time > RIPPLE_STEP * RIPPLE_MAX_STEPS * 8)
     {
-        // Started, restarted or a long pause: steps resume from now, the grid keeps its state.
+        // A restart must not replay old waves at a new camera position.
+        clock.fresh = true;
+        clock.wakeUntil = -1.0;
         clock.time = sky.waterTime;
         clock.cell[0] = cellX;
         clock.cell[1] = cellY;
@@ -346,16 +349,39 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
     {
         clock.time = std::max(clock.time, sky.waterTime - 2.0 * RIPPLE_STEP); // drop what a slow frame cannot run
     }
-    out.rippleSteps = visible ? steps : 0;
-    out.rippleCells[0] = cellX;
-    out.rippleCells[1] = cellY;
-    out.rippleCells[2] = clock.cell[0];
-    out.rippleCells[3] = clock.cell[1];
-    if (steps > 0)
+    // A stationary hull costs no source loop. Keep slow swimmers down to 1 cm/s.
+    out.rippleSourceCount = 0;
+    for (uint32_t i = 0; visible && i < std::min(sky.rippleSourceCount, SkyInput::RIPPLE_SOURCES); ++i)
+    {
+        const RippleSource& source = sky.rippleSources[i];
+        if (source.speed >= 0.01f)
+        {
+            out.rippleSources[out.rippleSourceCount++] = source;
+            clock.wakeUntil = sky.waterTime + 8.0;
+        }
+    }
+    const bool running = visible && clock.wakeUntil >= sky.waterTime;
+    out.rippleSteps = running ? steps : 0;
+    out.rippleBand = clock.band;
+    out.rippleLag = float(sky.waterTime - clock.time);
+    // Putting the previous window out of range clears both layers on the first pair.
+    out.rippleCells[2] = clock.fresh ? cellX + RIPPLE_SIZE : clock.cell[0];
+    out.rippleCells[3] = clock.fresh ? cellY + RIPPLE_SIZE : clock.cell[1];
+    if (out.rippleSteps > 0)
     {
         clock.cell[0] = cellX;
         clock.cell[1] = cellY;
+        clock.band = (clock.band + steps) & 3u;
+        clock.fresh = false;
+        if (sky.rippleBed)
+        {
+            out.rippleBed = *sky.rippleBed;
+        }
     }
+    clock.fresh |= !running;
+    out.rippleActive = clock.fresh ? 0u : (sky.rippleBed ? 2u : 1u);
+    out.rippleCells[0] = clock.cell[0];
+    out.rippleCells[1] = clock.cell[1];
     // Wind ripples: a layer of the EEP normal map turned to the wind and scrolled with it,
     // stronger as it blows (calm water stays as EEP made it). The scroll is integrated, so a
     // changing wind never makes the pattern jump. One repeat is WIND_REPEAT metres.
@@ -389,14 +415,6 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
     out.windRipple[2] = float(clock.windDirection[0]);
     out.windRipple[3] = float(clock.windDirection[1]);
 
-    out.rippleSourceCount = std::min(sky.rippleSourceCount, SkyInput::RIPPLE_SOURCES);
-    for (uint32_t i = 0; i < out.rippleSourceCount; ++i)
-    {
-        for (uint32_t c = 0; c < 4; ++c)
-        {
-            out.rippleSources[i][c] = sky.rippleSources[i][c];
-        }
-    }
 }
 
 // Adapted from Sierra Water by Rehan and the Sierra Water contributors (MIT,

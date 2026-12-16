@@ -1594,7 +1594,8 @@ private:
         mSunShadowPipelines[1] = mSunShadowPipelines[0] ? createComputePipeline("asrSunShadowTerrainC", error) : VK_NULL_HANDLE;
         mSunShadowBlurPipeline = mSunShadowPipelines[1] ? createComputePipeline("asrSunShadowBlurC", error) : VK_NULL_HANDLE;
         mAmbientOcclusionPipeline = mSunShadowBlurPipeline ? createComputePipeline("asrAmbientOcclusionC", error) : VK_NULL_HANDLE;
-        mWaterPipeline = mAmbientOcclusionPipeline ? createComputePipeline("asrWaterC", error) : VK_NULL_HANDLE;
+        mWakePipeline = mAmbientOcclusionPipeline ? createComputePipeline("asrWaterWakeC", error) : VK_NULL_HANDLE;
+        mWaterPipeline = mWakePipeline ? createComputePipeline("asrWaterC", error) : VK_NULL_HANDLE;
         if (mWaterPipeline)
         {
             RasterSetup exclusion;
@@ -3582,7 +3583,7 @@ private:
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
                                      mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
-                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWaterPipeline, mWaterExclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
+                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWakePipeline, mWaterPipeline, mWaterExclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
@@ -5163,7 +5164,7 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
-        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
+        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
         // Advanced before Mac OIT from the frame after its seeding,
         // whose texture array names its image.
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumReady ? mSpectrumWork.address : 0;
@@ -5544,12 +5545,43 @@ private:
         return true;
     }
 
-    // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
+    // The graph orders the first and last accesses. Only the ping-pong steps and
+    // the initial transfer clear need barriers inside this pass.
+    bool passWaterWake()
+    {
+        VkCommandBuffer commands = mRecordCommands;
+        if (mRipplesCleared)
+        {
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            mRipplesCleared = false;
+        }
+        if (!mRippleSteps)
+        {
+            return true;
+        }
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWakePipeline);
+        for (uint32_t step = 0; step < mRippleSteps; ++step)
+        {
+            if (step)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            }
+            mScenePush.phase = step;
+            pushScene(commands);
+            vkCmdDispatch(commands, RIPPLE_SIZE / 8, RIPPLE_SIZE / 8, 1);
+        }
+        mScenePush.phase = 0;
+        return true;
+    }
+
+    // asrWaterC.glsl: the lit image copied, then the water shaded over it.
     bool passWater()
     {
         VkCommandBuffer commands = mRecordCommands;
-        const bool cleared = mRipplesCleared;
-        mRipplesCleared = false;
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         if (mPlanarOn)
@@ -5557,21 +5589,12 @@ private:
             drawPlanarReflection(commands, sets);
         }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
-        // The ripple steps, each after the last (the first after the previous frame's shading).
-        for (uint32_t step = 0; step < mRippleSteps; ++step)
+        if (mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS)
         {
-            memoryBarrier(commands, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                          VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
-                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-            mScenePush.phase = 2 + step;
+            mScenePush.phase = 0;
             pushScene(commands);
-            vkCmdDispatch(commands, RIPPLE_SIZE / 8, RIPPLE_SIZE / 8, 1);
-        }
-        if (mRippleSteps > 0 || cleared)
-        {
-            memoryBarrier(commands, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                          VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+            vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
+            return true;
         }
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
@@ -5878,6 +5901,7 @@ private:
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
+        mGraph.setBody(PassWaterWake, [this]() { return passWaterWake(); });
         mGraph.setBody(PassWaterSpectrum, [this]()
         {
             const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
@@ -5914,6 +5938,12 @@ private:
                 {
                     // Masked, so a short timer that wraps still gives the time between.
                     const uint64_t ticks = (times[i + 1] - times[i]) & mTimestampMask;
+                    if (i == mWakeQuery[slot] && mWakeSteps[slot] && mSceneReadbackFrame[slot])
+                    {
+                        mSceneFrameStats.wakeFrame = mSceneReadbackFrame[slot] - 1;
+                        mSceneFrameStats.wakeSteps = mWakeSteps[slot];
+                        mSceneFrameStats.wakeMilliseconds = double(ticks) * mTimestampMilliseconds;
+                    }
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], double(ticks) * mTimestampMilliseconds, 0.0);
                     ASR_PROFILE_GPU_MS(mTimedNames[slot][i], double(ticks) * mTimestampMilliseconds);
                 }
@@ -6055,6 +6085,7 @@ private:
         mRecordCamera = &camera;
         mRecordTime = std::chrono::steady_clock::now(); // what avatars' motion is carried on to
 
+        mWakeSteps[slot] = 0;
         const uint32_t firstQuery = slot * (MAX_TIMED_PASSES + 1);
         // No pass timers on a queue without valid timer bits; the frame's counts still come back.
         const uint32_t passes = mTimestampMask != 0 ? std::min(mGraph.passCount(), MAX_TIMED_PASSES) : 0;
@@ -6078,6 +6109,11 @@ private:
             {
                 vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mSceneQueries, firstQuery + i + 1);
                 mTimedNames[slot][i] = mGraph.passName(i);
+                if (mGraph.passId(i) == PassWaterWake)
+                {
+                    mWakeQuery[slot] = i;
+                    mWakeSteps[slot] = mRippleSteps;
+                }
             }
         }
         mTimedPasses[slot] = passes;
@@ -6288,8 +6324,9 @@ private:
         mFrameParts.textureCommands = std::chrono::duration<double>(std::chrono::steady_clock::now() - commandsStart).count();
         const bool uiWorldDepth = input.ui && input.ui->worldDepthTested();
         mRecordSky = input.sky ? *input.sky : earthSky();
-        mWaterVisible = input.camera && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal);
-        setWaterVisible(mGraph, mWaterVisible);
+        const bool heights = input.camera && input.camera->debugView == DEBUG_VIEW_WAKE_HEIGHTS;
+        mWaterVisible = input.camera && !heights && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal);
+        setWaterVisible(mGraph, mWaterVisible, heights);
         if (!updateMacOITWater(slot))
         {
             return false;
@@ -6697,6 +6734,7 @@ private:
     TargetImage mAmbientOcclusion;     // R8
     TargetImage mAmbientOcclusionBlur; // R8, the blur's pass along x
     VkPipeline mAmbientOcclusionPipeline = VK_NULL_HANDLE;
+    VkPipeline mWakePipeline = VK_NULL_HANDLE; // asrWaterWakeC.glsl
     VkPipeline mWaterPipeline = VK_NULL_HANDLE; // asrWaterC.glsl
     VkPipeline mWaterExclusionPipeline = VK_NULL_HANDLE; // asrWaterExclusionV/F.glsl
     MappedBuffer mWaterExclusion[FRAMES_IN_FLIGHT]; // the exclusion triangles, per slot
@@ -6749,6 +6787,8 @@ private:
     FrameGraph mGraph;
     const TargetImage* mResultImages[ResultCount]{}; // null for results that are buffers
     uint32_t mTimedPasses[FRAMES_IN_FLIGHT]{};
+    uint32_t mWakeQuery[FRAMES_IN_FLIGHT]{};
+    uint32_t mWakeSteps[FRAMES_IN_FLIGHT]{};
     uint64_t mSceneReadbackFrame[FRAMES_IN_FLIGHT]{}; // submitted frame plus one, independent of timestamp support
     const char* mTimedNames[FRAMES_IN_FLIGHT][MAX_TIMED_PASSES]{};
 

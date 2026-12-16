@@ -122,6 +122,7 @@ bool sOverlays = false; // --overlay
 bool sDenySelection = false; // --deny-selection
 asr::SkyInput sSky = asr::earthSky(); // --sky
 bool sWake = false;                    // --wake
+bool sWader = false;                   // --wader, alone or with --wake
 bool sExclusion = false;               // --exclusion
 float sWind = 0.f;                     // --wind <m/s>, along +x
 float sFarClip = 0.f; // --far: the draw distance, metres; 0 is no limit
@@ -3164,11 +3165,17 @@ void testFrameGraph()
            orderOf(asr::PassWater) < orderOf(asr::PassMacOITResolve),
            "Mac OIT splits at this frame's waves and resolves on either side of water");
     asr::setWaterVisible(scene, false);
-    expect(scene.compile(error) && !scene.isRunning(asr::PassWaterSpectrum) && !scene.isRunning(asr::PassMacOITFar) &&
+    expect(scene.compile(error) && !scene.isRunning(asr::PassWaterWake) && !scene.isRunning(asr::PassWaterSpectrum) && !scene.isRunning(asr::PassMacOITFar) &&
            !scene.isRunning(asr::PassWater) && scene.isRunning(asr::PassMacOITColor) && scene.isRunning(asr::PassMacOITResolve),
            "no water skips the spectrum, far resolve and refraction");
     asr::setWaterVisible(scene, true);
-    expect(scene.compile(error) && scene.isRunning(asr::PassMacOITFar), "water restores the far resolve");
+    expect(scene.compile(error) && scene.isRunning(asr::PassMacOITFar) && orderOf(asr::PassWaterWake) < orderOf(asr::PassWater),
+           "water restores the far resolve and steps wakes before shading");
+    asr::setWaterVisible(scene, false, true);
+    expect(scene.compile(error) && scene.isRunning(asr::PassWaterWake) && scene.isRunning(asr::PassWater) &&
+           !scene.isRunning(asr::PassWaterSpectrum) && !scene.isRunning(asr::PassMacOITResolve),
+           "wake heights isolate the simulation from spectrum and blended geometry");
+    asr::setWaterVisible(scene, true);
     scene.setSink(asr::ResultAuditPixels, CopyRead, true);
     expect(scene.compile(error) && scene.isRunning(asr::PassAuditDraw), "asking for the audit runs it");
     expect(scene.passCount() <= asr::MAX_TIMED_PASSES, "every scene pass can be timed");
@@ -3763,14 +3770,29 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             state.sky.windVelocity[0] = sWind;
             if (sWake && sSky.water)
             {
-                // --wake: a body circling the camera 8 m out at 2 m/s, half under the water.
-                const double angle = state.sky.waterTime * 0.25;
-                float* s = state.sky.rippleSources[0];
-                s[0] = state.camera.position[0] + 8.f * float(std::cos(angle));
-                s[1] = state.camera.position[1] + 8.f * float(std::sin(angle));
-                s[2] = sSky.waterHeights[4];
-                s[3] = 0.6f;
+                // --lake --wake: 3 m/s on 24 m straights with 6 m radius turns.
+                // Outside the lake the same course follows the test camera.
+                const float cx = sLake ? 300.f : state.camera.position[0];
+                const float cy = sLake ? 0.f : state.camera.position[1];
+                constexpr float halfLap = 24.f + 6.f * 3.14159265f;
+                const float distance = float(std::fmod(3.0 * state.sky.waterTime, 2.0 * halfLap));
+                const float side = distance < halfLap ? 1.f : -1.f;
+                const float leg = side > 0.f ? distance : distance - halfLap;
+                const float angle = std::max(leg - 24.f, 0.f) / 6.f;
+                const float dx = side * std::cos(angle), dy = side * std::sin(angle);
+                const float x = side * (std::min(leg, 24.f) - 12.f) + 6.f * dy;
+                state.sky.rippleSources[0] = { { cx + x, cy - 6.f * dx }, { 3.f * dx, 3.f * dy },
+                                               { dx, dy }, 2.f, 0.7f, 0.28f, 0.f, 3.f, 0.f };
                 state.sky.rippleSourceCount = 1;
+            }
+            if (sWader && sSky.water)
+            {
+                // A slow 0.3 m/s crossing beside the boat, without a propeller plume.
+                const float cx = sLake ? 300.f : state.camera.position[0];
+                const float cy = sLake ? 0.f : state.camera.position[1];
+                state.sky.rippleSources[state.sky.rippleSourceCount++] =
+                    { { cx - 3.f + 0.3f * float(state.sky.waterTime), cy }, { 0.3f, 0.f },
+                      { 1.f, 0.f }, 0.35f, 0.35f, 0.3f, 0.f, 0.3f, 1.f };
             }
             if (sExclusion && sSky.water)
             {
@@ -3996,6 +4018,19 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         if (sSky.water)
         {
             addTestWaterNormals(device->textures(), sSky);
+            if (sLake && (sWake || sWader))
+            {
+                // Use the lake's actual shore for the shallow stencil.
+                auto bed = std::make_shared<asr::RippleBed>();
+                bed->origin[0] = 270.f;
+                bed->origin[1] = -30.f;
+                for (uint32_t i = 0; i < 32 * 32; ++i)
+                {
+                    const float z = asrtest::TestCity::lakeHeight(270.f + 2.f * (i % 32), -30.f + 2.f * (i / 32));
+                    bed->setDepth(i, sSky.waterHeights[4] - z);
+                }
+                sSky.rippleBed = bed;
+            }
         }
         if (sClouds)
         {
@@ -4264,6 +4299,18 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             total += pass.milliseconds;
         }
         printf("  %-16s %6.2f ms\n", "GPU total", total);
+        if (sWake || sWader)
+        {
+            if (stats.wakeSteps)
+            {
+                printf("water wake active frame %llu, %u steps, %.4f ms total, %.4f ms/step\n",
+                       (unsigned long long)stats.wakeFrame, stats.wakeSteps, stats.wakeMilliseconds, stats.wakeMilliseconds / stats.wakeSteps);
+            }
+            else
+            {
+                printf("water wake active frame unavailable (no timed steps)\n");
+            }
+        }
         printf("moved %u objects, replaced %u geometries\n", city->moved(), city->replaced());
         printf("texture feedback: %u windows, at most %zu textures seen at once, sharpest level %u\n", feedbackWindows, mostSlotsSeen, highestLevel);
         expect(feedbackWindows > 0, "texture feedback comes back");
@@ -4503,7 +4550,16 @@ int main(int argc, char** argv)
         }
         else if (arg == "--wake")
         {
-            sWake = true; // a ripple source circling the camera (with --water)
+            sWake = true; // straight runs and turns (with --water)
+        }
+        else if (arg == "--wader")
+        {
+            sWader = true;
+        }
+        else if (arg == "--wake-heights")
+        {
+            sDebugView = asr::DEBUG_VIEW_WAKE_HEIGHTS;
+            drawScene = true;
         }
         else if (arg == "--sky" && i + 1 < argc)
         {

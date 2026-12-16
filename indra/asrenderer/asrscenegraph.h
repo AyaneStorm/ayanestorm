@@ -70,6 +70,7 @@ enum SceneResult : ResultId
     ResultMacOITFarColor,
     ResultMacOITFarWeights,
     ResultWaterSpectrum,  // wave heights shared by Mac OIT and water
+    ResultWaterWake,      // world-space height, velocity, foam and air
     ResultSelectionList,  // the early cull's clusters of selected instances
     ResultSelectionMask,  // where selections are, for the outline: see asrOverlayMaskF.glsl
     ResultSelectionTiles, // which SELECTION_TILE squares of the mask hold any, stamped by the frame
@@ -149,6 +150,7 @@ enum ScenePass : PassId
     PassSunShadowBlur, // the disc's grain blurred, along x then y
     PassAmbientOcclusion, // asrAmbientOcclusionC.glsl
     PassResolve,       // one indirect dispatch per kind
+    PassWaterWake,
     PassWaterSpectrum,
     PassStars,         // only while the sky has stars to show
     PassMacOITKeys,   // Mac OIT, declared by declareMacOIT()
@@ -175,7 +177,8 @@ enum ScenePass : PassId
 constexpr uint32_t MAX_SCENE_PASSES = PassCount;
 
 void declareSceneGraph(FrameGraph& graph);
-void setWaterVisible(FrameGraph& graph, bool visible);
+constexpr uint32_t DEBUG_VIEW_WAKE_HEIGHTS = 18; // test renderer, raw wake grid
+void setWaterVisible(FrameGraph& graph, bool visible, bool heights = false);
 
 // Texture slots in runs of consecutive numbers, each once, for one fill per run; empties the
 // list (S7: the shadow demand of slots given a new image).

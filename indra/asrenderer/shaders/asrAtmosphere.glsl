@@ -46,6 +46,14 @@ layout(set = 1, binding = 16) uniform texture2D multiscatterLut;
 layout(set = 1, binding = 17) uniform texture2D skyViewLut;
 layout(set = 1, binding = 18) uniform texture3D aerialLut;
 
+// RippleSource in asratmosphere.h.
+struct RippleSource
+{
+    vec4 motion; // centre, horizontal velocity
+    vec4 hull;   // heading, half-length, half-beam
+    vec4 load;   // draft, bow rise, speed, round body
+};
+
 // GpuAtmosphere in asratmosphere.h.
 layout(buffer_reference, std430) readonly buffer AtmosphereRef
 {
@@ -100,14 +108,17 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     float waterBlend;
     uint rippleSteps;          // GpuAtmosphere::rippleSteps
     vec4 rippleCells;          // the camera's cell now (xy) and at the previous steps (zw)
-    vec4 rippleSources[16];    // xyz centre, w radius
+    RippleSource rippleSources[16];
     uint rippleSourceCount;
     float windStrength;        // GpuAtmosphere::windStrength
     float spectrumClock;       // GpuAtmosphere::spectrumClock
-    float windPad1;
+    uint rippleBand;
     vec4 windRipple;           // xy scroll (repeats), zw direction (cos, sin)
     uint64_t waterSpectrum;    // GpuAtmosphere::waterSpectrum
-    vec2 spectrumPad;
+    float rippleLag;
+    uint rippleActive;
+    vec2 rippleBedOrigin;
+    uint rippleDepths[256];
 };
 
 // SkyStar in asratmosphere.h.

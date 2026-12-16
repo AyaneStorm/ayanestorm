@@ -317,8 +317,9 @@ public:
                 worldHeight = std::min(input.worldView[3], height - mWorldViewY);
             }
             mRecordSky = input.sky ? *input.sky : earthSky();
-            mWaterVisible = input.camera && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal);
-            setWaterVisible(mGraph, mWaterVisible);
+            const bool heights = input.camera && input.camera->debugView == DEBUG_VIEW_WAKE_HEIGHTS;
+            mWaterVisible = input.camera && !heights && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal);
+            setWaterVisible(mGraph, mWaterVisible, heights);
             if (!mWaterVisible)
             {
                 releaseMacOITWater();
@@ -1043,7 +1044,8 @@ private:
         mSunShadowPipelines[1] = createComputePipeline(shaderDir, "asrSunShadowTerrainC", error);
         mSunShadowBlurPipeline = createComputePipeline(shaderDir, "asrSunShadowBlurC", error);
         mAmbientOcclusionPipeline = createComputePipeline(shaderDir, "asrAmbientOcclusionC", error);
-        mWaterPipeline = createComputePipeline(shaderDir, "asrWaterC", error);
+        mWakePipeline = createComputePipeline(shaderDir, "asrWaterWakeC", error);
+        mWaterPipeline = mWakePipeline ? createComputePipeline(shaderDir, "asrWaterC", error) : nil;
         if (mWaterPipeline)
         {
             // The water exclusion faces into the refraction copy's alpha (asrWaterExclusionF.glsl).
@@ -2482,7 +2484,7 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
-        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
+        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced before Mac OIT
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as float4 positions (asrWaterExclusionV.glsl).
@@ -3079,6 +3081,32 @@ private:
         [copy endEncoding];
     }
 
+    // asrWaterWakeC.glsl only uses the two slices of the ripple volume.
+    bool passWaterWake()
+    {
+        if (!mRippleSteps)
+        {
+            return true;
+        }
+        id<MTLComputeCommandEncoder> wake = beginCompute();
+        [wake setComputePipelineState:mWakePipeline];
+        [wake setTexture:mRippleTarget atIndex:30];
+        for (uint32_t step = 0; step < mRippleSteps; ++step)
+        {
+            if (step)
+            {
+                [wake memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            mScenePush.phase = step;
+            [wake setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [wake dispatchThreadgroups:MTLSizeMake(RIPPLE_SIZE / 8, RIPPLE_SIZE / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        [wake updateFence:mSceneFence];
+        [wake endEncoding];
+        mScenePush.phase = 0;
+        return true;
+    }
+
     // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
     bool passWater()
     {
@@ -3112,22 +3140,16 @@ private:
             [water dispatchThreadgroups:MTLSizeMake((mPlanarWidth + 7) / 8, (mPlanarHeight + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             [water memoryBarrierWithScope:MTLBarrierScopeBuffers];
         }
-        // The ripple steps, each after the last.
-        for (uint32_t step = 0; step < mRippleSteps; ++step)
-        {
-            if (step > 0)
-            {
-                [water memoryBarrierWithScope:MTLBarrierScopeTextures];
-            }
-            mScenePush.phase = 2 + step;
-            [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-            [water dispatchThreadgroups:MTLSizeMake(RIPPLE_SIZE / 8, RIPPLE_SIZE / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-        }
-        if (mRippleSteps > 0)
-        {
-            [water memoryBarrierWithScope:MTLBarrierScopeTextures];
-        }
         const MTLSize groups = MTLSizeMake((mSceneWidth + 7) / 8, (mSceneHeight + 7) / 8, 1);
+        if (mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS)
+        {
+            mScenePush.phase = 0;
+            [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [water dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            [water updateFence:mSceneFence];
+            [water endEncoding];
+            return true;
+        }
         for (uint32_t phase = 0; phase < 2; ++phase)
         {
             if (phase == 1 && mWaterExclusionTriangles > 0)
@@ -3384,6 +3406,7 @@ private:
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
+        mGraph.setBody(PassWaterWake, [this]() { return passWaterWake(); });
         mGraph.setBody(PassWaterSpectrum, [this]()
         {
             advanceWaterSpectrum();
@@ -3437,6 +3460,12 @@ private:
                     // A render pass that draws nothing writes no stage samples: its time is 0.
                     const bool timed = sampled && fresh(pass[0].timestamp) && fresh(pass[1].timestamp) && pass[1].timestamp >= pass[0].timestamp;
                     const double milliseconds = timed ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;                    const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
+                    if (timed && i == mWakeQuery[slot] && mWakeSteps[slot] && mSceneReadbackFrame[slot])
+                    {
+                        mSceneFrameStats.wakeFrame = mSceneReadbackFrame[slot] - 1;
+                        mSceneFrameStats.wakeSteps = mWakeSteps[slot];
+                        mSceneFrameStats.wakeMilliseconds = milliseconds;
+                    }
                     recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], milliseconds, vertices);
                     ASR_PROFILE_GPU_MS(mTimedNames[slot][i], milliseconds);
                 }
@@ -3581,6 +3610,7 @@ private:
         mRecordCamera = &camera;
         mRecordTime = std::chrono::steady_clock::now(); // what avatars' motion is carried on to
         std::fill(std::begin(mPassSampled[slot]), std::end(mPassSampled[slot]), false);
+        mWakeSteps[slot] = 0;
         if (mPassSamples)
         {
             MTLTimestamp cpu = 0;
@@ -3596,6 +3626,11 @@ private:
             if (i < MAX_TIMED_PASSES)
             {
                 mTimedNames[slot][i] = mGraph.passName(i);
+                if (mGraph.passId(i) == PassWaterWake)
+                {
+                    mWakeQuery[slot] = i;
+                    mWakeSteps[slot] = mRippleSteps;
+                }
             }
         }
         mTimedPasses[slot] = std::min(mGraph.passCount(), MAX_TIMED_PASSES);
@@ -4658,6 +4693,7 @@ private:
     id<MTLTexture> mAmbientOcclusion = nil;     // R8
     id<MTLTexture> mAmbientOcclusionBlur = nil; // R8, the blur's pass along x
     id<MTLComputePipelineState> mAmbientOcclusionPipeline = nil;
+    id<MTLComputePipelineState> mWakePipeline = nil; // asrWaterWakeC.glsl
     id<MTLComputePipelineState> mWaterPipeline = nil; // asrWaterC.glsl
     id<MTLRenderPipelineState> mWaterExclusionPipeline = nil; // asrWaterExclusionV/F.glsl
     id<MTLBuffer> mWaterExclusion[FRAMES_IN_FLIGHT]{}; // the exclusion triangles, per slot
@@ -4781,6 +4817,8 @@ private:
     MTLTimestamp mClockStartCpu = 0;
     MTLTimestamp mClockStartGpu = 0;
     uint32_t mTimedPasses[FRAMES_IN_FLIGHT]{};
+    uint32_t mWakeQuery[FRAMES_IN_FLIGHT]{};
+    uint32_t mWakeSteps[FRAMES_IN_FLIGHT]{};
     uint64_t mSceneReadbackFrame[FRAMES_IN_FLIGHT]{}; // recorded frame plus one once its counts are copied
     const char* mTimedNames[FRAMES_IN_FLIGHT][MAX_TIMED_PASSES]{};
     MTLTimestamp mRecordGpuTime[FRAMES_IN_FLIGHT]{}; // the GPU clock when the slot's frame was recorded

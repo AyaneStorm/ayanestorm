@@ -252,6 +252,10 @@ struct SceneStats
     float avatarLodPixels = 0.f;          // GpuSceneView::cameraLodPixels of the last frame recorded
     uint32_t passCount = 0;
     PassTime passes[MAX_TIMED_PASSES];
+    // Raw time of the last completed wake dispatch batch. Idle frames dilute the pass average.
+    uint64_t wakeFrame = 0;
+    uint32_t wakeSteps = 0;
+    double wakeMilliseconds = 0.0;
 };
 
 // What the GPU saw of textures since the last take: for each slot seen, log2 of the texels

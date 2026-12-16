@@ -59,11 +59,17 @@ void invalidateAtmosphereTables(FrameGraph& graph, const GpuAtmosphere& atmosphe
     graph.invalidate(ResultMultiscatterLut);
 }
 
-void setWaterVisible(FrameGraph& graph, bool visible)
+void setWaterVisible(FrameGraph& graph, bool visible, bool heights)
 {
-    graph.setEnabled(PassWaterSpectrum, visible);
-    graph.setEnabled(PassMacOITFar, visible);
-    graph.setEnabled(PassWater, visible);
+    graph.setEnabled(PassWaterWake, visible || heights);
+    graph.setEnabled(PassWaterSpectrum, visible && !heights);
+    graph.setEnabled(PassMacOITFar, visible && !heights);
+    graph.setEnabled(PassWater, visible || heights);
+    // Keep transparent geometry out of the signed-height display, including the lake card.
+    for (PassId pass : { PassMacOITKeys, PassMacOITGate, PassMacOITTail, PassMacOITColor, PassMacOITResolve })
+    {
+        graph.setEnabled(pass, !heights);
+    }
 }
 
 void declareSceneGraph(FrameGraph& graph)
@@ -93,6 +99,7 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("macoit far color", ResultScope::Frame);
     graph.addResult("macoit far weights", ResultScope::Frame);
     graph.addResult("water spectrum", ResultScope::Persistent);
+    graph.addResult("water wake", ResultScope::Persistent);
     graph.addResult("selection list", ResultScope::Frame);
     graph.addResult("selection mask", ResultScope::Frame);
     graph.addResult("selection tiles", ResultScope::Frame); // stale words hold an older stamp: never cleared
@@ -333,6 +340,9 @@ void declareSceneGraph(FrameGraph& graph)
                                { ResultSunShadow, ComputeRead },
                                { ResultSceneColor, ComputeWrite },
                                { ResultTextureFeedback, ComputeWrite | Keep } });
+    // A separate timer covers all fixed wake steps for this frame.
+    graph.addPass("water wake", { { ResultSceneData, ComputeRead },
+                                  { ResultWaterWake, ComputeRead | ComputeWrite | Keep } });
     // Advance the waves while depth and scene colour still have their compute layouts.
     graph.addPass("water spectrum", { { ResultSceneData, ComputeRead },
                                       { ResultDepth, ComputeRead },
@@ -350,6 +360,7 @@ void declareSceneGraph(FrameGraph& graph)
     // The refraction copy includes the far layers. The near layers go over the water.
     // First its planar reflection, through the probes' cull, draw and work list (W2).
     graph.addPass("water", { { ResultSceneData, ComputeRead | VertexRead | FragmentRead },
+                             { ResultWaterWake, ComputeRead },
                              { ResultWaterSpectrum, ComputeRead },
                              { ResultLightTiles, ComputeRead },
                              { ResultDrawArguments, ComputeWrite | Keep }, // what its list turned away
