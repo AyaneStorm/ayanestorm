@@ -105,6 +105,35 @@ float waterHit(AtmosphereRef a, vec3 camera, vec3 direction, out float height)
     return best;
 }
 
+vec3 waveLayer(ivec2 pixel, AtmosphereRef a, vec2 uv, vec2 uvDx, vec2 uvDy);
+
+// The long wave layers' slope at a world point (waterV.glsl's big and second little wave).
+vec2 causticSlope(ivec2 pixel, AtmosphereRef w, vec2 xy)
+{
+    xy.x += (cos(xy.x * 0.08) + sin(xy.y * 0.02)) * 6.0;
+    const vec3 a = waveLayer(pixel, w, xy * 0.04 + w.waterWaves.xy * 0.055, vec2(0.0), vec2(0.0));
+    const vec3 b = waveLayer(pixel, w, xy * vec2(0.1, 0.2) + w.waterWaves.xy * 0.1, vec2(0.0), vec2(0.0));
+    return a.xy / max(a.z, 0.2) + 0.6 * b.xy / max(b.z, 0.2);
+}
+
+// Caustics (after Sierra Water's receiver-space caustics, caustics.js): the sun refracted
+// by the waves above a bed point at this depth lands displaced by the wave slope; where
+// neighbouring rays converge the bed is brighter, where they spread darker. The light kept
+// is 1 / |det J| of that mapping, J from the slope's change across 25 cm at the entry point.
+const float CAUSTIC_BEND = 0.25;     // ray tilt per unit of normal slope (1 - 1/1.333)
+const float CAUSTIC_STRENGTH = 0.35; // the normal maps' slopes are steeper than the water's
+float causticFocus(ivec2 pixel, AtmosphereRef w, vec2 bed, float depth, vec3 sunDown)
+{
+    const vec2 entry = bed + sunDown.xy / sunDown.z * depth;
+    const float e = 0.25;
+    const vec2 s0 = causticSlope(pixel, w, entry);
+    const vec2 sx = (causticSlope(pixel, w, entry + vec2(e, 0.0)) - s0) / e;
+    const vec2 sy = (causticSlope(pixel, w, entry + vec2(0.0, e)) - s0) / e;
+    const float k = CAUSTIC_BEND * CAUSTIC_STRENGTH * min(depth, 4.0);
+    const float det = (1.0 + k * sx.x) * (1.0 + k * sy.y) - k * sx.y * k * sy.x;
+    return clamp(1.0 / max(abs(det), 0.25), 0.0, 4.0);
+}
+
 // A ray's point on the plane at height h, for the texture steps one pixel over.
 vec2 planePoint(vec3 camera, vec3 direction, float h, vec2 fallback)
 {
@@ -392,7 +421,14 @@ void main()
 #ifdef ASR_WATER_CLASSIC
     const vec3 kept = vec3(pow(0.98, below * kd)); // classic EEP mode: waterFogF.glsl exactly
 #else
-    const vec3 kept = exp(-lakeLoss * (lakeShape * below + lakeAbsorbShape * bedDepth / sunDownCos));
+    vec3 kept = exp(-lakeLoss * (lakeShape * below + lakeAbsorbShape * bedDepth / sunDownCos));
+    // Caustics on a bed 5 cm to 8 m down, in the sun, fading out as the sun sets.
+    const float causticFade = smoothstep(0.05, 0.4, bedDepth) * (1.0 - smoothstep(4.0, 8.0, bedDepth)) * smoothstep(0.0, 0.15, e.sunDirection.z) * shadow.x;
+    if (causticFade > 0.0 && w.waterNormalTexture != WATER_NO_TEXTURE)
+    {
+        const vec3 sunDown = vec3(-e.sunDirection.xy / 1.333, -sunDownCos);
+        kept *= mix(1.0, causticFocus(pixel, w, point.xy + direction.xy * below, bedDepth, -sunDown), causticFade);
+    }
 #endif
     const vec3 fogLight = w.waterFog.rgb * irradiance * (1.0 / ATMOSPHERE_PI);
     // Light through the waves: a wave side tilted toward the eye is thin water lit through,
@@ -440,7 +476,14 @@ void main()
     // times the light, as its clamp. Not flattened with distance as OpenGL's (that narrowed
     // the sun's path to a line): the filtered slopes widen it instead (slopeVariance).
     LegacySurface s;
+#ifdef ASR_WATER_CLASSIC
     s.diffuse = vec4(1.0);
+#else
+    // Water's own reflectance as the metal's colour (Sierra Water's directSun: Schlick from
+    // 0.0204): 2% of the sun looking down, all of it at grazing. A white metal reflected all
+    // of it at every angle, white blotches over the noon water (user, 16 Dec 2026).
+    s.diffuse = vec4(vec3(0.0204), 1.0);
+#endif
     s.normal = normalize(wavef);
     s.specular = vec3(0.0);
     s.glossiness = 0.0;
