@@ -209,18 +209,18 @@ vec2 surfaceWind(ivec2 pixel, vec2 p, vec2 dx, vec2 dy, float amount, out vec2 l
 
 // Quadratic B-spline slopes stay continuous across cell edges. The same nine
 // samples filter the foam and height, including at the world-space wrap.
-vec3 rippleSurface(AtmosphereRef w, vec2 xy)
+vec4 rippleSurface(AtmosphereRef w, vec2 xy)
 {
     if (w.rippleActive == 0u)
     {
-        return vec3(0.0);
+        return vec4(0.0);
     }
     const vec2 g = xy / RIPPLE_CELL - 0.5;
     const vec2 edge = abs(g + 0.5 - w.rippleCells.xy) / float(RIPPLE_SIZE / 2);
     const float fade = 1.0 - smoothstep(0.7, 0.95, max(edge.x, edge.y));
     if (fade <= 0.0)
     {
-        return vec3(0.0);
+        return vec4(0.0);
     }
     const ivec2 i = ivec2(floor(g + 0.5));
     const vec2 f = g - vec2(i);
@@ -229,16 +229,42 @@ vec3 rippleSurface(AtmosphereRef w, vec2 xy)
     const vec3 wy = vec3(0.5 * lo.y * lo.y, 0.75 - f.y * f.y, 0.5 * hi.y * hi.y);
     const vec3 dx = vec3(-lo.x, -2.0 * f.x, hi.x);
     const vec3 dy = vec3(-lo.y, -2.0 * f.y, hi.y);
-    vec3 surface = vec3(0.0);
+    vec4 surface = vec4(0.0);
     for (int y = 0; y < 3; ++y)
     {
         for (int x = 0; x < 3; ++x)
         {
             const vec4 water = imageLoad(ripples, ivec3((i + ivec2(x, y) - 1) & 255, 0));
-            surface += water.rrb * vec3(dx[x] * wy[y], wx[x] * dy[y], wx[x] * wy[y]);
+            surface += water.rrba * vec4(dx[x] * wy[y], wx[x] * dy[y], vec2(wx[x] * wy[y]));
         }
     }
-    return vec3(surface.xy / RIPPLE_CELL, surface.z) * fade;
+    return vec4(surface.xy / RIPPLE_CELL, surface.zw) * fade;
+}
+
+// Sierra Water, water.js propellerWash and hullWater. Air scatters light
+// below the surface. Only islands of bubbles obscure the reflections.
+vec4 wakeFoam(AtmosphereRef w, ivec2 pixel, vec4 wake, vec2 xy, vec2 dx, vec2 dy,
+              vec2 slope, vec3 ray, float depth, vec3 light, inout vec3 refracted)
+{
+    if (max(wake.b, wake.a) <= 0.002 || w.waterFroth == WATER_NO_TEXTURE)
+        return vec4(0.0);
+
+    const float column = min(depth, 0.24 / max(0.54, -ray.z));
+    const vec2 q = xy + 0.096 * wake.xy;
+    const mat2 turn = mat2(0.82, 0.57, -0.57, 0.82) * 0.41;
+    const vec2 at = turn * (q + ray.xy * (0.5 * column)) - 0.026 * w.spectrumClock;
+    const vec2 uv = q * 0.87 + 0.038 * slope + vec2(-0.025, 0.013) * w.spectrumClock;
+    const vec3 cloud = sampleBits(pixel, w.waterFroth, at, turn * dx * 1.79, turn * dy * 1.79).rgb - 0.5;
+    const vec3 film = sampleBits(pixel, w.waterFroth, uv, dx * 0.87, dy * 0.87).rgb - 0.5;
+    const float flocs = max(0.0, 1.0 + 2.44 * cloud.r + 2.34 * cloud.b + 1.12 * film.b);
+    const float tau = 2.43 * wake.a * column * flocs;
+    refracted = mix(refracted, light * vec3(0.298, 0.391, 0.366), tau / (1.0 + tau));
+
+    const float islands = 0.895 * wake.b + 0.22 * wake.a + 0.49 * cloud.r + 0.45 * cloud.g
+                        + 0.54 * film.g + 0.24 * film.b;
+    const float density = smoothstep(0.19, 0.71, islands) * smoothstep(0.027, 0.33, wake.b + 0.145 * wake.a);
+    const vec3 bubbles = light * vec3(0.79, 0.87, 0.864) * (0.614 + 0.68 * film.b + 0.34 * cloud.g);
+    return vec4(bubbles, density * (0.785 + 0.39 * film.g));
 }
 
 // The eye depth of the opaque surface at a pixel; 0 for the sky.
@@ -818,8 +844,7 @@ void main()
     }
 
     // Ripples and wakes tilt every layer, so they reach the Fresnel factors as the waves do.
-    const vec3 wake = rippleSurface(w, point.xy);
-    const float foam = wake.z;
+    const vec4 wake = rippleSurface(w, point.xy);
     const vec3 ripple = vec3(-wake.xy * RIPPLE_SLOPE_SCALE, 0.0);
     wave1 += ripple;
     wave2 += ripple;
@@ -933,7 +958,10 @@ void main()
     // Sierra Water: only the trip to the eye adds a veil, as the light lost along it.
     const float veil = 1.0 - exp(-lakeLoss * min(below, 1e3));
 #endif
-    const vec3 refracted = through * kept + fogLight * veil + waveLight * facing;
+    vec3 refracted = through * kept + fogLight * veil + waveLight * facing;
+    const vec4 froth = wakeFoam(w, pixel, wake, point.xy, xyDx, xyDy, wavef.xy, direction,
+                                below, irradiance / ATMOSPHERE_PI, refracted);
+    const float foam = froth.a;
 
     // The reflection: probes and the sky at the waves' angle, as blurred as blur_multiplier.
     const float gloss = clamp(1.0 - w.waterShade.w, 0.0, 1.0);
@@ -1071,7 +1099,7 @@ void main()
 
     vec3 shown = mix(refracted, radiance, reflectShare) + glints;
     // Opaque bubbles replace the transmitted and reflected light with diffuse white.
-    shown = mix(shown, irradiance * (0.87 / ATMOSPHERE_PI), foam);
+    shown = mix(shown, froth.rgb, foam);
     shown = applyAerial(atmosphere, shown, uv, dist);
     imageStore(sceneColor, pixel, vec4(min(shown * exposure, vec3(60000.0)), 0.0));
 }

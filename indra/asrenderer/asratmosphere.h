@@ -385,7 +385,8 @@ struct GpuAtmosphere
     float rippleLag; // seconds from the last step to the input pose
     uint32_t rippleActive; // 0 idle, 1 deep water, 2 sampled bed
     RippleBed rippleBed;
-    uint32_t ripplePadding[2];
+    uint32_t waterFroth;
+    uint32_t ripplePadding;
 };
 static_assert(sizeof(GpuAtmosphere) == 2624, "asrAtmosphere.glsl reads this layout");
 static_assert(offsetof(GpuAtmosphere, rippleBed) == 1584 && offsetof(RippleBed, depths) == 8);

@@ -123,6 +123,7 @@ bool sDenySelection = false; // --deny-selection
 asr::SkyInput sSky = asr::earthSky(); // --sky
 bool sWake = false;                    // --wake
 bool sWader = false;                   // --wader, alone or with --wake
+float sWaderSpeed = 0.3f;              // --wader-speed <m/s>
 bool sExclusion = false;               // --exclusion
 float sWind = 0.f;                     // --wind <m/s>, along +x
 float sFarClip = 0.f; // --far: the draw distance, metres; 0 is no limit
@@ -3787,12 +3788,12 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             }
             if (sWader && sSky.water)
             {
-                // A slow 0.3 m/s crossing beside the boat, without a propeller plume.
+                // A crossing beside the boat, without a propeller plume.
                 const float cx = sLake ? 300.f : state.camera.position[0];
                 const float cy = sLake ? 0.f : state.camera.position[1];
                 state.sky.rippleSources[state.sky.rippleSourceCount++] =
-                    { { cx - 3.f + 0.3f * float(state.sky.waterTime), cy }, { 0.3f, 0.f },
-                      { 1.f, 0.f }, 0.35f, 0.35f, 0.3f, 0.f, 0.3f, 1.f };
+                    { { cx - 3.f + sWaderSpeed * float(state.sky.waterTime), cy }, { sWaderSpeed, 0.f },
+                      { 1.f, 0.f }, 0.35f, 0.35f, 0.3f, 0.f, sWaderSpeed, 1.f };
             }
             if (sExclusion && sSky.water)
             {
@@ -4551,6 +4552,13 @@ int main(int argc, char** argv)
         else if (arg == "--wake")
         {
             sWake = true; // straight runs and turns (with --water)
+        }
+        else if (arg == "--wader-speed" && i + 1 < argc)
+        {
+            sWaderSpeed = float(atof(argv[++i]));
+            if (!(sWaderSpeed > 0.f && std::isfinite(sWaderSpeed)))
+                return 1;
+            sWader = true;
         }
         else if (arg == "--wader")
         {

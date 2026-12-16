@@ -29,6 +29,7 @@
  * $/LicenseInfo$
  */
 #include "asrdevice.h"
+#include "asrwaterfoam.h"
 #include "asrprofile.h"
 #include "asrscenegraph.h"
 #include "asrscenestore.h"
@@ -1524,6 +1525,7 @@ private:
 
     bool createScene(std::string& error)
     {
+        mWaterFroth = loadWaterFroth(mTextures, mOptions.shaderDir);
         // Visibility, the contact mask, the selection tiles (2), then depth, which the pyramid reads, then Mac OIT's
         // moments, tail depth, colour and weights, the lit image and the scene colour, the
         // selection mask, then the sky's tables written (11 to 14) and read (15 to 18), then
@@ -5168,6 +5170,7 @@ private:
         // Advanced before Mac OIT from the frame after its seeding,
         // whose texture array names its image.
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumReady ? mSpectrumWork.address : 0;
+        atmosphere.waterFroth = mWaterFroth;
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as vec4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -6752,7 +6755,8 @@ private:
     bool mSpectrumReady = false;  // seeded and its image laid out
     RippleClock mRippleClock;
     bool mWaterVisible = false; // waterInView() this frame
-    uint32_t mRippleSteps = 0;    // this frame's, from advanceRipples()
+    uint32_t mWaterFroth = NO_SKY_TEXTURE;
+    uint32_t mRippleSteps = 0; // this frame's, from advanceRipples()
     bool mRipplesCleared = false; // prepareRipples() cleared them this frame
     uint32_t mAOLayout = 0;       // SkyInput::aoLayout() its targets were made for
     uint32_t mWantedAOLayout = 0; // this frame's

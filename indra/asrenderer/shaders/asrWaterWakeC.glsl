@@ -131,7 +131,8 @@ void main()
     // Sierra's 60 Hz damping and diffusion converted to 120 Hz.
     float velocity = (0.9927 - 0.0035 * shoal - 0.048 * drag * drag) * state.y + 0.005 * lap.y
                    + COURANT2 * (flux + 2.0 * broad / dot(vec2(hop), vec2(hop)));
-    float foam = state.b + 0.03 * lap.z;
+    // Scale diffusion with inverse cell area to keep the narrow trails distinct.
+    float foam = state.b + 0.005 * lap.z;
     float air = state.a;
     const float lag = w.rippleLag + float(w.rippleSteps - stepIndex - 1u) * DT;
     const float time = w.spectrumClock - lag;
@@ -153,12 +154,14 @@ void main()
         const vec2 q = vec2(dot(delta, right), dot(delta, hull.xy));
         if (load.w > 0.5)
         {
-            // A wader's small periodic displacement radiates even below wave speed.
+            // Leave headroom above the viewer's 3.2 m/s walk. Fast strokes
+            // churn small patches of surface froth without a propeller plume.
             const float r2 = dot(q, q) / (hull.w * hull.w);
             const float stroke = 1.0 + 0.46 * sin(8.4 * time + float(i));
             const float body = exp(-r2);
-            velocity += 0.0015 * min(draft / 0.35, 1.0) * moving * stroke * (r2 - 1.0) * body;
-            foam += 0.035 * smoothstep(0.55, 2.1, speed) * body * (1.0 - foam);
+            const float contact = min(draft / 0.35, 1.0) * stroke * body;
+            velocity += 0.0015 * moving * (r2 - 1.0) * contact;
+            foam += 0.085 * smoothstep(3.5, 5.5, speed) * contact * (1.0 - foam);
             continue;
         }
         const float lengthHalf = hull.z;
@@ -211,7 +214,8 @@ void main()
     const float amplitude = min(0.195, 0.34 * h);
     const float height = clamp(state.x + velocity, -amplitude, amplitude);
     const float breaker = smoothstep(0.005, 0.021, -lap.x) * smoothstep(0.012, 0.084, height);
-    const float rising = (0.014 + 0.003 * shoal) * air;
-    foam += (rising + 0.0045 * breaker) * (1.0 - foam);
+    // Crests only surface air already entrained by hulls.
+    const float rising = (0.014 + 0.003 * shoal + 0.0045 * breaker) * air;
+    foam += rising * (1.0 - foam);
     imageStore(ripples, dst, wet * vec4(height, velocity, clamp(foam * 0.983, 0.0, 1.0), air * 0.977));
 }

@@ -28,7 +28,7 @@ contrast the shaded surface loses. Metal diagnostics remain untested.
 
 The shared Vulkan and Metal compute pass `water wake` runs before `water spectrum`.
 It reuses the two RGBA32F slices at binding 30 for height, vertical displacement
-per step, foam and air. There is no extra image allocation. Steps run in pairs
+per step, foam and air. Steps run in pairs
 at 120 Hz, with no dispatch or surface sampling after eight idle seconds.
 The timer covers all steps in the reported frame. A zero-step frame is not
 a measurement of the solver. Check active frames against the 0.3 ms target.
@@ -40,7 +40,24 @@ caches a 32 × 32 terrain depth patch at 2 m intervals near shore. Hull dimensio
 and trim come from the seat root, with the longer local horizontal axis taken
 as forward. Linked boats with a small or reversed root may need adjustment.
 The round avatar source approximates strokes with periodic displacement and
-starts at 0.01 m/s. Slow wading produces no propeller plume.
+starts at 0.01 m/s. Avatar foam ramps from zero at 3.5 m/s to full strength
+at 5.5 m/s of horizontal speed. These are tuning values. The walk speed
+documented in llvieweraudio.cpp is 3.2 m/s. Only hulls inject submerged air.
+
+## Foam shading and speed test
+
+Sierra Water's water.js separates submerged scattering in propellerWash()
+from patches of surface bubbles in hullWater(). The renderer uses two
+mipmapped samples in pixels with foam or air. The 512 × 512 linear RGBA8
+file asrFroth.rgba is Sierra's public/terrain/froth.webp decoded with
+FFmpeg. RGB stores density, strands and flecks. The MIT notice is in
+asrWater.glsl. CMake copies the map next to the shaders. Without the map,
+waves remain visible but the renderer skips foam and air shading.
+
+Windows Vulkan passed with both sources on 17 Dec. At 1.5 s the avatar
+left a narrow broken trail and the boat left two wider streaks. Reproduce
+with `--scene --lake --sky noon --water 0 --wind 0 --wake --wader-speed 5.5 --camera 296 -4 13 296 -3 0 --size 960 720 --seconds 3 --screenshot wake.png 1.5`.
+Use `--wader-speed 3.2` for the ripple-only comparison.
 
 Run `--scene --lake --sky noon --water 0 --wind 0 --wake --seconds 16 --camera 300 -2 29 300 0 0`.
 The source starts at (288, −6), turns after 8 s and completes the turn at
@@ -49,7 +66,7 @@ or alongside `--wake` for a 0.3 m/s crossing near (300, 0). A closer camera
 is `--camera 300 -6 4 300 0 0`. Use neither flag for the idle case.
 
 Shared header changes are in `asratmosphere.h` and `asrscenegraph.h`.
-Sync the new `shaders/asrWaterWakeC.glsl`, both changed shader includes,
+Sync `asrwaterfoam.h`, `shaders/asrFroth.rgba`, `shaders/asrWaterWakeC.glsl`, both changed shader includes,
 CMakeLists.txt, shared C++ files, Metal backend and test main to the Mac.
 All 19 affected shader entry points passed Khronos Vulkan 1.3 and SPIR-V
 validation. The diagnostics also change asrdevice.h and asrscenegraph.cpp.

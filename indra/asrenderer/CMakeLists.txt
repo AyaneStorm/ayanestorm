@@ -15,6 +15,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(ASR_THIRD_PARTY ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 set(ASR_SHADER_OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+configure_file(shaders/asrFroth.rgba ${ASR_SHADER_OUTPUT_DIR}/asrFroth.rgba COPYONLY)
 
 # --- Portable code, built on every platform. ---------------------------------
 find_package(Threads REQUIRED)

@@ -29,6 +29,7 @@
  * $/LicenseInfo$
  */
 #include "asrdevice.h"
+#include "asrwaterfoam.h"
 #include "asrprofile.h"
 #include "asrscenegraph.h"
 #include "asrscenestore.h"
@@ -1033,6 +1034,7 @@ private:
 
     bool createScene(const std::string& shaderDir, std::string& error)
     {
+        mWaterFroth = loadWaterFroth(mTextures, shaderDir);
         mCullPipeline = createComputePipeline(shaderDir, "asrSceneCullC", error);
         mPyramidPipeline = createComputePipeline(shaderDir, "asrScenePyramidC", error);
         mClassifyPipeline = createComputePipeline(shaderDir, "asrSceneClassifyC", error);
@@ -2486,6 +2488,7 @@ private:
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced before Mac OIT
+        atmosphere.waterFroth = mWaterFroth;
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as float4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -4711,6 +4714,7 @@ private:
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;
     bool mWaterVisible = false; // waterInView() this frame
+    uint32_t mWaterFroth = NO_SKY_TEXTURE;
     uint32_t mRippleSteps = 0; // this frame's, from advanceRipples()
     uint32_t mAOLayout = 0; // SkyInput::aoLayout() its targets were made for
     uint64_t mAOBytes = 0;  // their share of mSceneTargetBytes

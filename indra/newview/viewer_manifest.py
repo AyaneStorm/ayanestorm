@@ -84,6 +84,7 @@ class ViewerManifest(LLManifest,FSViewerManifest):
         if os.path.isdir(native_shaders):
             with self.prefix(src=native_shaders, dst="app_settings/shaders_native"):
                 self.path("*.spv")
+                self.path("asrFroth.rgba")
                 if any(name.endswith(".metallib") for name in os.listdir(native_shaders)):
                     self.path("*.metallib")
         # </AS:Chanayane>
