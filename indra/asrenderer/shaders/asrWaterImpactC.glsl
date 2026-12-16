@@ -32,7 +32,10 @@ void stamp(AtmosphereRef w, SpectrumRef s, vec3 a, vec3 b, vec3 c, float level, 
         return;
     vec3 n = cross(b - a, c - a);
     const float horizontal = length(n.xy);
-    if (horizontal < 1e-8 || horizontal < 0.28 * abs(n.z))
+    // Only a nearly flat face (under ~3 degrees) is passed over. Gentle slopes, a rock's
+    // rounded foot, still wash, weaker by the force's steepness term below (was ~16 degrees:
+    // a rock's shallow front had no foam while its steep side did; user, 17 Dec 2026).
+    if (horizontal < 1e-8 || horizontal < 0.05 * abs(n.z))
         return;
     if ((flags & INSTANCE_FLIPPED) != 0u)
         n = -n;
