@@ -103,9 +103,11 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     vec4 rippleSources[16];    // xyz centre, w radius
     uint rippleSourceCount;
     float windStrength;        // GpuAtmosphere::windStrength
-    float windPad0;
+    float spectrumClock;       // GpuAtmosphere::spectrumClock
     float windPad1;
     vec4 windRipple;           // xy scroll (repeats), zw direction (cos, sin)
+    uint64_t waterSpectrum;    // GpuAtmosphere::waterSpectrum
+    vec2 spectrumPad;
 };
 
 // SkyStar in asratmosphere.h.

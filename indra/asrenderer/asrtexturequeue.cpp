@@ -25,6 +25,7 @@
  * $/LicenseInfo$
  */
 #include "asrtexturequeue.h"
+#include "asratmosphere.h"
 
 #include <algorithm>
 #include <cstring>
@@ -218,7 +219,7 @@ uint32_t TextureQueue::create(const TextureDesc& desc, uint32_t sourceSlot, uint
             command.slot = mFreeSlots.back();
             mFreeSlots.pop_back();
         }
-        else if (mNextSlot < MAX_TEXTURES)
+        else if (mNextSlot < WATER_SPECTRUM_SLOT) // the last slot is the water's wave spectrum (asratmosphere.h)
         {
             command.slot = mNextSlot++;
         }
@@ -453,7 +454,7 @@ void TextureQueue::finishUpload()
 uint32_t TextureQueue::freeSlots()
 {
     std::lock_guard<std::mutex> lock(mMutex);
-    return MAX_TEXTURES - mNextSlot + uint32_t(mFreeSlots.size());
+    return WATER_SPECTRUM_SLOT - mNextSlot + uint32_t(mFreeSlots.size());
 }
 
 void TextureQueue::upload(uint32_t slot, uint32_t level, uint32_t x, uint32_t y, uint32_t width, uint32_t height,

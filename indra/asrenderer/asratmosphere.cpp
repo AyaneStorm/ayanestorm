@@ -292,7 +292,11 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     std::fill(std::begin(out.rippleCells), std::end(out.rippleCells), 0.f);
     out.rippleSourceCount = 0;
     out.windStrength = 0.f;
-    out.windPad[0] = out.windPad[1] = 0.f;
+    // The spectrum's clock, wrapped once an hour and a bit to keep float seconds fine.
+    out.spectrumClock = float(std::fmod(std::max(sky.waterTime, 0.0), 4096.0));
+    out.windPad = 0.f;
+    out.waterSpectrum = 0; // the device's buffer, when it has one
+    out.spectrumPad[0] = out.spectrumPad[1] = 0.f;
     std::fill(std::begin(out.windRipple), std::end(out.windRipple), 0.f);
 }
 
@@ -372,6 +376,101 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
             out.rippleSources[i][c] = sky.rippleSources[i][c];
         }
     }
+}
+
+// Adapted from Sierra Water by Rehan and the Sierra Water contributors (MIT,
+// https://patch.gg/rehan/sierra-water; full notice in asrWater.glsl): spectrum.js's waveSeeds()
+// and windSpread(), the same seed, so the waves are theirs. Two finite-fetch bands with a
+// directional k^-4 tail, a soft low-k cutoff and a short-wave cap, each scaled to its RMS slope.
+std::vector<float> waveSpectrumSeeds()
+{
+    constexpr uint32_t n = WAVE_SPECTRUM_SIZE;
+    constexpr double tau = 6.283185307179586, cutoff = 0.45;
+    struct Band
+    {
+        double length, peak, heading, spread, rms;
+    };
+    constexpr Band bands[2] = { { WAVE_SPECTRUM_LENGTHS[0], 4.6, 0.48, 3.9, 0.081 }, { WAVE_SPECTRUM_LENGTHS[1], 0.96, 0.26, 2.25, 0.051 } };
+    const auto smooth = [](double a, double b, double x)
+    {
+        const double t = std::clamp((x - a) / (b - a), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    };
+    const auto dispersion = [](double k) { return std::sqrt(9.81 * k + 0.000074 * k * k * k); };
+    uint32_t state = 3847103u; // rand(): mulberry32
+    const auto random = [&state]()
+    {
+        state += 0x6D2B79F5u;
+        uint32_t v = (state ^ (state >> 15)) * (1u | state);
+        v ^= v + (v ^ (v >> 7)) * (61u | v);
+        return double(v ^ (v >> 14)) / 4294967296.0;
+    };
+    const double peakK = tau / bands[0].peak, peakRate = dispersion(peakK);
+    double branchMass[2];
+    for (uint32_t b = 0; b < 2; ++b)
+    {
+        const double step = 3.141592653589793 / 1024.0;
+        double sum = 0.0;
+        for (int i = 0; i < 512; ++i)
+        {
+            sum += std::pow(std::cos((i + 0.5) * step), bands[b].spread);
+        }
+        branchMass[b] = sum * step / std::sqrt(tau);
+    }
+    const auto windSpread = [&](double ca, double k, uint32_t band)
+    {
+        const double spread = bands[band].spread;
+        double forward = std::pow(std::max(0.0, ca), spread);
+        const double weight = smooth(1.15, 2.75, k / peakK);
+        if (weight > 0.0)
+        {
+            const double inv = peakRate / dispersion(k);
+            const double angle = std::min(3.141592653589793 / 4.0, 2.0 * std::exp(-2.12 * inv));
+            const double width = 0.43 - (0.145 / 3.0) * (4.0 * inv * inv - std::pow(inv, 8.0));
+            const double theta = std::acos(std::clamp(ca, -1.0, 1.0));
+            const double a = (theta - angle) / width, b = (theta + angle) / width, c = (theta + angle - tau) / width;
+            const double pair = (std::exp(-0.5 * a * a) + std::exp(-0.5 * b * b) + std::exp(-0.5 * c * c)) * branchMass[band] / width;
+            forward += weight * (pair - forward);
+        }
+        return 0.012 + 0.96 * forward + 0.08 * std::pow(std::max(0.0, -ca), spread * 0.53);
+    };
+    const auto frequencyOf = [](uint32_t i) { return i < WAVE_SPECTRUM_SIZE / 2 ? double(i) : double(i) - double(WAVE_SPECTRUM_SIZE); };
+    std::vector<float> data(size_t(4) * n * n, 0.f);
+    for (uint32_t band = 0; band < 2; ++band)
+    {
+        const Band& w = bands[band];
+        const double step = w.length / n, frequency = tau / w.length, kp = tau / w.peak;
+        double slopeVariance = 0.0;
+        for (uint32_t j = 0; j < n; ++j)
+        {
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                const double x = frequencyOf(i), z = frequencyOf(j);
+                const double m = std::hypot(x, z);
+                if (m == 0.0 || m >= n * cutoff)
+                {
+                    continue;
+                }
+                const double k = frequency * m, ca = (std::cos(w.heading) * z + std::sin(w.heading) * x) / m;
+                const double taper = 1.0 - smooth(0.24, cutoff, m / n);
+                const double density = windSpread(ca, k, band) * taper * taper * std::exp(-1.28 * (kp / k) * (kp / k)) / (k * k * k * k);
+                const double amp = std::sqrt(-2.0 * std::log(std::max(1e-7, random())) * density);
+                const double phase = tau * random();
+                const size_t at = 4 * (size_t(i) + size_t(j) * n) + 2 * band;
+                data[at] = float(amp * std::cos(phase));
+                data[at + 1] = float(amp * std::sin(phase));
+                const double dx = std::sin(tau * x / n) / step, dz = std::sin(tau * z / n) / step;
+                slopeVariance += 0.5 * amp * amp * (dx * dx + dz * dz);
+            }
+        }
+        const float factor = slopeVariance > 0.0 ? float(w.rms / std::sqrt(slopeVariance)) : 0.f;
+        for (size_t i = 2 * band; i < data.size(); i += 4)
+        {
+            data[i] *= factor;
+            data[i + 1] *= factor;
+        }
+    }
+    return data;
 }
 
 } // namespace asr

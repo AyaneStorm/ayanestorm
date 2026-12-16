@@ -347,10 +347,30 @@ struct GpuAtmosphere
     float rippleSources[SkyInput::RIPPLE_SOURCES][4];
     uint32_t rippleSourceCount;
     float windStrength;         // the wind ripples' share of the waves, 0 calm to 1 strong
-    float windPad[2];
+    float spectrumClock;        // the wave spectrum's seconds (waterTime, wrapped)
+    float windPad;
     float windRipple[4];        // xy: the wind layer's scroll in repeats, zw: the wind's direction (cos, sin)
+    uint64_t waterSpectrum;     // the wave spectrum's work buffer (asrWater.glsl), 0 without one
+    float spectrumPad[2];
 };
-static_assert(sizeof(GpuAtmosphere) == 1056, "asrAtmosphere.glsl reads this layout");
+static_assert(sizeof(GpuAtmosphere) == 1072, "asrAtmosphere.glsl reads this layout");
+
+// The wave spectrum (Sierra Water, MIT: spectrum.js): two square bands, WAVE_SPECTRUM_LENGTHS
+// metres across, of WAVE_SPECTRUM_SIZE^2 modes, advanced and transformed on the GPU each frame
+// into slopes, sampled from the last bindless texture slot.
+constexpr uint32_t WAVE_SPECTRUM_SIZE = 128;
+constexpr float WAVE_SPECTRUM_LENGTHS[2] = { 26.4f, 5.82f };
+constexpr uint32_t WAVE_SPECTRUM_LEVELS = 8; // 128 down to 1
+constexpr uint32_t WATER_SPECTRUM_SLOT = 65535; // MAX_TEXTURES - 1: never given to a texture (asrtexturequeue.cpp)
+// The work buffer: the seeds (a vec4 per mode: each band's complex amplitude), the transform
+// (a vec2 per texel: band 0 real, band 1 imaginary), the slopes (two half float pairs per texel).
+constexpr uint64_t WAVE_SPECTRUM_SEEDS_BYTES = uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 16;
+constexpr uint64_t WAVE_SPECTRUM_SLOPES_OFFSET = WAVE_SPECTRUM_SEEDS_BYTES + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8;
+constexpr uint64_t WAVE_SPECTRUM_BYTES = WAVE_SPECTRUM_SLOPES_OFFSET + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8;
+constexpr uint32_t WATER_PHASE_SPECTRUM = 0x200; // asrWater.glsl's push.phase: + 0 rows, + 1 columns, + 2 slopes
+
+// Sierra Water's waveSeeds(): the two bands' amplitudes, WAVE_SPECTRUM_SIZE^2 vec4.
+std::vector<float> waveSpectrumSeeds();
 
 // cameraZ: the camera's world height in metres. drawDistance: the view's, in metres; 0 is
 // none, and the aerial perspective volume then reaches AERIAL_DEFAULT_DISTANCE.

@@ -1602,7 +1602,7 @@ private:
         mEncodeBC1Pipeline = mTextureMipPipeline ? createComputePipeline("asrEncodeBC1C", error) : VK_NULL_HANDLE;
         mEncodeBC45Pipeline = mEncodeBC1Pipeline ? createComputePipeline("asrEncodeBC45C", error) : VK_NULL_HANDLE;
         mEncodeBC7Pipeline = mEncodeBC45Pipeline ? createComputePipeline("asrEncodeBC7C", error) : VK_NULL_HANDLE;
-        if (!mEncodeBC7Pipeline || !createMacOITPipelines(error) || !createOverlayPipelines(error) || !createSky(error) || !createShadows(error) || !createProbes(error))
+        if (!mEncodeBC7Pipeline || !createMacOITPipelines(error) || !createOverlayPipelines(error) || !createSky(error) || !createShadows(error) || !createProbes(error) || !createWaterSpectrum(error))
         {
             return false;
         }
@@ -2237,6 +2237,140 @@ private:
             return false;
         }
         return true;
+    }
+
+    // The water's wave spectrum (asratmosphere.h): its work buffer, seeded on the first frame,
+    // and its slopes' image with mips in the last bindless slot. Fixed sizes, made once.
+    bool createWaterSpectrum(std::string& error)
+    {
+        static_assert(WATER_SPECTRUM_SLOT == MAX_TEXTURES - 1, "the last slot");
+        if (!createBufferObject(mSpectrumWork, WAVE_SPECTRUM_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                "wave spectrum", MemoryCategory::RenderTargets, true))
+        {
+            error = mError;
+            return false;
+        }
+        VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        image.extent = { WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_SIZE, 1 };
+        image.mipLevels = WAVE_SPECTRUM_LEVELS;
+        image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VmaAllocationCreateInfo allocation{};
+        allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        if (!check(vmaCreateImage(mAllocator, &image, &allocation, &mSpectrumImage.image, &mSpectrumImage.allocation, nullptr), "wave spectrum"))
+        {
+            error = mError;
+            return false;
+        }
+        mSpectrumImage.bytes = uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 * 4 / 3;
+        mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets, mSpectrumImage.bytes);
+        VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        view.image = mSpectrumImage.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = image.format;
+        view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, WAVE_SPECTRUM_LEVELS, 0, 1 };
+        if (!check(vkCreateImageView(mDevice, &view, nullptr, &mSpectrumImage.view), "wave spectrum"))
+        {
+            error = mError;
+            return false;
+        }
+        mSpectrumSeeds = waveSpectrumSeeds();
+        return true;
+    }
+
+    void destroyWaterSpectrum()
+    {
+        if (mSpectrumImage.view != VK_NULL_HANDLE)
+        {
+            vkDestroyImageView(mDevice, mSpectrumImage.view, nullptr);
+        }
+        if (mSpectrumImage.image != VK_NULL_HANDLE)
+        {
+            vmaDestroyImage(mAllocator, mSpectrumImage.image, mSpectrumImage.allocation);
+            mMemoryBudget.release(MemoryCategory::RenderTargets, mSpectrumImage.bytes);
+        }
+        mSpectrumImage = TargetImage();
+        destroyBufferObject(mSpectrumWork, MemoryCategory::RenderTargets);
+        mSpectrumReady = false;
+    }
+
+    // The spectrum advanced to this frame and transformed into slopes, then copied into its
+    // image and filtered into mips: before the water reads it.
+    void advanceWaterSpectrum(VkCommandBuffer commands)
+    {
+        constexpr VkAccessFlags2 storage = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        const auto imageBarrier = [&](uint32_t firstLevel, uint32_t levels, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
+                                      VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess)
+        {
+            VkImageMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            barrier.srcStageMask = srcStage;
+            barrier.srcAccessMask = srcAccess;
+            barrier.dstStageMask = dstStage;
+            barrier.dstAccessMask = dstAccess;
+            barrier.oldLayout = from;
+            barrier.newLayout = to;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = mSpectrumImage.image;
+            barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, firstLevel, levels, 0, 1 };
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(commands, &dependency);
+        };
+        if (!mSpectrumReady)
+        {
+            // The seeds, in the 64 KiB pieces vkCmdUpdateBuffer takes.
+            const uint8_t* bytes = reinterpret_cast<const uint8_t*>(mSpectrumSeeds.data());
+            for (uint64_t at = 0; at < WAVE_SPECTRUM_SEEDS_BYTES; at += 65536)
+            {
+                vkCmdUpdateBuffer(commands, mSpectrumWork.buffer, at, std::min<uint64_t>(65536, WAVE_SPECTRUM_SEEDS_BYTES - at), bytes + at);
+            }
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+            imageBarrier(0, WAVE_SPECTRUM_LEVELS, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            mSpectrumReady = true;
+            mSlotCopies.changed(WATER_SPECTRUM_SLOT); // the next frames' arrays name it
+        }
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
+        for (uint32_t step = 0; step < 3; ++step)
+        {
+            if (step > 0)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+            }
+            mScenePush.phase = WATER_PHASE_SPECTRUM + step;
+            pushScene(commands);
+            vkCmdDispatch(commands, step < 2 ? WAVE_SPECTRUM_SIZE : WAVE_SPECTRUM_SIZE / 8, step < 2 ? 1 : WAVE_SPECTRUM_SIZE / 8, 1);
+        }
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        imageBarrier(0, WAVE_SPECTRUM_LEVELS, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy region{};
+        region.bufferOffset = WAVE_SPECTRUM_SLOPES_OFFSET;
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_SIZE, 1 };
+        vkCmdCopyBufferToImage(commands, mSpectrumWork.buffer, mSpectrumImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        for (uint32_t level = 1; level < WAVE_SPECTRUM_LEVELS; ++level)
+        {
+            imageBarrier(level - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            const int32_t from = int32_t(WAVE_SPECTRUM_SIZE >> (level - 1)), to = int32_t(WAVE_SPECTRUM_SIZE >> level);
+            VkImageBlit blit{};
+            blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1 };
+            blit.srcOffsets[1] = { from, from, 1 };
+            blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 };
+            blit.dstOffsets[1] = { to, to, 1 };
+            vkCmdBlitImage(commands, mSpectrumImage.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mSpectrumImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                           VK_FILTER_LINEAR);
+        }
+        imageBarrier(0, WAVE_SPECTRUM_LEVELS - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                     VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        imageBarrier(WAVE_SPECTRUM_LEVELS - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                     VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
 
     // The water's planar reflection (asrProbes.glsl's PlanarRef): the probes' capture targets at
@@ -3343,6 +3477,7 @@ private:
         destroyMacOITPipelines();
         destroyShadows();
         destroyProbes();
+        destroyWaterSpectrum();
         destroySky();
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
@@ -3599,7 +3734,11 @@ private:
         const VkImageView white = mTextureObjects[0].view;
         const auto imageOf = [&](uint32_t slot)
         {
-            const VkImageView view = slot < mTextureObjects.size() && mTextureObjects[slot].view != VK_NULL_HANDLE ? mTextureObjects[slot].view : white;
+            VkImageView view = slot < mTextureObjects.size() && mTextureObjects[slot].view != VK_NULL_HANDLE ? mTextureObjects[slot].view : white;
+            if (slot == WATER_SPECTRUM_SLOT && mSpectrumReady)
+            {
+                view = mSpectrumImage.view; // the water's wave slopes (asratmosphere.h)
+            }
             return VkDescriptorImageInfo{ VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         };
         mSlotImages.clear();
@@ -4919,6 +5058,9 @@ private:
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
         mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
+        // Advanced in the water pass, before its shading; from the frame after its seeding,
+        // whose texture array names its image.
+        atmosphere.waterSpectrum = mWaterVisible && mSpectrumReady ? mSpectrumWork.address : 0;
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as vec4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -5308,6 +5450,7 @@ private:
         mRipplesCleared = false;
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        advanceWaterSpectrum(commands);
         if (mPlanarOn)
         {
             drawPlanarReflection(commands, sets);
@@ -6442,6 +6585,10 @@ private:
     TargetImage mPlanarTargets[PROBE_PLANES + 1]; // the water's planar reflection being drawn: the probes' planes, then depth
     GpuBuffer mPlanarWork;        // its planes, copied for the water's light and shading (PlanarRef)
     bool mPlanarOn = false;       // drawn this frame
+    GpuBuffer mSpectrumWork;      // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
+    TargetImage mSpectrumImage;   // its slopes with mips, the last bindless slot
+    std::vector<float> mSpectrumSeeds; // sent on its first frame
+    bool mSpectrumReady = false;  // seeded and its image laid out
     RippleClock mRippleClock;
     bool mWaterVisible = false; // waterInView() this frame
     uint32_t mRippleSteps = 0;    // this frame's, from advanceRipples()

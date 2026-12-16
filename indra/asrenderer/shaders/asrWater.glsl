@@ -56,6 +56,7 @@ const float PLANAR_SHIFT_MAX = 0.03;     // uv: its largest
 
 const float WATER_FOG_LIGHT_CLAMP = 0.3; // LLSettingsVOWater::WATER_FOG_LIGHT_CLAMP
 const uint WATER_NO_TEXTURE = 0xFFFFFFFFu; // NO_SKY_TEXTURE
+const uint WATER_SPECTRUM_SLOT = 65535u;   // asratmosphere.h: the wave spectrum's slopes, bindless
 
 // The water height over a world point.
 float waterHeightAt(AtmosphereRef a, vec2 xy)
@@ -153,6 +154,44 @@ vec3 waveLayer(ivec2 pixel, AtmosphereRef a, vec2 uv, vec2 uvDx, vec2 uvDy)
         n = mix(n, sampleBits(pixel, a.waterNormalTextureNext, uv, uvDx, uvDy).xyz * 2.0 - 1.0, a.waterBlend);
     }
     return n;
+}
+
+// The wave spectrum's slopes (rg: the 26.4 m band, ba: the 5.82 m band) at world metres `p`
+// in the wind's frame, with `dx`, `dy` the footprint of a pixel there.
+vec4 spectrumSlopes(ivec2 pixel, vec2 p, float length_, vec2 dx, vec2 dy)
+{
+    return sampleBits(pixel, WATER_SPECTRUM_SLOT | (1u << 28), p / length_, dx / length_, dy / length_); // UISampler::LinearWrap
+}
+
+// Sierra Water's surfaceWind() (optics.js), its open lake (reach 1, full exposure): the long
+// band's slope, the short band over it shifted by the long one, a rotated finer band down to a
+// metre, the crossing chop, and the rare steep ridges where crossing seas align. longSlope is
+// the long waves alone, for the sun's glitter path. `amount` is the wind's.
+vec2 surfaceWind(ivec2 pixel, vec2 p, vec2 dx, vec2 dy, float amount, out vec2 longSlope)
+{
+    vec2 macro = spectrumSlopes(pixel, p, 26.4, dx, dy).rg;
+    const vec2 q = p + 0.16 * macro;
+    vec2 micro = spectrumSlopes(pixel, q, 5.82, dx, dy).ba;
+    const mat2 rotation = mat2(0.891, 0.454, -0.454, 0.891);
+    const vec2 fine = spectrumSlopes(pixel, rotation * (q + 0.061 * micro), 0.962, rotation * dx, rotation * dy).ba;
+    const mat2 chop = mat2(0.2079, 0.9781, -0.9781, 0.2079);
+    const vec2 bent = q + 0.124 * micro + 0.016 * fine;
+    // Their crossing waves' phase across the open basin, constants dropped: sheared and turned,
+    // read 2.05 levels blurrier (their bias).
+    const mat2 shear = mat2(2.3, 0.0, 1.32, 1.24);
+    const vec2 channel = chop * (shear * bent);
+    const vec4 crossing = spectrumSlopes(pixel, channel, 26.4, chop * (shear * dx) * 4.14, chop * (shear * dy) * 4.14);
+    const vec2 groupTilt = micro;
+    micro += 0.802 * transpose(chop) * crossing.ba;
+    macro *= 0.73 * vec2(0.95, 1.05);
+    vec2 secondary = transpose(chop) * crossing.rg;
+    secondary.y += 0.5544 * secondary.x;
+    macro += secondary * vec2(0.6505, 0.3109) * vec2(0.855, 1.254) - 0.449 * macro;
+    longSlope = (macro + groupTilt * 0.14) * amount * 0.879;
+    vec2 ripples = (0.468 * micro + transpose(rotation) * fine * 0.456) * 0.855;
+    const float ridges = smoothstep(0.0114, 0.0324, dot(ripples, ripples));
+    ripples += ridges * ripples * vec2(0.13, 0.31);
+    return (macro + ripples) * amount;
 }
 
 // The eye depth of the opaque surface at a pixel; 0 for the sky.
@@ -262,6 +301,110 @@ float opaqueDepth(ViewRef view, ivec2 pixel)
 
 const uint WATER_PHASE_REFLECTION = 0x100u; // push.phase: the planar reflection's light
 
+// The wave spectrum (Sierra Water, spectrum.js; asratmosphere.h): advanced, transformed by
+// rows then columns (one workgroup of 64 a line, a 128-point FFT in shared memory), then its
+// slopes, which the device copies into the last bindless slot and filters into mips.
+const uint WATER_PHASE_SPECTRUM = 0x200u; // + 0 rows, + 1 columns, + 2 slopes
+const int SPECTRUM_N = 128;
+const vec2 SPECTRUM_LENGTHS = vec2(26.4, 5.82);
+
+layout(buffer_reference, std430) buffer SpectrumRef
+{
+    vec4 seeds[SPECTRUM_N * SPECTRUM_N];  // each band's complex amplitude
+    vec2 field[SPECTRUM_N * SPECTRUM_N];  // band 0 real, band 1 imaginary
+    uvec2 slopes[SPECTRUM_N * SPECTRUM_N]; // half floats: band 0 xy, band 1 xy
+};
+
+shared vec2 spectrumLine[SPECTRUM_N];
+
+// Both bands' heights at a mode and time packed in one complex value: each band's field is
+// H(k) = (A(k, t) + conj(A(-k, t))) / 2, real by symmetry, so one transform carries the two.
+vec2 spectrumAdvance(SpectrumRef s, ivec2 at, float clock)
+{
+    const vec2 modes = vec2((at + SPECTRUM_N / 2) % SPECTRUM_N - SPECTRUM_N / 2);
+    if (dot(modes, modes) >= float(SPECTRUM_N * SPECTRUM_N) * 0.45 * 0.45)
+    {
+        return vec2(0.0);
+    }
+    const vec2 k = (6.283185307 * length(modes)) / SPECTRUM_LENGTHS;
+    const vec2 omega = sqrt(9.81 * k + 0.000074 * k * k * k);
+    const vec4 a = s.seeds[at.y * SPECTRUM_N + at.x];
+    const ivec2 back = (ivec2(SPECTRUM_N) - at) % SPECTRUM_N;
+    const vec4 b = s.seeds[back.y * SPECTRUM_N + back.x];
+    const vec2 c = cos(omega * clock), si = sin(omega * clock);
+    const vec2 re = 0.5 * ((a.xz + b.xz) * c + (a.yw + b.yw) * si);
+    const vec2 im = 0.5 * ((a.yw - b.yw) * c - (a.xz - b.xz) * si);
+    return vec2(re.x - im.y, im.x + re.y);
+}
+
+uint bitReverse7(uint i)
+{
+    return bitfieldReverse(i) >> 25;
+}
+
+// The inverse transform of spectrumLine, in place: radix 2, the input in bit-reversed order.
+void spectrumTransform(uint thread)
+{
+    for (uint m = 2u; m <= uint(SPECTRUM_N); m <<= 1)
+    {
+        const uint half_ = m >> 1;
+        const uint j = thread % half_;
+        const uint i0 = (thread / half_) * m + j;
+        const float angle = 6.283185307 * float(j) / float(m);
+        const vec2 w = vec2(cos(angle), sin(angle));
+        const vec2 u = spectrumLine[i0];
+        const vec2 x = spectrumLine[i0 + half_];
+        const vec2 v = vec2(x.x * w.x - x.y * w.y, x.x * w.y + x.y * w.x);
+        barrier();
+        spectrumLine[i0] = u + v;
+        spectrumLine[i0 + half_] = u - v;
+        barrier();
+    }
+}
+
+void spectrumPhase(AtmosphereRef w, uint step)
+{
+    if (w.waterSpectrum == 0ul)
+    {
+        return;
+    }
+    SpectrumRef s = SpectrumRef(w.waterSpectrum);
+    const uint thread = gl_LocalInvocationIndex; // 64 a workgroup
+    const int line = int(gl_WorkGroupID.x);
+    if (step == 2u)
+    {
+        // Slopes by central differences, as spectrum.js's derivatives pass (its 1.1 gain
+        // included), per metre of world: band 0 then band 1.
+        const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+        if (p.x >= SPECTRUM_N || p.y >= SPECTRUM_N)
+        {
+            return;
+        }
+        const ivec2 x0 = ivec2((p.x + SPECTRUM_N - 1) % SPECTRUM_N, p.y), x1 = ivec2((p.x + 1) % SPECTRUM_N, p.y);
+        const ivec2 y0 = ivec2(p.x, (p.y + SPECTRUM_N - 1) % SPECTRUM_N), y1 = ivec2(p.x, (p.y + 1) % SPECTRUM_N);
+        const vec2 dx = s.field[x0.y * SPECTRUM_N + x0.x] - s.field[x1.y * SPECTRUM_N + x1.x];
+        const vec2 dy = s.field[y0.y * SPECTRUM_N + y0.x] - s.field[y1.y * SPECTRUM_N + y1.x];
+        const vec2 k = 1.1 * float(SPECTRUM_N) / SPECTRUM_LENGTHS;
+        s.slopes[p.y * SPECTRUM_N + p.x] = uvec2(packHalf2x16(vec2(dx.x, dy.x) * k.x), packHalf2x16(vec2(dx.y, dy.y) * k.y));
+        return;
+    }
+    for (uint h = 0u; h < 2u; ++h)
+    {
+        const uint i = thread + h * 64u;
+        const ivec2 at = step == 0u ? ivec2(i, line) : ivec2(line, i);
+        const vec2 value = step == 0u ? spectrumAdvance(s, at, w.spectrumClock) : s.field[at.y * SPECTRUM_N + at.x];
+        spectrumLine[bitReverse7(i)] = value;
+    }
+    barrier();
+    spectrumTransform(thread);
+    for (uint h = 0u; h < 2u; ++h)
+    {
+        const uint i = thread + h * 64u;
+        const ivec2 at = step == 0u ? ivec2(i, line) : ivec2(line, i);
+        s.field[at.y * SPECTRUM_N + at.x] = spectrumLine[i];
+    }
+}
+
 // The planar reflection's light, a texel of it (asrProbes.glsl's PlanarRef): its surface lit
 // as the screen lights one (the main view's shadow maps, the sky's and probes' ambient), seen
 // through the air between the water and it. Written over its color and normal, exposed.
@@ -334,6 +477,11 @@ void main()
 {
     ViewRef view = ViewRef(push.view);
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (push.phase >= WATER_PHASE_SPECTRUM)
+    {
+        spectrumPhase(AtmosphereRef(view.atmosphere), push.phase - WATER_PHASE_SPECTRUM);
+        return;
+    }
     if (push.phase == WATER_PHASE_REFLECTION)
     {
         lightReflection(view, uvec2(pixel));
@@ -400,7 +548,28 @@ void main()
     vec3 wave1 = up;
     vec3 wave2 = up;
     vec3 wave3 = up;
-    if (w.waterNormalTexture != WATER_NO_TEXTURE)
+#ifdef ASR_WATER_CLASSIC
+    const bool spectral = false;
+#else
+    const bool spectral = w.waterSpectrum != 0ul;
+#endif
+    float spectralVariance = 0.0;
+    if (spectral)
+    {
+        // Sierra Water's waves (spectrum.js, optics.js) in the wind's frame, stronger with it.
+        const vec2 along = w.windRipple.zw;
+        const vec2 across = vec2(-along.y, along.x);
+        const mat2 toWind = mat2(along.x, across.x, along.y, across.y);
+        const float amount = 0.55 + 0.75 * w.windStrength;
+        vec2 longSlope;
+        const vec2 s = surfaceWind(pixel, toWind * point.xy, toWind * xyDx, toWind * xyDy, amount, longSlope);
+        wave1 = wave2 = wave3 = vec3(along * s.x + across * s.y, 1.0);
+        // What the mips averaged away, as roughness: the bands' mean square slope (0.081 and
+        // 0.051 RMS) as the footprint covers more of the short band's texels.
+        const float texels = max(length(xyDx), length(xyDy)) * (float(SPECTRUM_N) / 5.82);
+        spectralVariance = 0.0092 * amount * amount * smoothstep(0.5, 8.0, log2(max(texels, 1.0)) + 0.5);
+    }
+    else if (w.waterNormalTexture != WATER_NO_TEXTURE)
     {
         wave1 = waveLayer(pixel, w, bigWave, xyDx * 0.04, xyDy * 0.04);
         wave2 = waveLayer(pixel, w, littleWave1, xyDx * vec2(0.45, 0.9), xyDy * vec2(0.45, 0.9));
@@ -409,7 +578,7 @@ void main()
     // Wind ripples (advanceRipples()): the same map in the wind's frame, 1.5 m a repeat,
     // scrolled downwind; its slopes, turned back to the world, roughen the small layers.
     float windVariance = 0.0;
-    if (w.waterNormalTexture != WATER_NO_TEXTURE && w.windStrength > 0.0)
+    if (!spectral && w.waterNormalTexture != WATER_NO_TEXTURE && w.windStrength > 0.0)
     {
         const vec2 along = w.windRipple.zw;
         const vec2 across = vec2(-along.y, along.x);
@@ -431,6 +600,10 @@ void main()
         const vec3 lengths = vec3(length(wave1), length(wave2), length(wave3));
         const vec3 variance = max((1.0 - lengths) / max(lengths, vec3(1e-3)), vec3(0.0));
         slopeVariance = dot(variance, vec3(1.0, 0.16, 0.36)) * 0.25 + windVariance; // the layers' weights in wavef, squared
+    }
+    if (spectral)
+    {
+        slopeVariance = spectralVariance; // its slopes are not unit normals
     }
 
     // Ripples and wakes tilt every layer, so they reach the Fresnel factors as the waves do.
@@ -454,6 +627,10 @@ void main()
     // A normal scale of 0 (some presets) leaves no vector to normalise: its NaN drew the
     // water and its bloom white (user, 16 Dec 2026). Flat water then.
     waveIbl = dot(waveIbl, waveIbl) > 1e-12 ? normalize(waveIbl) : up;
+    if (spectral)
+    {
+        waveIbl = normalize(wavef); // Sierra's normal: its slopes over a flat plane, no EEP scale
+    }
     const float vdu = clamp(-dot(direction, up) * 2.0, 0.0, 1.0);
     wavef = normalize(wavef);
 

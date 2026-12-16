@@ -1087,7 +1087,7 @@ private:
         mVisibilityPipeline = createVisibilityPipeline(visibilityVertex, visibilityFragment, error);
         mMaskedPipeline = createVisibilityPipeline(maskedVertex, maskedFragment, error);
         if (!mVisibilityPipeline || !mMaskedPipeline || !createMacOITPipelines(shaderDir, error) || !createSky(shaderDir, error) ||
-            !createShadows(shaderDir, error) || !createProbes(shaderDir, error))
+            !createShadows(shaderDir, error) || !createProbes(shaderDir, error) || !createWaterSpectrum(error))
         {
             return false;
         }
@@ -2427,6 +2427,7 @@ private:
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
         mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
+        atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced in the water pass, before its shading
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as float4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -2861,6 +2862,73 @@ private:
         return true;
     }
 
+    // The water's wave spectrum (asratmosphere.h): its work buffer, seeded here, and its slopes'
+    // texture with mips in the last bindless slot. Fixed sizes, made once.
+    bool createWaterSpectrum(std::string& error)
+    {
+        static_assert(WATER_SPECTRUM_SLOT == MAX_TEXTURES - 1, "the last slot");
+        mSpectrumWork = createSceneBuffer(WAVE_SPECTRUM_BYTES, MemoryCategory::RenderTargets, "wave spectrum", true);
+        MTLTextureDescriptor* slopes = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:WAVE_SPECTRUM_SIZE
+                                                                                         height:WAVE_SPECTRUM_SIZE mipmapped:YES];
+        slopes.storageMode = MTLStorageModePrivate;
+        slopes.usage = MTLTextureUsageShaderRead;
+        mSpectrumTexture = [mDevice newTextureWithDescriptor:slopes];
+        if (!mSpectrumWork || !mSpectrumTexture)
+        {
+            error = "cannot create the wave spectrum";
+            return false;
+        }
+        mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets, uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 * 4 / 3);
+        const std::vector<float> seeds = waveSpectrumSeeds();
+        std::memcpy(mSpectrumWork.contents, seeds.data(), WAVE_SPECTRUM_SEEDS_BYTES);
+        if (@available(macOS 15.0, *))
+        {
+            [(id<MTLResidencySet>)mResidency addAllocation:mSpectrumTexture]; // read through the texture array
+            [(id<MTLResidencySet>)mResidency commit];
+        }
+        mSlotCopies.changed(WATER_SPECTRUM_SLOT);
+        return true;
+    }
+
+    // The spectrum advanced to this frame and transformed into slopes, then copied into its
+    // texture and filtered into mips: before the water reads it.
+    void advanceWaterSpectrum()
+    {
+        id<MTLComputeCommandEncoder> fft = beginCompute();
+        [fft setComputePipelineState:mWaterPipeline];
+        [fft setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        [fft setTexture:mDepthTarget atIndex:3];
+        [fft setTexture:mSceneColorTarget atIndex:9];
+        [fft setTexture:mSunShadow atIndex:20];
+        [fft setTexture:mProbeAtlas atIndex:24];
+        [fft setTexture:mRefractionTarget atIndex:28];
+        [fft setTexture:mRefractionDummy atIndex:29];
+        [fft setTexture:mRippleTarget atIndex:30];
+        bindSkyTables(fft);
+        for (uint32_t step = 0; step < 3; ++step)
+        {
+            if (step > 0)
+            {
+                [fft memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
+            mScenePush.phase = WATER_PHASE_SPECTRUM + step;
+            [fft setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            const uint32_t groups = step < 2 ? WAVE_SPECTRUM_SIZE : WAVE_SPECTRUM_SIZE / 8;
+            [fft dispatchThreadgroups:MTLSizeMake(groups, step < 2 ? 1 : groups, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        [fft updateFence:mSceneFence];
+        [fft endEncoding];
+
+        id<MTLBlitCommandEncoder> copy = [mRecordCommands blitCommandEncoder];
+        [copy waitForFence:mSceneFence];
+        [copy copyFromBuffer:mSpectrumWork sourceOffset:WAVE_SPECTRUM_SLOPES_OFFSET sourceBytesPerRow:WAVE_SPECTRUM_SIZE * 8
+             sourceBytesPerImage:uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 sourceSize:MTLSizeMake(WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_SIZE, 1)
+                       toTexture:mSpectrumTexture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [copy generateMipmapsForTexture:mSpectrumTexture];
+        [copy updateFence:mSceneFence];
+        [copy endEncoding];
+    }
+
     // The water's planar reflection (W2): the probes' cull, draw and copy, from the main view
     // mirrored by the water plane, into the buffer the water's light phase reads.
     void drawPlanarReflection()
@@ -2939,6 +3007,7 @@ private:
             bindSkyTables(encoder);
             return encoder;
         };
+        advanceWaterSpectrum();
         if (mPlanarOn)
         {
             drawPlanarReflection();
@@ -3882,6 +3951,10 @@ private:
         [mArgumentEncoder setArgumentBuffer:mArguments[frameSlot] offset:0];
         const auto textureOf = [&](uint32_t slot) -> id<MTLTexture>
         {
+            if (slot == WATER_SPECTRUM_SLOT && mSpectrumTexture)
+            {
+                return mSpectrumTexture; // the water's wave slopes (asratmosphere.h)
+            }
             return slot < mTextureObjects.size() && mTextureObjects[slot].texture ? mTextureObjects[slot].texture : white;
         };
         mSlotCopies.bring(frameSlot,
@@ -4492,6 +4565,8 @@ private:
     uint32_t mPlanarWidth = 0;
     uint32_t mPlanarHeight = 0;
     bool mPlanarOn = false;               // drawn this frame
+    id<MTLBuffer> mSpectrumWork = nil;    // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
+    id<MTLTexture> mSpectrumTexture = nil; // its slopes with mips, the last bindless slot
     id<MTLTexture> mRefractionDummy = nil; // fills the unused refraction slot in each phase
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;
