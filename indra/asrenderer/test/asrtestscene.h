@@ -1125,7 +1125,19 @@ public:
         asr::TerrainDesc terrain;
         for (uint32_t i = 0; i < asr::TERRAIN_LAYERS; ++i)
         {
-            terrain.layers[i].texture = asr::uiTextureBits(checker(mTextures, 20 + i, 128, layerColours[i]), asr::UISampler::LinearWrap);
+            // SL's default terrain textures if put beside the exe (lake/dirt.rgba ...: 256 x 256
+            // raw RGBA; Linden Lab's, so kept out of the repo), else the checkers.
+            static const char* const NAMES[4] = { "lake/dirt.rgba", "lake/grass.rgba", "lake/mountain.rgba", "lake/rock.rgba" };
+            std::vector<uint32_t> raw(256 * 256);
+            FILE* file = std::fopen(NAMES[i], "rb");
+            const bool loaded = file && std::fread(raw.data(), sizeof(uint32_t), raw.size(), file) == raw.size();
+            if (file)
+            {
+                std::fclose(file);
+            }
+            const uint32_t texture = loaded ? filled(mTextures, 256, [&](uint32_t x, uint32_t y) { return raw[y * 256 + x]; })
+                                            : checker(mTextures, 20 + i, 128, layerColours[i]);
+            terrain.layers[i].texture = asr::uiTextureBits(texture, asr::UISampler::LinearWrap);
             terrain.layers[i].uvRow0[0] = 1.f / 12.f; // RenderTerrainScale
             terrain.layers[i].uvRow1[1] = 1.f / 12.f;
         }
