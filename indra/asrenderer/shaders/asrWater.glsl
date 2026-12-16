@@ -432,9 +432,11 @@ void main()
         if (hit.fade > 0.0)
         {
             const CloudShape shape = cloudShape(atmosphere, hit, vec2(0.0), vec2(0.0), false);
-            const float clear = 1.0 - min(shape.cover / hit.fade, 1.0);
-            const float clear2 = clear * clear;
-            sunShown *= clear2 * clear2 * clear2 * clear;
+            // Gentler than the sky's disc rule ((1 - cover / fade)^7): thin clouds before a low
+            // sun took the whole path away (user, 16 Dec 2026). The cover as EEP fades it to
+            // the horizon, squared: only thick cloud hides the reflection.
+            const float clear = 1.0 - min(shape.cover, 1.0);
+            sunShown *= clear * clear;
         }
     }
     const float sunNorm = alpha / min(1.0, alpha + 0.5 * sunAngle) * sunShown;
