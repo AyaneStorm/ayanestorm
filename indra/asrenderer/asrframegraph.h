@@ -102,6 +102,8 @@ public:
     ResultId addResult(const char* name, ResultScope scope);
     PassId addPass(const char* name, std::vector<GraphUse> uses);
     void setBody(PassId pass, Body body);
+    // Omit optional passes and their transitions when their resources are absent.
+    void setEnabled(PassId pass, bool enabled);
 
     // Overrides. The pass given stops running, or is followed by the new one.
     PassId replace(PassId pass, const char* name, std::vector<GraphUse> uses);
@@ -145,6 +147,7 @@ private:
         Body body;
         PassId replacedBy = NO_PASS;
         std::vector<PassId> following;
+        bool enabled = true;
     };
 
     struct Compiled

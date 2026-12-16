@@ -81,6 +81,15 @@ void FrameGraph::setBody(PassId pass, Body body)
     mPasses[pass].body = std::move(body);
 }
 
+void FrameGraph::setEnabled(PassId pass, bool enabled)
+{
+    if (mPasses[pass].enabled != enabled)
+    {
+        mPasses[pass].enabled = enabled;
+        mDirty = true;
+    }
+}
+
 PassId FrameGraph::replace(PassId pass, const char* name, std::vector<GraphUse> uses)
 {
     Pass added;
@@ -127,7 +136,7 @@ void FrameGraph::appendInOrder(PassId pass, std::vector<PassId>& order) const
     {
         appendInOrder(declared.replacedBy, order);
     }
-    else
+    else if (declared.enabled)
     {
         order.push_back(pass);
     }

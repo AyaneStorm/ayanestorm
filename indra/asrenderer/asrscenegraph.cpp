@@ -59,6 +59,13 @@ void invalidateAtmosphereTables(FrameGraph& graph, const GpuAtmosphere& atmosphe
     graph.invalidate(ResultMultiscatterLut);
 }
 
+void setWaterVisible(FrameGraph& graph, bool visible)
+{
+    graph.setEnabled(PassWaterSpectrum, visible);
+    graph.setEnabled(PassMacOITFar, visible);
+    graph.setEnabled(PassWater, visible);
+}
+
 void declareSceneGraph(FrameGraph& graph)
 {
     using namespace GraphAccess;
@@ -83,6 +90,9 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addResult("macoit tail depth", ResultScope::Persistent);
     graph.addResult("macoit color", ResultScope::Persistent);
     graph.addResult("macoit weights", ResultScope::Persistent);
+    graph.addResult("macoit far color", ResultScope::Frame);
+    graph.addResult("macoit far weights", ResultScope::Frame);
+    graph.addResult("water spectrum", ResultScope::Persistent);
     graph.addResult("selection list", ResultScope::Frame);
     graph.addResult("selection mask", ResultScope::Frame);
     graph.addResult("selection tiles", ResultScope::Frame); // stale words hold an older stamp: never cleared
@@ -323,6 +333,11 @@ void declareSceneGraph(FrameGraph& graph)
                                { ResultSunShadow, ComputeRead },
                                { ResultSceneColor, ComputeWrite },
                                { ResultTextureFeedback, ComputeWrite | Keep } });
+    // Advance the waves while depth and scene colour still have their compute layouts.
+    graph.addPass("water spectrum", { { ResultSceneData, ComputeRead },
+                                      { ResultDepth, ComputeRead },
+                                      { ResultSceneColor, ComputeRead | ComputeWrite | Keep },
+                                      { ResultWaterSpectrum, ComputeWrite } });
     // The stars, added to the lit image where the depth is still the far plane, before the
     // blended layers go over it.
     graph.addPass("stars", { { ResultTransmittanceLut, FragmentRead },
@@ -331,10 +346,11 @@ void declareSceneGraph(FrameGraph& graph)
                              { ResultDepth, DepthTarget | Keep },
                              { ResultSceneColor, ColorTarget | Keep },
                              { ResultTextureFeedback, FragmentWrite | Keep } });
-    // SL water (asrWaterC.glsl): the lit image copied into its own refraction image, then the
-    // water shaded over it, before the blended layers. Its body does nothing without water.
+    declareMacOIT(graph);
+    // The refraction copy includes the far layers. The near layers go over the water.
     // First its planar reflection, through the probes' cull, draw and work list (W2).
     graph.addPass("water", { { ResultSceneData, ComputeRead | VertexRead | FragmentRead },
+                             { ResultWaterSpectrum, ComputeRead },
                              { ResultLightTiles, ComputeRead },
                              { ResultDrawArguments, ComputeWrite | Keep }, // what its list turned away
                              { ResultProbes, ComputeRead | ComputeWrite | Keep },
@@ -347,7 +363,13 @@ void declareSceneGraph(FrameGraph& graph)
                              { ResultSunShadow, ComputeRead },
                              { ResultSceneColor, ComputeRead | ComputeWrite | Keep },
                              { ResultTextureFeedback, ComputeWrite | Keep } });
-    declareMacOIT(graph);
+    // Only the near resolve clears the shared state and persistent sums.
+    graph.addPass("macoit resolve", { { ResultMacOITMoments, ComputeWrite | Keep },
+                                      { ResultMacOITTailDepth, ComputeWrite | Keep },
+                                      { ResultMacOITColor, ComputeRead | ComputeWrite | Keep },
+                                      { ResultMacOITWeights, ComputeRead | ComputeWrite | Keep },
+                                      { ResultMacOITState, Indirect | ComputeRead | ComputeWrite | Keep },
+                                      { ResultSceneColor, ComputeRead | ComputeWrite | Keep } });
     // Bloom and SL glow from the scene colour: all its levels, down then up, in one pass.
     graph.addPass("bloom", { { ResultSceneColor, ComputeRead },
                              { ResultExposure, ComputeRead },
@@ -421,6 +443,7 @@ void declareMacOIT(FrameGraph& graph)
                                    { ResultMacOITMoments, ColorTarget | Keep }, // zeroed by initialization or sparse cleanup
                                    { ResultMacOITTailDepth, ColorTarget | Keep } });
     graph.addPass("macoit color", { { ResultSceneData, VertexRead | FragmentRead },
+                                    { ResultWaterSpectrum, FragmentRead },
                                     { ResultProbes, FragmentRead },
                                     { ResultLightTiles, FragmentRead },
                                     { ResultDrawArguments, Indirect },
@@ -436,15 +459,13 @@ void declareMacOIT(FrameGraph& graph)
                                     { ResultSunShadow, FragmentRead },
                                     { ResultMacOITColor, ColorTarget | Keep },
                                     { ResultMacOITWeights, ColorTarget | Keep },
+                                    { ResultMacOITFarColor, ColorTarget },
+                                    { ResultMacOITFarWeights, ColorTarget },
                                     { ResultTextureFeedback, FragmentWrite | Keep } });
-    // Over the listed tiles only: composites in place and puts the touched pixels' state and
-    // sums back to empty.
-    graph.addPass("macoit resolve", { { ResultMacOITMoments, ComputeWrite | Keep },
-                                      { ResultMacOITTailDepth, ComputeWrite | Keep },
-                                      { ResultMacOITColor, ComputeRead | ComputeWrite | Keep },
-                                      { ResultMacOITWeights, ComputeRead | ComputeWrite | Keep },
-                                      { ResultMacOITState, Indirect | ComputeRead | ComputeWrite | Keep },
-                                      { ResultSceneColor, ComputeRead | ComputeWrite | Keep } });
+    graph.addPass("macoit far", { { ResultMacOITFarColor, ComputeRead },
+                                  { ResultMacOITFarWeights, ComputeRead },
+                                  { ResultMacOITState, Indirect | ComputeRead },
+                                  { ResultSceneColor, ComputeRead | ComputeWrite | Keep } });
 }
 
 } // namespace asr

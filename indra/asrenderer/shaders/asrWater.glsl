@@ -907,9 +907,12 @@ void main()
     // The refraction: the lit image offset by the waves, less so near the shore (within a
     // metre of depth), never pulling in what is in front of the water.
     const float dist = t;
-    const float fade = behind > 0.0 ? clamp((behind - waterDepth) / 10.0, 0.0, 1.0) : 1.0;
+    // Full from 0.3 m under the surface (was 1 m: a leg just under it stayed straight while
+    // the bed beside it, fully offset, pulled in a second, bent copy of it).
+    const float REFRACTION_FULL_DEPTH = 0.3;
+    const float fade = behind > 0.0 ? clamp((behind - waterDepth) / REFRACTION_FULL_DEPTH, 0.0, 1.0) : 1.0;
     vec2 distorted = clamp(uv + waver.xy * w.waterShade.y / max(sqrt(dist), 1.0) * 2.0, vec2(0.0), vec2(0.999));
-    distorted = mix(uv, distorted, min(1.0, fade * 10.0));
+    distorted = mix(uv, distorted, fade);
     // An offset landing on what is in front of the water (a body standing in it) is drawn
     // back toward the pixel until it lands in the water: snapping straight to the pixel drew
     // the unbent body beside the bent one (user, 16 Dec 2026).
@@ -927,6 +930,13 @@ void main()
             seenDepth = depthThere;
             break;
         }
+    }
+    // What is seen is offset no more than its own depth allows: a pixel of deep bed landing on
+    // a leg just under the surface takes the leg's small offset, so one leg is drawn, once.
+    if (seenDepth > 0.0 && fade > 1e-3)
+    {
+        const float fadeSeen = clamp((seenDepth - waterDepth) / REFRACTION_FULL_DEPTH, 0.0, 1.0);
+        distorted = uv + (distorted - uv) * min(1.0, fadeSeen / fade);
     }
     const float exposure = max(e.exposure, 1e-20);
     const vec3 through = textureLod(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), distorted, 0.0).rgb / exposure;

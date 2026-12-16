@@ -317,6 +317,12 @@ public:
                 worldHeight = std::min(input.worldView[3], height - mWorldViewY);
             }
             mRecordSky = input.sky ? *input.sky : earthSky();
+            mWaterVisible = input.camera && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal);
+            setWaterVisible(mGraph, mWaterVisible);
+            if (!mWaterVisible)
+            {
+                releaseMacOITWater();
+            }
             mRecordTone = input.tone;
             // RenderShadowDetail 0 keeps a 1 texel map: the shaders always name one.
             mShadowCascades = input.shadow.detail > 0 ? SHADOW_CASCADES : 0;
@@ -1197,15 +1203,16 @@ private:
         }
     }
 
-    id<MTLComputeCommandEncoder> beginCompute()
+    // Water spans multiple encoders. Sample the first start and the last end.
+    id<MTLComputeCommandEncoder> beginCompute(bool first = true, bool last = true)
     {
         MTLComputePassDescriptor* pass = [MTLComputePassDescriptor computePassDescriptor];
         if (mPassSamples && mRecordPass < MAX_TIMED_PASSES)
         {
             mPassSampled[mRecordSlot][mRecordPass] = true;
             pass.sampleBufferAttachments[0].sampleBuffer = mPassSamples;
-            pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = passSample(0);
-            pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = passSample(1);
+            pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = first ? passSample(0) : MTLCounterDontSample;
+            pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = last ? passSample(1) : MTLCounterDontSample;
         }
         id<MTLComputeCommandEncoder> encoder = [mRecordCommands computeCommandEncoderWithDescriptor:pass];
         encoder.label = passLabel();
@@ -1213,15 +1220,15 @@ private:
         return encoder;
     }
 
-    id<MTLBlitCommandEncoder> beginBlit()
+    id<MTLBlitCommandEncoder> beginBlit(bool first = true, bool last = true)
     {
         MTLBlitPassDescriptor* pass = [MTLBlitPassDescriptor blitPassDescriptor];
         if (mPassSamples && mRecordPass < MAX_TIMED_PASSES)
         {
             mPassSampled[mRecordSlot][mRecordPass] = true;
             pass.sampleBufferAttachments[0].sampleBuffer = mPassSamples;
-            pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = passSample(0);
-            pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = passSample(1);
+            pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = first ? passSample(0) : MTLCounterDontSample;
+            pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = last ? passSample(1) : MTLCounterDontSample;
         }
         id<MTLBlitCommandEncoder> encoder = [mRecordCommands blitCommandEncoderWithDescriptor:pass];
         encoder.label = passLabel();
@@ -1521,12 +1528,15 @@ private:
         id<MTLTexture> tailDepth = nil; // 5
         id<MTLTexture> color = nil;     // 6
         id<MTLTexture> weights = nil;   // 7
+        id<MTLTexture> farColor = nil;  // 6 in the far resolve
+        id<MTLTexture> farWeights = nil; // 7 in the far resolve
         id<MTLBuffer> state = nil;      // see macoitBytes()
         bool tailFresh = false;  // the targets, cleared by their first pass, then only loaded:
         bool colorFresh = false; // the resolve puts back to 0 what a frame drew (audit F3)
         id<MTLRenderPipelineState> keys = nil;
         id<MTLRenderPipelineState> tail = nil;
         id<MTLRenderPipelineState> colorPass = nil;
+        id<MTLRenderPipelineState> waterPass = nil;
         id<MTLComputePipelineState> resolve = nil;
         id<MTLComputePipelineState> clear = nil; // the touched pixels back to empty, after the resolve
         id<MTLDepthStencilState> depthState = nil; // tested against the opaque depth, never written
@@ -1569,20 +1579,57 @@ private:
         id<MTLFunction> tail = loadFunction(shaderDir, "asrSceneMacOITTailF", error);
         id<MTLFunction> litVertex = loadFunction(shaderDir, "asrSceneMacOITLitV", error);
         id<MTLFunction> color = loadFunction(shaderDir, "asrSceneMacOITColorF", error);
+        id<MTLFunction> water = loadFunction(shaderDir, "asrSceneMacOITWaterF", error);
         mMacOIT.resolve = createComputePipeline(shaderDir, "asrSceneMacOITResolveC", error);
         mMacOIT.clear = createComputePipeline(shaderDir, "asrSceneMacOITClearC", error);
-        if (!vertex || !litVertex || !keys || !tail || !color || !mMacOIT.resolve || !mMacOIT.clear)
+        if (!vertex || !litVertex || !keys || !tail || !color || !water || !mMacOIT.resolve || !mMacOIT.clear)
         {
             return false;
         }
         mMacOIT.keys = createMacOITPipeline(vertex, keys, {}, error);
         mMacOIT.tail = createMacOITPipeline(vertex, tail, { MTLPixelFormatRGBA32Float, MTLPixelFormatR32Float }, error);
         mMacOIT.colorPass = createMacOITPipeline(litVertex, color, { MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float }, error);
+        mMacOIT.waterPass = createMacOITPipeline(litVertex, water, { MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float,
+                                                                    MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float }, error);
         MTLDepthStencilDescriptor* depth = [MTLDepthStencilDescriptor new];
         depth.depthCompareFunction = MTLCompareFunctionGreater; // reversed depth: nearer is larger
         depth.depthWriteEnabled = NO;
         mMacOIT.depthState = [mDevice newDepthStencilStateWithDescriptor:depth];
-        return mMacOIT.keys && mMacOIT.tail && mMacOIT.colorPass && mMacOIT.depthState;
+        return mMacOIT.keys && mMacOIT.tail && mMacOIT.colorPass && mMacOIT.waterPass && mMacOIT.depthState;
+    }
+
+    void releaseMacOITWater()
+    {
+        if (mMacOIT.farColor)
+        {
+            // In-flight command buffers retain their textures until completion.
+            const uint64_t bytes = uint64_t(mSceneWidth) * mSceneHeight * 16;
+            mMemoryBudget.release(MemoryCategory::RenderTargets, bytes);
+            mSceneTargetBytes -= bytes;
+            mMacOIT.farColor = nil;
+            mMacOIT.farWeights = nil;
+        }
+    }
+
+    bool ensureMacOITWater()
+    {
+        if (!mWaterVisible || mMacOIT.farColor)
+        {
+            return true;
+        }
+        constexpr MTLTextureUsage usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        auto color = createTarget(MTLPixelFormatRGBA16Float, usage, mSceneWidth, mSceneHeight, 8, "Mac OIT far colour");
+        auto weights = createTarget(MTLPixelFormatRG32Float, usage, mSceneWidth, mSceneHeight, 8, "Mac OIT far weights");
+        if (!color || !weights)
+        {
+            const uint64_t bytes = uint64_t(mSceneWidth) * mSceneHeight * 16;
+            mMemoryBudget.release(MemoryCategory::RenderTargets, bytes);
+            mSceneTargetBytes -= bytes;
+            return false;
+        }
+        mMacOIT.farColor = color;
+        mMacOIT.farWeights = weights;
+        return true;
     }
 
     bool createMacOITTargets(uint32_t width, uint32_t height)
@@ -1623,7 +1670,8 @@ private:
         for (id<MTLTexture> target : targets)
         {
             pass.colorAttachments[index].texture = target;
-            pass.colorAttachments[index].loadAction = fresh && *fresh ? MTLLoadActionClear : MTLLoadActionLoad; // sums start at 0
+            // Clear the disposable far pair on every draw. Near sums use sparse cleanup.
+            pass.colorAttachments[index].loadAction = (fresh && *fresh) || index >= 2 ? MTLLoadActionClear : MTLLoadActionLoad;
             pass.colorAttachments[index].storeAction = MTLStoreActionStore;
             pass.colorAttachments[index].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
             ++index;
@@ -1644,7 +1692,7 @@ private:
         [draw setDepthStencilState:mMacOIT.depthState];
         [draw setFrontFacingWinding:MTLWindingCounterClockwise];
         [draw setFragmentBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
-        if (pipeline == mMacOIT.colorPass)
+        if (pipeline == mMacOIT.colorPass || pipeline == mMacOIT.waterPass)
         {
             // Only the colour pass reads the moments; the tail pass writes them. It lays the
             // air in front over each layer, from the aerial perspective volume.
@@ -1723,25 +1771,28 @@ private:
         return true;
     }
 
-    bool passMacOITResolve()
+    bool passMacOITResolve(bool farLayers = false)
     {
         id<MTLComputeCommandEncoder> resolve = beginCompute();
         [resolve setComputePipelineState:mMacOIT.resolve];
         [resolve setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-        [resolve setTexture:mMacOIT.moments atIndex:4];
-        [resolve setTexture:mMacOIT.tailDepth atIndex:5];
-        [resolve setTexture:mMacOIT.color atIndex:6];
-        [resolve setTexture:mMacOIT.weights atIndex:7];
+        [resolve setTexture:(farLayers ? mMacOIT.farColor : mMacOIT.color) atIndex:6];
+        [resolve setTexture:(farLayers ? mMacOIT.farWeights : mMacOIT.weights) atIndex:7];
         [resolve setTexture:mSceneColorTarget atIndex:9];
         // A group per tile the keys listed, as the gate counted them: none on an opaque frame.
         // Then the same tiles back to empty, once the resolve has read them.
         const NSUInteger arguments = macoitResolveArgumentsOffset(mSceneWidth, mSceneHeight);
         [resolve dispatchThreadgroupsWithIndirectBuffer:mMacOIT.state indirectBufferOffset:arguments
                                   threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
-        [resolve memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
-        [resolve setComputePipelineState:mMacOIT.clear];
-        [resolve dispatchThreadgroupsWithIndirectBuffer:mMacOIT.state indirectBufferOffset:arguments
-                                  threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
+        if (!farLayers)
+        {
+            [resolve memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+            [resolve setComputePipelineState:mMacOIT.clear];
+            [resolve setTexture:mMacOIT.moments atIndex:4];
+            [resolve setTexture:mMacOIT.tailDepth atIndex:5];
+            [resolve dispatchThreadgroupsWithIndirectBuffer:mMacOIT.state indirectBufferOffset:arguments
+                                      threadsPerThreadgroup:MTLSizeMake(RESOLVE_GROUP_SIZE, RESOLVE_GROUP_SIZE, 1)];
+        }
         [resolve updateFence:mSceneFence];
         [resolve endEncoding];
         return true;
@@ -1752,7 +1803,13 @@ private:
         mGraph.setBody(PassMacOITKeys, [this]() { return passMacOIT(mMacOIT.keys, {}, false); });
         mGraph.setBody(PassMacOITGate, [this]() { return passMacOITGate(); });
         mGraph.setBody(PassMacOITTail, [this]() { return passMacOIT(mMacOIT.tail, { mMacOIT.moments, mMacOIT.tailDepth }, true, &mMacOIT.tailFresh); });
-        mGraph.setBody(PassMacOITColor, [this]() { return passMacOIT(mMacOIT.colorPass, { mMacOIT.color, mMacOIT.weights }, false, &mMacOIT.colorFresh); });
+        mGraph.setBody(PassMacOITColor, [this]()
+        {
+            auto& oit = mMacOIT;
+            return mWaterVisible ? passMacOIT(oit.waterPass, { oit.color, oit.weights, oit.farColor, oit.farWeights }, false, &oit.colorFresh)
+                                 : passMacOIT(oit.colorPass, { oit.color, oit.weights }, false, &oit.colorFresh);
+        });
+        mGraph.setBody(PassMacOITFar, [this]() { return passMacOITResolve(true); });
         mGraph.setBody(PassMacOITResolve, [this]() { return passMacOITResolve(); });
     }
 
@@ -2096,6 +2153,7 @@ private:
             return sameOcclusion || recreateOcclusionTargets();
         }
         mAOBytes = 0; // released below with the rest
+        releaseMacOITWater();
         mMemoryBudget.release(MemoryCategory::RenderTargets, mSceneTargetBytes);
         mSceneTargetBytes = 0;
         mSceneWidth = width;
@@ -2362,8 +2420,7 @@ private:
         mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, addressOf(mProbeWork), probesOut);
         // The water's planar reflection: water in view, the camera above the plane of its region.
         const float plane = mRecordSky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2];
-        mPlanarOn = mPlanarWork != nil && mRecordCamera->position[2] > plane + 0.05f &&
-                    waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
+        mPlanarOn = mWaterVisible && mPlanarWork != nil && mRecordCamera->position[2] > plane + 0.05f;
         probesOut.gridOrigin[3] = plane;
         probesOut.planar = mPlanarOn ? addressOf(mPlanarWork) : 0;
         view.probes = addressOf(mProbeViews[slot]);
@@ -2425,9 +2482,8 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
-        mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
-        atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced in the water pass, before its shading
+        atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced before Mac OIT
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as float4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -2902,12 +2958,13 @@ private:
     // texture and filtered into mips: before the water reads it.
     void advanceWaterSpectrum()
     {
-        id<MTLComputeCommandEncoder> fft = beginCompute();
+        id<MTLComputeCommandEncoder> fft = beginCompute(true, false);
         [fft setComputePipelineState:mWaterPipeline];
         [fft setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         [fft setTexture:mDepthTarget atIndex:3];
         [fft setTexture:mSceneColorTarget atIndex:9];
         [fft setTexture:mSunShadow atIndex:20];
+        [fft setTexture:mSunShadowScreen atIndex:21];
         [fft setTexture:mProbeAtlas atIndex:24];
         [fft setTexture:mRefractionTarget atIndex:28];
         [fft setTexture:mRefractionDummy atIndex:29];
@@ -2937,12 +2994,14 @@ private:
         [copy endEncoding];
 
         // The light the short band focuses, from the slopes just filtered, into its texture and mips.
-        id<MTLComputeCommandEncoder> gather = beginCompute();
+        id<MTLComputeCommandEncoder> gather = [mRecordCommands computeCommandEncoder];
+        [gather waitForFence:mSceneFence];
         [gather setComputePipelineState:mWaterPipeline];
         [gather setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         [gather setTexture:mDepthTarget atIndex:3];
         [gather setTexture:mSceneColorTarget atIndex:9];
         [gather setTexture:mSunShadow atIndex:20];
+        [gather setTexture:mSunShadowScreen atIndex:21];
         [gather setTexture:mProbeAtlas atIndex:24];
         [gather setTexture:mRefractionTarget atIndex:28];
         [gather setTexture:mRefractionDummy atIndex:29];
@@ -2954,8 +3013,7 @@ private:
         [gather updateFence:mSceneFence];
         [gather endEncoding];
 
-        id<MTLBlitCommandEncoder> focus = [mRecordCommands blitCommandEncoder];
-        [focus waitForFence:mSceneFence];
+        id<MTLBlitCommandEncoder> focus = beginBlit(false, true);
         [focus copyFromBuffer:mSpectrumWork sourceOffset:WAVE_FOCUS_OFFSET sourceBytesPerRow:WAVE_FOCUS_SIZE
               sourceBytesPerImage:uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE sourceSize:MTLSizeMake(WAVE_FOCUS_SIZE, WAVE_FOCUS_SIZE, 1)
                         toTexture:mFocusTexture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -2968,8 +3026,7 @@ private:
     // mirrored by the water plane, into the buffer the water's light phase reads.
     void drawPlanarReflection()
     {
-        id<MTLBlitCommandEncoder> clear = [mRecordCommands blitCommandEncoder];
-        [clear waitForFence:mSceneFence];
+        id<MTLBlitCommandEncoder> clear = beginBlit(true, false);
         [clear fillBuffer:mProbeWork range:NSMakeRange(0, PROBE_HARMONICS) value:0];
         [clear updateFence:mSceneFence];
         [clear endEncoding];
@@ -3025,33 +3082,28 @@ private:
     // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
     bool passWater()
     {
-        if (!mWaterVisible)
+        auto begin = [this](bool first, bool last)
         {
-            return true;
-        }
-        auto begin = [this]()
-        {
-            id<MTLComputeCommandEncoder> encoder = beginCompute();
+            id<MTLComputeCommandEncoder> encoder = beginCompute(first, last);
             [encoder setComputePipelineState:mWaterPipeline];
             [encoder setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
             [encoder setTexture:mDepthTarget atIndex:3];
             [encoder setTexture:mSceneColorTarget atIndex:9];
             [encoder setTexture:mSunShadow atIndex:20];
+            [encoder setTexture:mSunShadowScreen atIndex:21]; // also after the exclusion draw
             [encoder setTexture:mProbeAtlas atIndex:24];
             [encoder setTexture:mRippleTarget atIndex:30];
             bindSkyTables(encoder);
             return encoder;
         };
-        advanceWaterSpectrum();
         if (mPlanarOn)
         {
             drawPlanarReflection();
         }
-        id<MTLComputeCommandEncoder> water = begin();
+        id<MTLComputeCommandEncoder> water = begin(!mPlanarOn, mWaterExclusionTriangles == 0);
         // Metal forbids aliasing a writable texture argument even when the phase skips one access.
         [water setTexture:mRefractionTarget atIndex:28];
         [water setTexture:mRefractionDummy atIndex:29];
-        [water setTexture:mSunShadowScreen atIndex:21]; // the bed's own sun shadow, under the water
         if (mPlanarOn)
         {
             // The planar reflection's light, before the shading reads it.
@@ -3100,7 +3152,7 @@ private:
                 [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:mWaterExclusionTriangles * 3];
                 [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
                 [draw endEncoding];
-                water = begin();
+                water = begin(false, true);
             }
             else if (phase == 1)
             {
@@ -3332,6 +3384,12 @@ private:
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
+        mGraph.setBody(PassWaterSpectrum, [this]()
+        {
+            advanceWaterSpectrum();
+            mScenePush.phase = 0;
+            return true;
+        });
         mGraph.setBody(PassWater, [this]() { return passWater(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
         setSkyBodies();
@@ -3492,7 +3550,7 @@ private:
                      const OverlayInput& overlay)
     {
         readSceneResults(slot);
-        if (!ensureSceneTargets(width, height) || !ensureSunShadow())
+        if (!ensureSceneTargets(width, height) || !ensureMacOITWater() || !ensureSunShadow())
         {
             return false;
         }

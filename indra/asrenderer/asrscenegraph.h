@@ -67,6 +67,9 @@ enum SceneResult : ResultId
     ResultMacOITTailDepth, // tail optical depth
     ResultMacOITColor,    // sum of colour * weight, and glow
     ResultMacOITWeights,  // sum of weight, and of optical depth
+    ResultMacOITFarColor,
+    ResultMacOITFarWeights,
+    ResultWaterSpectrum,  // wave heights shared by Mac OIT and water
     ResultSelectionList,  // the early cull's clusters of selected instances
     ResultSelectionMask,  // where selections are, for the outline: see asrOverlayMaskF.glsl
     ResultSelectionTiles, // which SELECTION_TILE squares of the mask hold any, stamped by the frame
@@ -146,12 +149,14 @@ enum ScenePass : PassId
     PassSunShadowBlur, // the disc's grain blurred, along x then y
     PassAmbientOcclusion, // asrAmbientOcclusionC.glsl
     PassResolve,       // one indirect dispatch per kind
+    PassWaterSpectrum,
     PassStars,         // only while the sky has stars to show
-    PassWater,         // asrWaterC.glsl, over the lit image before the blended layers
     PassMacOITKeys,   // Mac OIT, declared by declareMacOIT()
     PassMacOITGate,
     PassMacOITTail,
     PassMacOITColor,
+    PassMacOITFar,
+    PassWater,         // refracts the opaque scene and the far Mac OIT layers
     PassMacOITResolve,
     PassBloom,
     PassSelectionMask, // only while something is selected: the mask's sink is off otherwise
@@ -170,6 +175,7 @@ enum ScenePass : PassId
 constexpr uint32_t MAX_SCENE_PASSES = PassCount;
 
 void declareSceneGraph(FrameGraph& graph);
+void setWaterVisible(FrameGraph& graph, bool visible);
 
 // Texture slots in runs of consecutive numbers, each once, for one fill per run; empties the
 // list (S7: the shadow demand of slots given a new image).

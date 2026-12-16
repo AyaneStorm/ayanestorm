@@ -30,7 +30,11 @@ layout(early_fragment_tests) in;
 layout(set = 0, binding = 0) uniform texture2D textures[65536];
 layout(set = 0, binding = 1) uniform sampler samplers[4];
 #include "asrAtmosphere.glsl" // the air in front of each layer
-#include "asrWaterShared.glsl" // or the water, when the eye is under it (every pass: its alpha)
+#ifdef MACOIT_WATER
+#include "asrWaterShared.glsl"
+layout(location = 2) out vec4 macoit_farColor;
+layout(location = 3) out vec4 macoit_farWeights;
+#endif
 #if MACOIT_PASS == 2
 #define ASR_LOCAL_LIGHTS
 #include "asrShadow.glsl" // before the lighting: local lights read asr_shadow_local()
@@ -68,42 +72,6 @@ const float MACOIT_OVERESTIMATION = 0.25;
 
 // Log-distance depth, 0 at the near plane and 1 at the far end of the view. Uniform
 // relative precision. 1 / w is the distance along the view axis.
-// The share of a layer's cover that reaches an eye under the water: 1 for a layer in the
-// water; above it, what the flat surface's Fresnel lets through inside Snell's window and
-// nothing past it, where the surface mirrors. Every pass scales the layer's alpha by it, so
-// its keys, tail and colour agree. Sets `surface` to the water's surface over the eye
-// (-1e9 without water; the eye is under the water when below it).
-float macoitWaterThrough(out float surface)
-{
-    AtmosphereRef water = AtmosphereRef(ViewRef(push.view).atmosphere);
-    const vec3 eye = ViewRef(push.view).camera.xyz;
-    surface = water.waterGrid.z > 0.0 ? waterSurfaceAt(water, eye.xy) : -1e9;
-    const vec3 direction = -normalize(vary_toCamera);
-    if (eye.z >= surface)
-    {
-        // From above, a layer under the surface (hair, leaves in the water) is seen through it:
-        // what the surface lets in, as for the bed below.
-        const float c = -direction.z;
-        if (c <= 1e-4 || (eye.z - surface) / c >= length(vary_toCamera))
-        {
-            return 1.0;
-        }
-        const float ct = sqrt(max(0.0, 1.0 - (1.0 - c * c) / (1.333 * 1.333)));
-        const float fs = (c - 1.333 * ct) / max(0.001, c + 1.333 * ct);
-        const float fp = (1.333 * c - ct) / max(0.001, 1.333 * c + ct);
-        return 1.0 - 0.5 * (fs * fs + fp * fp);
-    }
-    if (direction.z <= 1e-4 || (surface - eye.z) / direction.z >= length(vary_toCamera))
-    {
-        return 1.0;
-    }
-    const float c = direction.z;
-    const float ct = sqrt(max(0.0, 1.0 - 1.333 * 1.333 * (1.0 - c * c)));
-    const float fs = (1.333 * c - ct) / max(0.001, 1.333 * c + ct);
-    const float fp = (c - 1.333 * ct) / max(0.001, c + 1.333 * ct);
-    return ct > 0.001 ? 1.0 - 0.5 * (fs * fs + fp * fp) : 0.0;
-}
-
 float macoitDepth01()
 {
     ViewRef view = ViewRef(push.view);
@@ -295,13 +263,11 @@ void main()
     {
         discard; // at or in front of layer K-2: exact, not in the moments
     }
-    // Alpha alone: sampled alpha times tint alpha, as tintBaseColor() gives it, and what of it
-    // reaches an eye under the water (as the other passes).
-    float surface;
+    // All three passes use intrinsic cover. Water transmission acts on the far composite.
     const uint slot = vary_texture & 0xFFFFFu;
     const uint samplerIndex = (vary_texture >> 28) & 3u;
     const float alpha = clamp(textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv, uvDx, uvDy).a
-                              * vary_color.a, 0.0, 1.0) * macoitWaterThrough(surface);
+                              * vary_color.a, 0.0, 1.0);
     if (alpha < MACOIT_MIN_LAYER_ALPHA)
     {
         discard; // not a layer
@@ -346,6 +312,16 @@ void main()
     // Fullbright with no environment term: shadeLegacy() shows none of the lit colour nor a
     // reflection, so lights, probes, normal and specular maps go unused.
     const bool lightless = fullbright && ((material.flags & MATERIAL_FLAG_PBR) != 0u || material.envIntensity <= 0.0);
+#ifdef MACOIT_WATER
+    // Hidden layers still contribute optical depth, including in material debug views.
+    AtmosphereRef water = AtmosphereRef(ViewRef(push.view).atmosphere);
+    const vec3 eye = ViewRef(push.view).camera.xyz;
+    const vec3 layer = eye - vary_toCamera;
+    const float eyeSurface = color.a > 0.0 ? waterSurfaceAt(water, eye.xy) : eye.z;
+    const bool eyeWet = eye.z < eyeSurface;
+    const bool layerWet = color.a > 0.0 && layer.z < waterSurfaceAt(water, layer.xy);
+    const bool acrossWater = eyeWet != layerWet;
+#endif
     if (color.a > 0.0 && front <= 0.0)
     {
         // Hidden: weight zero below, but the maps stay streamed as when the layer is seen.
@@ -426,38 +402,20 @@ void main()
         }
         else
         {
-            // The layer's own air, or its water when the eye is under it (the water pass's
-            // underwaterMedium(), as the opaque scene gets): the weights then count it at the
-            // layer's alpha, as the resolve counts the opaque surface's at full cover.
-            float surface;
-            const float through = macoitWaterThrough(surface);
-            const vec3 eye = ViewRef(push.view).camera.xyz;
-            if (eye.z < surface)
+#ifdef MACOIT_WATER
+            // The water pass shades far layers with the opaque scene. Only a near wet
+            // layer needs its own path through the medium.
+            if (eyeWet && layerWet)
             {
                 // Sierra's shafts sum stands at its mean (1): a layer has no ray march of its own.
                 const float t = length(vary_toCamera);
                 const vec3 direction = -vary_toCamera / max(t, 1e-6);
-                const float tSurface = direction.z > 1e-4 ? (surface - eye.z) / direction.z : 1e6;
-                const WaterMedium m = underwaterMedium(AtmosphereRef(ViewRef(push.view).atmosphere), ExposureRef(ViewRef(push.view).exposure), eye,
-                                                       direction, min(t, tSurface), surface, tSurface >= t, 1.0);
+                const WaterMedium m = underwaterMedium(water, ExposureRef(ViewRef(push.view).exposure), eye,
+                                                       direction, t, eyeSurface, true, 1.0);
                 color.rgb = (color.rgb * m.kept + m.added) * m.gain;
-                color.a *= through;
             }
-            else if (surface > -1e8 && eye.z - vary_toCamera.z < surface)
-            {
-                // Eye above, layer under the surface: the water's medium from where the ray
-                // enters it down to the layer, then the air above, as the bed is shaded.
-                const float t = length(vary_toCamera);
-                const vec3 direction = -vary_toCamera / max(t, 1e-6);
-                const float tSurface = (eye.z - surface) / max(-direction.z, 1e-4);
-                const vec3 entry = eye + direction * tSurface;
-                const WaterMedium m = underwaterMedium(AtmosphereRef(ViewRef(push.view).atmosphere), ExposureRef(ViewRef(push.view).exposure), entry,
-                                                       direction, t - tSurface, surface, true, 1.0);
-                color.rgb = applyAerial(loadAtmosphere(ViewRef(push.view).atmosphere), (color.rgb * m.kept + m.added) * m.gain,
-                                        gl_FragCoord.xy * ViewRef(push.view).pixelSize.zw, tSurface);
-                color.a *= through;
-            }
-            else
+            else if (!layerWet)
+#endif
             {
                 color.rgb = applyAerial(loadAtmosphere(ViewRef(push.view).atmosphere), color.rgb, gl_FragCoord.xy * ViewRef(push.view).pixelSize.zw,
                                         length(vary_toCamera));
@@ -478,10 +436,6 @@ void main()
     {
         return; // never form a physical buffer address for a pixel outside this view
     }
-#if MACOIT_PASS == 0
-    float surface;
-    color.a *= macoitWaterThrough(surface); // as the colour pass scales it
-#endif
     const float alpha = clamp(color.a, 0.0, 1.0);
     if (alpha <= 0.0)
     {
@@ -529,6 +483,15 @@ void main()
     float glowAlpha = (material.flags & MATERIAL_FLAG_PBR) != 0u ? alpha : textureAlpha;
     macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, material.glow * glowAlpha * transmission);
     macoit_target1 = vec4(weight, macoitOpticalDepth(alpha), 0.0, 0.0);
+#ifdef MACOIT_WATER
+    macoit_farColor = acrossWater ? macoit_target0 : vec4(0.0);
+    macoit_farWeights = acrossWater ? macoit_target1 : vec4(0.0);
+    if (acrossWater)
+    {
+        macoit_target0 = vec4(0.0);
+        macoit_target1 = vec4(0.0);
+    }
+#endif
     giveFeedback(ivec2(gl_FragCoord.xy), vary_texture & 0xFFFFFu, uvDx, uvDy);
 #endif
 }

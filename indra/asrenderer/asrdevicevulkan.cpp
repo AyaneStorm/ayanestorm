@@ -1540,10 +1540,12 @@ private:
         layout.bindingCount = SCENE_IMAGE_BINDINGS;
         layout.pBindings = bindings;
 
-        const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SCENE_IMAGE_BINDINGS - SCENE_SAMPLED_BINDINGS },
-                                                { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, SCENE_SAMPLED_BINDINGS } };
+        // Far resolves reuse bindings 6, 7 and 9. Update only a completed slot's set.
+        constexpr uint32_t setsNeeded = 1 + FRAMES_IN_FLIGHT;
+        const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, setsNeeded * (SCENE_IMAGE_BINDINGS - SCENE_SAMPLED_BINDINGS) },
+                                                { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, setsNeeded * SCENE_SAMPLED_BINDINGS } };
         VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-        pool.maxSets = 1;
+        pool.maxSets = setsNeeded;
         pool.poolSizeCount = 2;
         pool.pPoolSizes = sizes;
 
@@ -1572,6 +1574,14 @@ private:
             return false;
         }
 
+        for (auto& farSet : mMacOIT.farSets)
+        {
+            if (vkAllocateDescriptorSets(mDevice, &set, &farSet) != VK_SUCCESS)
+            {
+                error = "cannot allocate Mac OIT far descriptors";
+                return false;
+            }
+        }
         mCullPipeline = createComputePipeline("asrSceneCullC", error);
         mPyramidPipeline = mCullPipeline ? createComputePipeline("asrScenePyramidC", error) : VK_NULL_HANDLE;
         mClassifyPipeline = mPyramidPipeline ? createComputePipeline("asrSceneClassifyC", error) : VK_NULL_HANDLE;
@@ -1625,6 +1635,8 @@ private:
         mResultImages[ResultMacOITTailDepth] = &mMacOIT.tailDepth;
         mResultImages[ResultMacOITColor] = &mMacOIT.color;
         mResultImages[ResultMacOITWeights] = &mMacOIT.weights;
+        mResultImages[ResultMacOITFarColor] = &mMacOIT.farColor;
+        mResultImages[ResultMacOITFarWeights] = &mMacOIT.farWeights;
         mResultImages[ResultSelectionMask] = &mSelectionMask;
         mResultImages[ResultSelectionTiles] = &mSelectionTiles;
         mResultImages[ResultUIDepth] = &mUIDepth;
@@ -2499,9 +2511,9 @@ private:
     }
 
     // Set 1: the screen's targets, the sky's tables and the shadow maps.
-    bool writeSceneDescriptors()
+    bool writeSceneDescriptors(VkDescriptorSet farSet = VK_NULL_HANDLE)
     {
-        const VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   mSelectionTiles.view,  mDepthImage.view,
+        VkImageView views[SCENE_IMAGE_BINDINGS] = { mVisibilityImage.view,  mContactMask.view,   mSelectionTiles.view,  mDepthImage.view,
                                                           mMacOIT.moments.view,   mMacOIT.tailDepth.view, mMacOIT.color.view, mMacOIT.weights.view,
                                                           mShadowCache.view,      mSceneColorImage.view,  mSelectionMask.view,
                                                           mSky.transmittance.view, mSky.multiscatter.view, mSky.skyView.view, mSky.aerial.view,
@@ -2511,15 +2523,24 @@ private:
                                                           mSurfaceNormals.view,   mAmbientOcclusion.view, mAmbientOcclusionBlur.view,
                                                           mRefractionImage.view,  mRefractionImage.view,
                                                           mRippleImage.view };
+        if (farSet)
+        {
+            views[6] = mMacOIT.farColor.view;
+            views[7] = mMacOIT.farWeights.view;
+        }
         VkDescriptorImageInfo images[SCENE_IMAGE_BINDINGS]{};
         VkWriteDescriptorSet writes[SCENE_IMAGE_BINDINGS]{};
         uint32_t count = 0;
         for (uint32_t i = 0; i < SCENE_IMAGE_BINDINGS; ++i)
         {
+            if (farSet && i != 6 && i != 7 && i != 9)
+            {
+                continue; // only the three storage images of asrSceneMacOITResolveC
+            }
             images[count].imageView = views[i];
             images[count].imageLayout = sceneBindingDepth(i) ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
             writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[count].dstSet = mSceneSet;
+            writes[count].dstSet = farSet ? farSet : mSceneSet;
             writes[count].dstBinding = i;
             writes[count].descriptorCount = 1;
             writes[count].descriptorType = sceneBindingSampled(i) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -2733,6 +2754,11 @@ private:
         TargetImage tailDepth;
         TargetImage color;
         TargetImage weights;
+        TargetImage farColor;
+        TargetImage farWeights;
+        VkDescriptorSet farSets[FRAMES_IN_FLIGHT]{};
+        bool farBound[FRAMES_IN_FLIGHT]{};
+        uint64_t lastWaterFrame = 0;
         GpuBuffer state;       // see macoitBytes()
         bool stateFresh = false; // filled empty before its first use
         bool tailFresh = false;  // the targets, cleared by their first pass, then only loaded:
@@ -2740,6 +2766,7 @@ private:
         VkPipeline keys = VK_NULL_HANDLE;
         VkPipeline tail = VK_NULL_HANDLE;
         VkPipeline colorPass = VK_NULL_HANDLE;
+        VkPipeline waterPass = VK_NULL_HANDLE;
         VkPipeline resolve = VK_NULL_HANDLE;
         VkPipeline clear = VK_NULL_HANDLE; // the touched pixels back to empty, after the resolve
     };
@@ -3156,21 +3183,57 @@ private:
         RasterSetup color = tail;
         color.colors = { MACOIT_COLOR_FORMAT, MACOIT_WEIGHTS_FORMAT };
         mMacOIT.colorPass = mMacOIT.tail ? createSceneRasterPipeline("asrSceneMacOITLitV", "asrSceneMacOITColorF", color, error) : VK_NULL_HANDLE;
-        mMacOIT.resolve = mMacOIT.colorPass ? createComputePipeline("asrSceneMacOITResolveC", error) : VK_NULL_HANDLE;
+        color.colors = { MACOIT_COLOR_FORMAT, MACOIT_WEIGHTS_FORMAT, MACOIT_COLOR_FORMAT, MACOIT_WEIGHTS_FORMAT };
+        mMacOIT.waterPass = mMacOIT.colorPass ? createSceneRasterPipeline("asrSceneMacOITLitV", "asrSceneMacOITWaterF", color, error) : VK_NULL_HANDLE;
+        mMacOIT.resolve = mMacOIT.waterPass ? createComputePipeline("asrSceneMacOITResolveC", error) : VK_NULL_HANDLE;
         mMacOIT.clear = mMacOIT.resolve ? createComputePipeline("asrSceneMacOITClearC", error) : VK_NULL_HANDLE;
         return mMacOIT.clear != VK_NULL_HANDLE;
     }
 
     void destroyMacOITPipelines()
     {
-        for (VkPipeline pipeline : { mMacOIT.keys, mMacOIT.tail, mMacOIT.colorPass, mMacOIT.resolve, mMacOIT.clear })
+        for (VkPipeline pipeline : { mMacOIT.keys, mMacOIT.tail, mMacOIT.colorPass, mMacOIT.waterPass, mMacOIT.resolve, mMacOIT.clear })
         {
             if (pipeline != VK_NULL_HANDLE)
             {
                 vkDestroyPipeline(mDevice, pipeline, nullptr);
             }
         }
-        mMacOIT.keys = mMacOIT.tail = mMacOIT.colorPass = mMacOIT.resolve = mMacOIT.clear = VK_NULL_HANDLE;
+        mMacOIT.keys = mMacOIT.tail = mMacOIT.colorPass = mMacOIT.waterPass = mMacOIT.resolve = mMacOIT.clear = VK_NULL_HANDLE;
+    }
+
+    bool updateMacOITWater(uint32_t slot)
+    {
+        auto& oit = mMacOIT;
+        if (!mWaterVisible)
+        {
+            // The slot fence has completed. Reuse the pair if water reappeared sooner.
+            if (oit.farColor.image && mFrame >= oit.lastWaterFrame + FRAMES_IN_FLIGHT)
+            {
+                destroyTarget(oit.farColor);
+                destroyTarget(oit.farWeights);
+            }
+            return true;
+        }
+        if (!oit.farColor.image)
+        {
+            constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+            if (!createTarget(oit.farColor, MACOIT_COLOR_FORMAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, 8, "Mac OIT far colour") ||
+                !createTarget(oit.farWeights, MACOIT_WEIGHTS_FORMAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, 8, "Mac OIT far weights"))
+            {
+                destroyTarget(oit.farColor);
+                destroyTarget(oit.farWeights);
+                return false;
+            }
+            std::fill_n(oit.farBound, FRAMES_IN_FLIGHT, false);
+        }
+        oit.lastWaterFrame = mFrame;
+        if (!oit.farBound[slot])
+        {
+            writeSceneDescriptors(oit.farSets[slot]);
+            oit.farBound[slot] = true;
+        }
+        return true;
     }
 
     bool createMacOITTargets()
@@ -3198,6 +3261,8 @@ private:
         destroyTarget(mMacOIT.tailDepth);
         destroyTarget(mMacOIT.color);
         destroyTarget(mMacOIT.weights);
+        destroyTarget(mMacOIT.farColor);
+        destroyTarget(mMacOIT.farWeights);
         destroyBufferObject(mMacOIT.state, MemoryCategory::OIT);
     }
 
@@ -3234,7 +3299,8 @@ private:
             VkRenderingAttachmentInfo color{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
             color.imageView = target->view;
             color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            color.loadOp = fresh && *fresh ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD; // sums start at 0
+            // Far sums are disposable. Only the near pair gets sparse cleanup.
+            color.loadOp = (fresh && *fresh) || colors.size() >= 2 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
             color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             colors.push_back(color);
         }
@@ -3297,10 +3363,10 @@ private:
         return true;
     }
 
-    bool passMacOITResolve()
+    bool passMacOITResolve(bool farLayers = false)
     {
         VkCommandBuffer commands = mRecordCommands;
-        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], farLayers ? mMacOIT.farSets[mRecordSlot] : mSceneSet };
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mMacOIT.resolve);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         pushScene(commands);
@@ -3308,6 +3374,10 @@ private:
         // Then the same tiles back to empty, once the resolve has read them.
         const uint64_t arguments = macoitResolveArgumentsOffset(mSceneExtent.width, mSceneExtent.height);
         vkCmdDispatchIndirect(commands, mMacOIT.state.buffer, arguments);
+        if (farLayers)
+        {
+            return true; // the near resolve still needs the tile list and counts
+        }
         memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mMacOIT.clear);
@@ -3431,7 +3501,13 @@ private:
         mGraph.setBody(PassMacOITKeys, [this]() { return passMacOITKeys(); });
         mGraph.setBody(PassMacOITGate, [this]() { return passMacOITGate(); });
         mGraph.setBody(PassMacOITTail, [this]() { return passMacOIT(mMacOIT.tail, { &mMacOIT.moments, &mMacOIT.tailDepth }, true, &mMacOIT.tailFresh); });
-        mGraph.setBody(PassMacOITColor, [this]() { return passMacOIT(mMacOIT.colorPass, { &mMacOIT.color, &mMacOIT.weights }, false, &mMacOIT.colorFresh); });
+        mGraph.setBody(PassMacOITColor, [this]()
+        {
+            auto& oit = mMacOIT;
+            return mWaterVisible ? passMacOIT(oit.waterPass, { &oit.color, &oit.weights, &oit.farColor, &oit.farWeights }, false, &oit.colorFresh)
+                                 : passMacOIT(oit.colorPass, { &oit.color, &oit.weights }, false, &oit.colorFresh);
+        });
+        mGraph.setBody(PassMacOITFar, [this]() { return passMacOITResolve(true); });
         mGraph.setBody(PassMacOITResolve, [this]() { return passMacOITResolve(); });
         mGraph.setBody(PassSelectionMask, [this]() { return passSelectionMask(); });
         mGraph.setBody(PassUIDepth, [this]() { return passUIDepth(); });
@@ -4763,6 +4839,10 @@ private:
         for (uint32_t i = 0; i < count; ++i)
         {
             const GraphTransition& transition = transitions[i];
+            if (!mWaterVisible && (transition.result == ResultMacOITFarColor || transition.result == ResultMacOITFarWeights))
+            {
+                continue; // the dry colour pipeline has only two attachments
+            }
             const TargetImage* target = mResultImages[transition.result];
             if (!target)
             {
@@ -5014,8 +5094,7 @@ private:
         mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, mProbeWork.address, probesOut);
         // The water's planar reflection: water in view, the camera above the plane of its region.
         const float plane = mRecordSky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2];
-        mPlanarOn = mPlanarWork.buffer != VK_NULL_HANDLE && mRecordCamera->position[2] > plane + 0.05f &&
-                    waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
+        mPlanarOn = mWaterVisible && mPlanarWork.buffer != VK_NULL_HANDLE && mRecordCamera->position[2] > plane + 0.05f;
         probesOut.gridOrigin[3] = plane;
         probesOut.planar = mPlanarOn ? mPlanarWork.address : 0;
         vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
@@ -5084,9 +5163,8 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
-        mWaterVisible = waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible, mRippleClock);
-        // Advanced in the water pass, before its shading; from the frame after its seeding,
+        // Advanced before Mac OIT from the frame after its seeding,
         // whose texture array names its image.
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumReady ? mSpectrumWork.address : 0;
         mRippleSteps = atmosphere.rippleSteps;
@@ -5469,16 +5547,11 @@ private:
     // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
     bool passWater()
     {
-        if (!mWaterVisible)
-        {
-            return true;
-        }
         VkCommandBuffer commands = mRecordCommands;
         const bool cleared = mRipplesCleared;
         mRipplesCleared = false;
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
-        advanceWaterSpectrum(commands);
         if (mPlanarOn)
         {
             drawPlanarReflection(commands, sets);
@@ -5805,6 +5878,14 @@ private:
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
+        mGraph.setBody(PassWaterSpectrum, [this]()
+        {
+            const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+            vkCmdBindDescriptorSets(mRecordCommands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+            advanceWaterSpectrum(mRecordCommands);
+            mScenePush.phase = 0;
+            return true;
+        });
         mGraph.setBody(PassWater, [this]() { return passWater(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
         mGraph.setBody(PassReadCounts, [this]() { return passReadCounts(); });
@@ -6207,6 +6288,12 @@ private:
         mFrameParts.textureCommands = std::chrono::duration<double>(std::chrono::steady_clock::now() - commandsStart).count();
         const bool uiWorldDepth = input.ui && input.ui->worldDepthTested();
         mRecordSky = input.sky ? *input.sky : earthSky();
+        mWaterVisible = input.camera && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal);
+        setWaterVisible(mGraph, mWaterVisible);
+        if (!updateMacOITWater(slot))
+        {
+            return false;
+        }
         mRecordTone = input.tone;
         if (input.camera && !recordScene(commands, slot, *input.camera, input.audit, input.overlay, uiWorldDepth))
         {

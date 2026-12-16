@@ -43,9 +43,14 @@ void main()
         return;
     }
 
+    // The tile list and counts cover both sides of the water. Skip a side with no cover.
+    const vec2 weightDepth = imageLoad(macoitWeights, texel).rg;
+    if (weightDepth.y == 0.0)
+    {
+        return;
+    }
     const vec4 opaque = imageLoad(sceneColor, texel);
     const vec4 colorGlow = imageLoad(macoitColor, texel);
-    const vec2 weightDepth = imageLoad(macoitWeights, texel).rg;
     const float transmittance = exp(-weightDepth.y);
     const vec3 transparent = weightDepth.x > 0.0 ? colorGlow.rgb * ((1.0 - transmittance) / weightDepth.x) : vec3(0.0);
     imageStore(sceneColor, texel, vec4(max(transparent, vec3(0.0)) + opaque.rgb * transmittance, max(colorGlow.a, 0.0) + opaque.a * transmittance));

@@ -1425,9 +1425,10 @@ void testTextureQueue()
     expect(queue.create(desc) == 3, "a slot is not reused before it is released");
     queue.releaseSlot(second);
     expect(queue.create(desc) == second, "a released slot is reused");
-    expect(queue.freeSlots() == asr::MAX_TEXTURES - 4, "free slots count what was never used");
+    // The focus and spectrum slots above the queue belong to water.
+    expect(queue.freeSlots() == asr::WATER_FOCUS_SLOT - 4, "free slots exclude the water textures");
 
-    for (uint32_t i = 4; i < asr::MAX_TEXTURES; ++i)
+    for (uint32_t i = 4; i < asr::WATER_FOCUS_SLOT; ++i)
     {
         queue.create(desc);
     }
@@ -3157,6 +3158,17 @@ void testFrameGraph()
                    !transition.discard && (transition.source & ComputeWrite) && (transition.destination & ColorTarget);
         }) == 2, "Mac OIT attachment loads keep the sums reset by the previous frame");
     }
+    expect(orderOf(asr::PassWaterSpectrum) < orderOf(asr::PassMacOITColor) &&
+           orderOf(asr::PassMacOITColor) < orderOf(asr::PassMacOITFar) &&
+           orderOf(asr::PassMacOITFar) < orderOf(asr::PassWater) &&
+           orderOf(asr::PassWater) < orderOf(asr::PassMacOITResolve),
+           "Mac OIT splits at this frame's waves and resolves on either side of water");
+    asr::setWaterVisible(scene, false);
+    expect(scene.compile(error) && !scene.isRunning(asr::PassWaterSpectrum) && !scene.isRunning(asr::PassMacOITFar) &&
+           !scene.isRunning(asr::PassWater) && scene.isRunning(asr::PassMacOITColor) && scene.isRunning(asr::PassMacOITResolve),
+           "no water skips the spectrum, far resolve and refraction");
+    asr::setWaterVisible(scene, true);
+    expect(scene.compile(error) && scene.isRunning(asr::PassMacOITFar), "water restores the far resolve");
     scene.setSink(asr::ResultAuditPixels, CopyRead, true);
     expect(scene.compile(error) && scene.isRunning(asr::PassAuditDraw), "asking for the audit runs it");
     expect(scene.passCount() <= asr::MAX_TIMED_PASSES, "every scene pass can be timed");

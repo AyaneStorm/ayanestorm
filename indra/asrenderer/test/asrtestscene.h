@@ -808,21 +808,8 @@ public:
         mCloseBase[1] = 10.f;
         mCloseBase[2] = top;
 
-        // Strands: vertical lanes 1 to 4 pixels wide with soft edges, wavy along the lock.
-        const uint32_t strands = filled(textures, 256, [](uint32_t x, uint32_t y)
-        {
-            float alpha = 0.f;
-            for (uint32_t k = 0; k < 40; ++k)
-            {
-                const float centre = std::fmod(float(k) * 6.37f + 3.f * std::sin(float(y) * 0.031f + float(k)), 256.f);
-                const float width = 0.6f + float((k * 7u) % 4u) * 0.5f;
-                const float d = std::abs(float(x) - centre);
-                alpha = std::max(alpha, std::clamp(1.f - (d - width) / 1.2f, 0.f, 1.f));
-            }
-            return (uint32_t(alpha * 255.f + 0.5f) << 24) | 0x00182430u; // dark brown
-        });
         asr::MaterialDesc hair;
-        hair.texture = strands;
+        hair.texture = hairStrands(textures);
         hair.alphaCutoff = 0.5f;
         mCloseHair = mScene.addMaterial(hair);
 
@@ -1102,6 +1089,23 @@ public:
     // bottom) by columns roughness 0.02, 0.2, 0.6, 1, then a row of legacy matte, legacy
     // glossy, masked PBR and blended PBR (metallic 0, roughness 0.2, alpha 0.5). Fills lights;
     // prints the camera to pass with --camera. Use at night: --sun-elevation -10.
+    // Soft edges for the close-up locks and the blended waterline card.
+    static uint32_t hairStrands(asr::TextureQueue& textures)
+    {
+        return filled(textures, 256, [](uint32_t x, uint32_t y)
+        {
+            float alpha = 0.f;
+            for (uint32_t k = 0; k < 40; ++k)
+            {
+                const float centre = std::fmod(float(k) * 6.37f + 3.f * std::sin(float(y) * 0.031f + float(k)), 256.f);
+                const float width = 0.6f + float((k * 7u) % 4u) * 0.5f;
+                const float d = std::abs(float(x) - centre);
+                alpha = std::max(alpha, std::clamp(1.f - (d - width) / 1.2f, 0.f, 1.f));
+            }
+            return (uint32_t(alpha * 255.f + 0.5f) << 24) | 0x00182430u; // dark brown
+        });
+    }
+
     // --lake: a sand bed past the city's ground, for water at height 0: a beach 1.5 m above it
     // at x = 250, down to 10 m deep at x = 370, small sand ripples, rocks at several depths.
     // SL terrain (classic layers by height, as addHills): a land strip 3 m above the water at
@@ -1237,6 +1241,11 @@ public:
             }
         }
         beam(woodMaterial, 266.f, 1.5f, 1.6f, 1.8f, 25.f, 3.4f);
+        // Both lake cameras see the same strands crossing the waves at z = 0.
+        asr::MaterialDesc hair;
+        hair.texture = hairStrands(mTextures);
+        place(mBoxFaces[0], mScene.addMaterial(hair), 293.f, -4.f, 0.f, 0.01f, 2.f, 4.f, false,
+              asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_BLENDED);
     }
 
     void addPbrGrid(asr::LightSet& lights)
