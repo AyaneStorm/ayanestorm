@@ -313,12 +313,15 @@ void main()
     const float fresnelOffset = w.waterShade.x;
     vec3 df3 = max(vec3(0.0), vec3(dot(direction, wave1), dot(direction, (wave2 + wave3) * 0.5), dot(direction, wave3)) * fresnelScale + fresnelOffset);
     df3 *= df3;
+    df3 *= df3; // as OpenGL's calculateFresnelFactors()
     const vec2 df2 = max(vec2(0.0), vec2(df3.x + df3.y + df3.z, dot(direction, wavef) * fresnelScale + fresnelOffset));
 
     const vec3 waver = wavef * 3.0;
     vec3 waveIbl = wavef * w.waterNormalScale.xyz;
     waveIbl.z *= 2.0;
-    waveIbl = normalize(waveIbl);
+    // A normal scale of 0 (some presets) leaves no vector to normalise: its NaN drew the
+    // water and its bloom white (user, 16 Dec 2026). Flat water then.
+    waveIbl = dot(waveIbl, waveIbl) > 1e-12 ? normalize(waveIbl) : up;
     const float vdu = clamp(-dot(direction, up) * 2.0, 0.0, 1.0);
     wavef = normalize(wavef);
 

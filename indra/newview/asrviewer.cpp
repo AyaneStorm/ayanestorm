@@ -484,6 +484,17 @@ void fillWater(asr::SkyInput& sky)
         sky.waterFogColor[i] = fog.mV[i];
     }
     sky.waterFogDensity = water->getModifiedWaterFogDensity(camera.mV[VZ] <= ownHeight);
+    // The water's settings in the log when they change: no-mod presets hide them in the editor.
+    static F32 loggedWater[4] = { -1.f, -1.f, -1.f, -1.f };
+    const F32 waterKey[4] = { sky.waterFresnelScale, sky.waterFresnelOffset, sky.waterBlur, sky.waterFogDensity };
+    if (!std::equal(waterKey, waterKey + 4, loggedWater))
+    {
+        std::copy(waterKey, waterKey + 4, loggedWater);
+        LL_INFOS("ASRenderer") << "Water settings: fresnel scale " << sky.waterFresnelScale << " offset " << sky.waterFresnelOffset
+                               << ", normal scale " << normalScale << ", blur " << water->getBlurMultiplier() << ", scale above "
+                               << sky.waterScaleAbove << " below " << sky.waterScaleBelow << ", fog colour " << fog << " density "
+                               << sky.waterFogDensity << ", wave 1 " << wave1 << " wave 2 " << wave2 << LL_ENDL;
+    }
     fillRippleSources(sky, camera, shift);
     fillWaterExclusion(sky.waterExclusion, camera, shift);
 }
