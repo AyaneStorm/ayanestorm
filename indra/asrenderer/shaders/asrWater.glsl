@@ -910,12 +910,23 @@ void main()
     const float fade = behind > 0.0 ? clamp((behind - waterDepth) / 10.0, 0.0, 1.0) : 1.0;
     vec2 distorted = clamp(uv + waver.xy * w.waterShade.y / max(sqrt(dist), 1.0) * 2.0, vec2(0.0), vec2(0.999));
     distorted = mix(uv, distorted, min(1.0, fade * 10.0));
-    const ivec2 distortedPixel = min(ivec2(distorted * view.pixelSize.xy), ivec2(view.pixelSize.xy) - 1);
-    float seenDepth = opaqueDepth(view, distortedPixel);
-    if (seenDepth > 0.0 && seenDepth < waterDepth - 0.05)
+    // An offset landing on what is in front of the water (a body standing in it) is drawn
+    // back toward the pixel until it lands in the water: snapping straight to the pixel drew
+    // the unbent body beside the bent one (user, 16 Dec 2026).
+    const vec2 offset = distorted - uv;
+    float seenDepth = behind;
+    float share = 1.0;
+    for (int i = 0; i < 4; ++i, share *= 0.5)
     {
-        distorted = uv;
-        seenDepth = behind;
+        const vec2 tried = i < 3 ? uv + offset * share : uv;
+        const ivec2 triedPixel = min(ivec2(tried * view.pixelSize.xy), ivec2(view.pixelSize.xy) - 1);
+        const float depthThere = i < 3 ? opaqueDepth(view, triedPixel) : behind;
+        if (i == 3 || !(depthThere > 0.0 && depthThere < waterDepth - 0.05))
+        {
+            distorted = tried;
+            seenDepth = depthThere;
+            break;
+        }
     }
     const float exposure = max(e.exposure, 1e-20);
     const vec3 through = textureLod(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), distorted, 0.0).rgb / exposure;
