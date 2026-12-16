@@ -423,11 +423,29 @@ void main()
         sunPoint = normalize(vec3(sunPoint.xy, 0.0) + vec3(0.0, 0.0, 1e-6));
         sunShown = dot(sunPoint, e.sunDirection) >= sunCos ? 1.0 : 0.0;
     }
+    // EEP's clouds hide the sun's reflection as the sky hides its disc (asrSceneResolve.glsl:
+    // the same cover, the same (1 - cover)^7), looked up where this pixel's reflection meets
+    // them: a sun behind clouds shone on the water anyway (user, 16 Dec 2026).
+    if (atmosphere.cloudScale > 0.0 && sunShown > 0.0)
+    {
+        const CloudHit hit = cloudHit(atmosphere, sunPoint);
+        if (hit.fade > 0.0)
+        {
+            const CloudShape shape = cloudShape(atmosphere, hit, vec2(0.0), vec2(0.0), false);
+            const float clear = 1.0 - min(shape.cover / hit.fade, 1.0);
+            const float clear2 = clear * clear;
+            sunShown *= clear2 * clear2 * clear2 * clear;
+        }
+    }
     const float sunNorm = alpha / min(1.0, alpha + 0.5 * sunAngle) * sunShown;
     vec3 glints = vec3(0.0);
     if (view.debugView != DEBUG_VIEW_NO_HIGHLIGHT)
     {
-        glints += min(pbrHighlight(s, toCamera, sunPoint, e.sunLight * shadow.x * sunNorm * sunNorm), e.sunLight * 10.0);
+        // A sun whose centre has set, its top still showing: the shadow lookup counts the
+        // water as turned away from it (in shadow), and the glint vanished at elevation -0.01
+        // with the disc still in the sky (user, 16 Dec 2026). e.sunLight sets over the disc.
+        const float sunShadow = e.sunDirection.z > 0.0 ? shadow.x : 1.0;
+        glints += min(pbrHighlight(s, toCamera, sunPoint, e.sunLight * sunShadow * sunNorm * sunNorm), e.sunLight * 10.0);
         glints += min(pbrHighlight(s, toCamera, e.moonDirection, e.moonLight * shadow.y), e.moonLight * 10.0);
         glints += localLights(s, toCamera, true);
     }

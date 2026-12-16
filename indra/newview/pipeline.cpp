@@ -2394,8 +2394,17 @@ void LLPipeline::updateMovedList(LLDrawable::drawable_vector_t& moved_list)
         if (!drawablep->isDead() && (!drawablep->isState(LLDrawable::EARLY_MOVE)))
         {
             done = drawablep->updateMove();
-            ASRWorld::objectMoved(drawablep); // <AS:Chanayane/>
+            // <AS:Chanayane> also the early moved (a vehicle sat on): see below
+            // ASRWorld::objectMoved(drawablep);
+            // </AS:Chanayane>
         }
+        // <AS:Chanayane> an object moved early this frame (updateMove*Async: what an avatar
+        // sits on) is moved too; it was left behind while sailing
+        if (!drawablep->isDead())
+        {
+            ASRWorld::objectMoved(drawablep);
+        }
+        // </AS:Chanayane>
         drawablep->clearState(LLDrawable::EARLY_MOVE | LLDrawable::MOVE_UNDAMPED);
         if (done)
         {
