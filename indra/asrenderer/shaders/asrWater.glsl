@@ -389,14 +389,28 @@ void main()
     s.pbr = true;
     s.metallic = 1.0;
     const float baseAlpha = w.waterShade.w * w.waterShade.w; // roughness squared, as the BRDF's alpha
-    // The sun is a disc, not a point: its angular radius widens the lobe (Karis 2013, sphere
-    // lights), so on calm water its reflection is as large as the disc the sky draws.
-    const float discAlpha = 0.5 * acos(clamp(atmosphere.sunCosRadius, -1.0, 1.0));
-    s.roughness = clamp(sqrt(sqrt(baseAlpha * baseAlpha + 2.0 * slopeVariance) + discAlpha), 0.0, 1.0);
+    const float alpha = clamp(sqrt(baseAlpha * baseAlpha + 2.0 * slopeVariance), 2e-3, 1.0);
+    s.roughness = sqrt(alpha);
+    // The sun is a disc, not a point (Karis 2013, sphere lights): lit from the disc's point
+    // nearest the reflected ray, so at grazing angles too its path is as wide as the disc the
+    // sky draws (widening the lobe instead narrowed it to a fifth near the horizon: user,
+    // 16 Dec 2026); the wider lobe's energy rescaled by (alpha / alpha')^2.
+    const float sunCos = clamp(atmosphere.sunCosRadius, -1.0, 1.0);
+    const float sunAngle = acos(sunCos);
+    const vec3 mirrored = reflect(-toCamera, s.normal);
+    const float toward = dot(mirrored, e.sunDirection);
+    vec3 sunPoint = mirrored;
+    if (toward < sunCos)
+    {
+        const vec3 side = mirrored - e.sunDirection * toward;
+        const float sideLength = length(side);
+        sunPoint = sideLength > 1e-6 ? e.sunDirection * sunCos + side / sideLength * sqrt(max(0.0, 1.0 - sunCos * sunCos)) : e.sunDirection;
+    }
+    const float sunNorm = alpha / min(1.0, alpha + 0.5 * sunAngle);
     vec3 glints = vec3(0.0);
     if (view.debugView != DEBUG_VIEW_NO_HIGHLIGHT)
     {
-        glints += min(pbrHighlight(s, toCamera, e.sunDirection, e.sunLight * shadow.x), e.sunLight * 10.0);
+        glints += min(pbrHighlight(s, toCamera, sunPoint, e.sunLight * shadow.x * sunNorm * sunNorm), e.sunLight * 10.0);
         glints += min(pbrHighlight(s, toCamera, e.moonDirection, e.moonLight * shadow.y), e.moonLight * 10.0);
         glints += localLights(s, toCamera, true);
     }
