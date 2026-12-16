@@ -415,7 +415,15 @@ void main()
         const float sideLength = length(side);
         sunPoint = sideLength > 1e-6 ? e.sunDirection * sunCos + side / sideLength * sqrt(max(0.0, 1.0 - sunCos * sunCos)) : e.sunDirection;
     }
-    const float sunNorm = alpha / min(1.0, alpha + 0.5 * sunAngle);
+    // Only the disc's part above the horizon shines: a setting sun's lower half is behind the
+    // sea, and its reflection was a whole disc (user, 16 Dec 2026).
+    float sunShown = 1.0;
+    if (sunPoint.z < 0.0)
+    {
+        sunPoint = normalize(vec3(sunPoint.xy, 0.0) + vec3(0.0, 0.0, 1e-6));
+        sunShown = dot(sunPoint, e.sunDirection) >= sunCos ? 1.0 : 0.0;
+    }
+    const float sunNorm = alpha / min(1.0, alpha + 0.5 * sunAngle) * sunShown;
     vec3 glints = vec3(0.0);
     if (view.debugView != DEBUG_VIEW_NO_HIGHLIGHT)
     {
