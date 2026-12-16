@@ -25,6 +25,9 @@ const float RIPPLE_COURANT2 = 0.09;      // (speed x step / cell)^2: 2.7 m/s at 
 const float RIPPLE_DAMPING = 0.996;      // per step: a wake fades over a few seconds
 const float RIPPLE_DEPTH = 0.06;         // metres a source pushes the water down at its centre
 const float RIPPLE_SLOPE_SCALE = 1.5;    // ripple slopes into the EEP wave normals
+const float WAVE_SCATTER_SLOPE = 4.0;    // wave slope toward the eye at which the light through is full
+const float WAVE_SCATTER_SUN = 0.5;      // the sun's light through a wave, looking against it
+const float WAVE_SCATTER_SKY = 0.3;      // the sky's light through a wave
 
 const float WATER_FOG_LIGHT_CLAMP = 0.3; // LLSettingsVOWater::WATER_FOG_LIGHT_CLAMP
 const uint WATER_NO_TEXTURE = 0xFFFFFFFFu; // NO_SKY_TEXTURE
@@ -358,7 +361,13 @@ void main()
     const float inScatter = pow(min(-kd / t2 * (pow(0.98, t2 * below) - 1.0), 1.0), 1.0 / 1.7);
     const float kept = pow(0.98, below * kd);
     const vec3 fogLight = w.waterFog.rgb * irradiance * (1.0 / ATMOSPHERE_PI);
-    const vec3 refracted = through * kept + fogLight * inScatter;
+    // Light through the waves: a wave side tilted toward the eye is thin water lit through,
+    // brighter in the fog's colour, and most against the sun; the troughs between stay dark.
+    // Without it every wave had the same colour and the water looked flat (user, 16 Dec 2026).
+    const float facing = clamp(dot(wavef.xy, normalize(toCamera.xy + vec2(1e-6))) * WAVE_SCATTER_SLOPE, 0.0, 1.0);
+    const float againstSun = pow(max(0.0, dot(e.sunDirection, -toCamera)), 4.0);
+    const vec3 waveLight = w.waterFog.rgb * (e.sunLight * shadow.x * againstSun * WAVE_SCATTER_SUN + irradiance * WAVE_SCATTER_SKY) * (1.0 / ATMOSPHERE_PI);
+    const vec3 refracted = through * kept + fogLight * inScatter + waveLight * facing;
 
     // The reflection: probes and the sky at the waves' angle, as blurred as blur_multiplier.
     const float gloss = clamp(1.0 - w.waterShade.w, 0.0, 1.0);
