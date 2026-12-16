@@ -10,7 +10,8 @@
  * normal layers, its Fresnel factors from fresnel_scale and fresnel_offset, the refraction
  * offset by scale_above with its shore fade and depth test, and waterFogF.glsl's fog over what
  * is seen through the water. The fog's colour is lit by the sky and sun above the water, so
- * night water darkens; reflections are the probes and the sky until planar ones (batch W2).
+ * night water darkens; reflections are the planar one (W2) at the camera region's height, the
+ * probes and the sky elsewhere.
  *
  * The default (non-classic) shading is adapted from Sierra Water by Rehan and the Sierra Water
  * contributors (https://patch.gg/rehan/sierra-water), with thanks for their fine work: the
@@ -49,6 +50,9 @@ const float RIPPLE_SLOPE_SCALE = 1.5;    // ripple slopes into the EEP wave norm
 const float WAVE_SCATTER_SLOPE = 4.0;    // wave slope toward the eye at which the light through is full
 const float WAVE_SCATTER_SUN = 0.5;      // the sun's light through a wave, looking against it
 const float WAVE_SCATTER_SKY = 0.3;      // the sky's light through a wave
+
+const float PLANAR_SHIFT_SCALE = 0.3;    // the waves' shift of the planar reflection, of their reflected ray's: the EEP normal maps are steep
+const float PLANAR_SHIFT_MAX = 0.03;     // uv: its largest
 
 const float WATER_FOG_LIGHT_CLAMP = 0.3; // LLSettingsVOWater::WATER_FOG_LIGHT_CLAMP
 const uint WATER_NO_TEXTURE = 0xFFFFFFFFu; // NO_SKY_TEXTURE
@@ -256,10 +260,85 @@ float opaqueDepth(ViewRef view, ivec2 pixel)
     return stored > 0.0 ? view.projection.z / stored : 0.0;
 }
 
+const uint WATER_PHASE_REFLECTION = 0x100u; // push.phase: the planar reflection's light
+
+// The planar reflection's light, a texel of it (asrProbes.glsl's PlanarRef): its surface lit
+// as the screen lights one (the main view's shadow maps, the sky's and probes' ambient), seen
+// through the air between the water and it. Written over its color and normal, exposed.
+void lightReflection(ViewRef view, uvec2 texel)
+{
+    ProbesRef probes = ProbesRef(view.probes);
+    const uvec2 size = planarSize(view);
+    if (probes.planar == 0ul || any(greaterThanEqual(texel, size)))
+    {
+        return;
+    }
+    PlanarRef planar = PlanarRef(probes.planar);
+    const uint count = size.x * size.y;
+    const uint i = texel.y * size.x + texel.x;
+    const float distance = uintBitsToFloat(planar.words[i + 2u * count]);
+    if (distance <= 0.0)
+    {
+        return;
+    }
+    const float height = probes.gridOrigin.w;
+    const vec2 uv = (vec2(texel) + 0.5) / vec2(size);
+    vec3 direction = viewDirection(view, uv * 2.0 - 1.0);
+    direction.z = -direction.z; // from the mirrored eye
+    const vec3 point = planarEye(view, height) + direction * distance;
+    const vec3 base = srgbToLinear(unpackUnorm4x8(planar.words[i]).rgb);
+    const vec4 packed = unpackUnorm4x8(planar.words[i + count]);
+    const vec3 normal = normalize(packed.xyz * 2.0 - 1.0);
+    const vec2 shadow = sunMoonShadow(point - view.camera.xyz, normal, -direction);
+    findProbes(point, normal);
+    gAmbientOcclusion = 1.0;
+    const vec3 irradiance = surfaceIrradiance(probeAmbient(normal), normal, shadow);
+    ExposureRef e = ExposureRef(view.exposure);
+    const float exposure = max(e.exposure, 1e-20);
+    vec3 lit = mix(base * irradiance * (1.0 / ATMOSPHERE_PI), base / exposure, packed.a);
+    // The air from the water to the surface; the water's own shading adds the eye's side.
+    const float toWater = max(view.camera.z - height, 0.0) / max(direction.z, 1e-4);
+    lit = applyAerial(loadAtmosphere(view.atmosphere), lit, uv, max(distance - toWater, 0.0));
+    lit = min(lit * exposure, vec3(60000.0));
+    planar.words[i] = packHalf2x16(lit.rg);
+    planar.words[i + count] = packHalf2x16(vec2(lit.b, 1.0));
+}
+
+// The planar reflection where the water shows it, filtered: rgb radiance, a its cover (0 where
+// it holds nothing: the sky).
+vec4 planarReflection(ViewRef view, vec2 uv)
+{
+    ProbesRef probes = ProbesRef(view.probes);
+    PlanarRef planar = PlanarRef(probes.planar);
+    const uvec2 size = planarSize(view);
+    const uint count = size.x * size.y;
+    const vec2 at = clamp(uv, vec2(0.0), vec2(1.0)) * vec2(size) - 0.5;
+    const ivec2 low = ivec2(floor(at));
+    const vec2 part = at - vec2(low);
+    vec4 sum = vec4(0.0);
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const ivec2 t = clamp(low + ivec2(k & 1u, k >> 1), ivec2(0), ivec2(size) - 1);
+        const float weight = ((k & 1u) != 0u ? part.x : 1.0 - part.x) * ((k >> 1) != 0u ? part.y : 1.0 - part.y);
+        const uint i = uint(t.y) * size.x + uint(t.x);
+        if (uintBitsToFloat(planar.words[i + 2u * count]) > 0.0)
+        {
+            sum += weight * vec4(unpackHalf2x16(planar.words[i]), unpackHalf2x16(planar.words[i + count]).x, 1.0);
+        }
+    }
+    sum.rgb /= max(ExposureRef(view.exposure).exposure, 1e-20);
+    return sum;
+}
+
 void main()
 {
     ViewRef view = ViewRef(push.view);
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (push.phase == WATER_PHASE_REFLECTION)
+    {
+        lightReflection(view, uvec2(pixel));
+        return;
+    }
     if (push.phase >= 2u)
     {
         if (pixel.x < RIPPLE_SIZE && pixel.y < RIPPLE_SIZE)
@@ -458,13 +537,32 @@ void main()
     // the horizon the reflection is the sky's own.
     const float probeShare = smoothstep(0.02, 0.12, reflected.z);
     const vec3 fallback = mix(ambient, sky, gloss);
+    vec3 reflectedLight;
+    ProbesRef probesNow = ProbesRef(view.probes);
+    if (probesNow.planar != 0ul && abs(height - probesNow.gridOrigin.w) < 0.01)
+    {
+        // The planar reflection (W2), where the waves' reflected ray lands in it: its
+        // direction mirrored is a main view ray, and the shift from this pixel's own ray is the
+        // waves' distortion. Where it holds nothing it is the sky: the probes would show again
+        // what it already shows, blurred and in the wrong place.
+        const vec4 waved = view.viewProjection * vec4(reflected.xy, -reflected.z, 0.0);
+        const vec4 flat_ = view.viewProjection * vec4(direction, 0.0);
+        vec2 shift = waved.w > 1e-6 && flat_.w > 1e-6 ? (waved.xy / waved.w - flat_.xy / flat_.w) * (0.5 * PLANAR_SHIFT_SCALE) : vec2(0.0);
+        shift *= min(1.0, PLANAR_SHIFT_MAX / max(length(shift), 1e-6));
+        const vec4 planar = planarReflection(view, uv + shift);
+        reflectedLight = planar.rgb + fallback * (1.0 - planar.a);
+    }
+    else
+    {
+        reflectedLight = mix(fallback, probeReflection(reflected, gloss, fallback), probeShare);
+    }
 #ifdef ASR_WATER_CLASSIC
-    const vec3 radiance = mix(fallback, probeReflection(reflected, gloss, fallback), probeShare) * df2.y;
+    const vec3 radiance = reflectedLight * df2.y;
     const float reflectShare = min(1.0, df2.x);
 #else
     // Sierra Water's filmFresnel (optics.js): the exact air-water Fresnel, its two
     // polarizations averaged, at the wave normal: about 2% looking down, all at grazing.
-    const vec3 radiance = mix(fallback, probeReflection(reflected, gloss, fallback), probeShare);
+    const vec3 radiance = reflectedLight;
     const float fv = clamp(dot(toCamera, normalize(waveIbl)), 0.0, 1.0);
     const float ft = sqrt(0.43722 + 0.56278 * fv * fv);
     const float frs = (fv - 1.333 * ft) / (fv + 1.333 * ft);

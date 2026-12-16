@@ -2184,6 +2184,11 @@ private:
         destroyTarget(mSceneColorImage);
         destroyTarget(mRefractionImage);
         destroyTarget(mRippleImage);
+        for (TargetImage& target : mPlanarTargets)
+        {
+            destroyTarget(target);
+        }
+        destroyBufferObject(mPlanarWork, MemoryCategory::RenderTargets);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
@@ -2208,6 +2213,7 @@ private:
             !createTarget(mRefractionImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "water refraction") ||
             !createTarget(mRippleImage, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           VK_IMAGE_ASPECT_COLOR_BIT, 16, "water ripples", { RIPPLE_SIZE, RIPPLE_SIZE }, 2) ||
+            !createPlanarTargets() ||
             !createTarget(mBloomImage, COLOR_FORMAT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 8, "bloom atlas",
                           { bloomAtlasWidth(mSceneExtent.width), bloomAtlasHeight(mSceneExtent.height) }) ||
             !createTarget(mSelectionMask, SELECTION_MASK_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "selection mask") ||
@@ -2231,6 +2237,107 @@ private:
             return false;
         }
         return true;
+    }
+
+    // The water's planar reflection (asrProbes.glsl's PlanarRef): the probes' capture targets at
+    // half the screen's size, copied into one buffer the water's light and shading read.
+    VkExtent2D planarExtent() const
+    {
+        return { (mSceneExtent.width + 1) / 2, (mSceneExtent.height + 1) / 2 };
+    }
+
+    bool createPlanarTargets()
+    {
+        static constexpr VkFormat formats[PROBE_PLANES + 1] = { VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_SFLOAT, DEPTH_FORMAT };
+        const VkExtent2D extent = planarExtent();
+        for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
+        {
+            const bool depth = i == PROBE_PLANES;
+            if (!createTarget(mPlanarTargets[i], formats[i], depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                              depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 4, "water reflection", extent))
+            {
+                return false;
+            }
+        }
+        return createBufferObject(mPlanarWork, uint64_t(extent.width) * extent.height * 4 * PROBE_PLANES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  "water reflection", MemoryCategory::RenderTargets, true);
+    }
+
+    // The planar reflection's cull, draw and copy (W2), then its light: before the water's
+    // phases, which read it.
+    void drawPlanarReflection(VkCommandBuffer commands, const VkDescriptorSet sets[2])
+    {
+        constexpr VkAccessFlags2 storage = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        const VkExtent2D extent = planarExtent();
+        // The probes' work list, which their pass is done with.
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        vkCmdFillBuffer(commands, mProbeWork.buffer, 0, PROBE_HARMONICS, 0);
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mProbeCullPipeline);
+        mScenePush.phase = PROBE_CULL_PLANAR;
+        pushScene(commands);
+        vkCmdDispatch(commands, (mSceneInstanceEnd + 63) / 64, 1, 1);
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                      VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+
+        VkRenderingAttachmentInfo attachments[PROBE_PLANES + 1];
+        for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
+        {
+            const bool depth = i == PROBE_PLANES;
+            VkImageMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            barrier.srcStageMask = barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; // what was there is not kept
+            barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = mPlanarTargets[i].image;
+            barrier.subresourceRange = { VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, 1 };
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(commands, &dependency);
+            attachments[i] = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+            attachments[i].imageView = mPlanarTargets[i].view;
+            attachments[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; // to 0: nothing there, the far depth
+            attachments[i].storeOp = depth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        VkRenderingInfo rendering{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+        rendering.renderArea = { { 0, 0 }, extent };
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = PROBE_PLANES;
+        rendering.pColorAttachments = attachments;
+        rendering.pDepthAttachment = &attachments[PROBE_PLANES];
+        vkCmdBeginRendering(commands, &rendering);
+        const VkViewport viewport{ 0.f, 0.f, float(extent.width), float(extent.height), 0.f, 1.f };
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+        vkCmdSetScissor(commands, 0, 1, &rendering.renderArea);
+        vkCmdSetCullMode(commands, VK_CULL_MODE_NONE);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mProbePipeline);
+        vkCmdDrawIndirect(commands, mProbeWork.buffer, 0, 1, sizeof(GpuDrawArguments));
+        vkCmdEndRendering(commands);
+
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                      VK_ACCESS_2_TRANSFER_READ_BIT);
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT); // last frame's reads
+        for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+        {
+            VkBufferImageCopy region{};
+            region.bufferOffset = uint64_t(extent.width) * extent.height * 4 * i;
+            region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            region.imageExtent = { extent.width, extent.height, 1 };
+            vkCmdCopyImageToBuffer(commands, mPlanarTargets[i].image, VK_IMAGE_LAYOUT_GENERAL, mPlanarWork.buffer, 1, &region);
+        }
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
+        mScenePush.phase = WATER_PHASE_REFLECTION;
+        pushScene(commands);
+        vkCmdDispatch(commands, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     }
 
     // Set 1: the screen's targets, the sky's tables and the shadow maps.
@@ -3223,6 +3330,11 @@ private:
         destroyTarget(mSceneColorImage);
         destroyTarget(mRefractionImage);
         destroyTarget(mRippleImage);
+        for (TargetImage& target : mPlanarTargets)
+        {
+            destroyTarget(target);
+        }
+        destroyBufferObject(mPlanarWork, MemoryCategory::RenderTargets);
         destroyTarget(mBloomImage);
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
@@ -4731,7 +4843,14 @@ private:
         view.shadowReach = mInstanceLods.address + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = mContactShadows.address;
         mSceneStore.probes().setLimits(mRecordSky.probeCount, mRecordSky.probeAutomatic);
-        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, mProbeWork.address, *static_cast<GpuProbes*>(mProbeViews[slot].mapped));
+        GpuProbes& probesOut = *static_cast<GpuProbes*>(mProbeViews[slot].mapped);
+        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, mProbeWork.address, probesOut);
+        // The water's planar reflection: water in view, the camera above the plane of its region.
+        const float plane = mRecordSky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2];
+        mPlanarOn = mPlanarWork.buffer != VK_NULL_HANDLE && mRecordCamera->position[2] > plane + 0.05f &&
+                    waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
+        probesOut.gridOrigin[3] = plane;
+        probesOut.planar = mPlanarOn ? mPlanarWork.address : 0;
         vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
         address.buffer = mProbeViews[slot].buffer;
         view.probes = vkGetBufferDeviceAddress(mDevice, &address);
@@ -5189,6 +5308,10 @@ private:
         mRipplesCleared = false;
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        if (mPlanarOn)
+        {
+            drawPlanarReflection(commands, sets);
+        }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
         // The ripple steps, each after the last (the first after the previous frame's shading).
         for (uint32_t step = 0; step < mRippleSteps; ++step)
@@ -6316,6 +6439,9 @@ private:
     uint32_t mWaterExclusionTriangles = 0; // this frame's
     TargetImage mRefractionImage; // the lit image before the water, which it refracts
     TargetImage mRippleImage;     // asrWater.glsl's ripple grid, two layers, kept across frames (cleared when made)
+    TargetImage mPlanarTargets[PROBE_PLANES + 1]; // the water's planar reflection being drawn: the probes' planes, then depth
+    GpuBuffer mPlanarWork;        // its planes, copied for the water's light and shading (PlanarRef)
+    bool mPlanarOn = false;       // drawn this frame
     RippleClock mRippleClock;
     bool mWaterVisible = false; // waterInView() this frame
     uint32_t mRippleSteps = 0;    // this frame's, from advanceRipples()

@@ -45,6 +45,8 @@ constexpr uint64_t PROBE_PLANE_BYTES = 6 * uint64_t(PROBE_FACE) * PROBE_FACE * 4
 constexpr uint32_t PROBE_SHADOW_MAPS = 2;   // the sun's and the moon's, one pair for all probes
 constexpr uint32_t PROBE_SHADOW_SIZE = 384; // texels across, 4 bytes each
 constexpr uint32_t PROBE_CULL_SHADOWS = 1;  // the cull's and draw's push.phase for them; 0 is the capture
+constexpr uint32_t PROBE_CULL_PLANAR = 2;   // and for the water's planar reflection (asrProbes.glsl)
+constexpr uint32_t WATER_PHASE_REFLECTION = 0x100; // asrWater.glsl's push.phase lighting it
 constexpr uint64_t PROBE_SHADOW_BYTES = uint64_t(PROBE_SHADOW_SIZE) * PROBE_SHADOW_SIZE * 4;
 constexpr uint64_t PROBE_SHADOWS = PROBE_SURFACES + PROBE_SLOTS * PROBE_PLANES * PROBE_PLANE_BYTES;
 constexpr uint64_t PROBE_WORK_BYTES = PROBE_SHADOWS + PROBE_SHADOW_MAPS * PROBE_SHADOW_BYTES;
@@ -56,10 +58,10 @@ inline uint64_t probePlaneOffset(uint32_t slot, uint32_t plane)
 // What the shaders find the probes through, written each frame: ProbesRef.
 struct GpuProbes
 {
-    float gridOrigin[4];
+    float gridOrigin[4]; // [3]: the water's planar reflection's plane height
     float capture[4]; // where the probe being captured stands
     uint64_t work;    // the work buffer: draw arguments, harmonics, cluster list, captured surfaces
-    uint64_t unused;
+    uint64_t planar;  // the water's planar reflection this frame (asrProbes.glsl's PlanarRef), 0 without one
     float positions[PROBE_SLOTS][4];
     float volumes[PROBE_SLOTS][4][4];       // manual probes: three rows taking the world to the unit cube or sphere, then PROBE_SPHERE or PROBE_BOX, its ambient's scale, its radius
     uint32_t manual[PROBE_GRID_CELLS][2];   // a bit per slot whose manual probe reaches the cell

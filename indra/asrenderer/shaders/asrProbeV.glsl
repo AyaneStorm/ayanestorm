@@ -1,7 +1,8 @@
 /**
  * asrProbeV.glsl
  * A probe's capture: asrProbeCullC.glsl's clusters, each entry on its cube face's layer. Or
- * its shadow maps (push.phase PROBE_CULL_SHADOWS), a layer each.
+ * its shadow maps (push.phase PROBE_CULL_SHADOWS), a layer each. Or the water's planar
+ * reflection (PROBE_CULL_PLANAR), one layer.
  */
 #version 460
 #extension GL_GOOGLE_include_directive : require
@@ -15,6 +16,7 @@ layout(location = 2) out vec3 vary_fromProbe;
 layout(location = 3) flat out uint vary_material;
 layout(location = 4) out vec2 vary_region; // terrain: region metres
 layout(location = 5) flat out uint vary_masked;
+layout(location = 6) out float vary_above; // planar reflection: metres above the water
 
 void main()
 {
@@ -32,6 +34,7 @@ void main()
     vary_material = instance.material;
     vary_masked = (instance.flags & INSTANCE_MASKED) != 0u ? 1u : 0u; // only masked faces test alpha, as on screen
     vary_region = vec2(0.0);
+    vary_above = 1.0;
     if (triangle >= cluster.triangles)
     {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
@@ -39,7 +42,12 @@ void main()
     }
     const uint vertex = clusterIndex(cluster.indices, uint(gl_VertexIndex));
     const vec3 packed = packedPosition(cluster.positions, vertex);
-    vary_fromProbe = transformPoint(instance.rows, packed) - probes.capture.xyz;
+    const bool planar = push.phase == PROBE_CULL_PLANAR;
+    const float height = probes.gridOrigin.w;
+    ViewRef view = ViewRef(push.view);
+    const vec3 eye = planar ? planarEye(view, height) : probes.capture.xyz;
+    const vec3 world = transformPoint(instance.rows, packed);
+    vary_fromProbe = world - eye;
     const bool shadows = push.phase == PROBE_CULL_SHADOWS; // cast from both sides
     if (!shadows && (instance.flags & INSTANCE_DOUBLE_SIDED) == 0u)
     {
@@ -49,7 +57,7 @@ void main()
         for (uint i = 0u; i < 3u; ++i)
         {
             const uint corner = clusterIndex(cluster.indices, triangle * 3u + i);
-            corners[i] = transformPoint(instance.rows, packedPosition(cluster.positions, corner)) - probes.capture.xyz;
+            corners[i] = transformPoint(instance.rows, packedPosition(cluster.positions, corner)) - eye;
         }
         const float turned = (instance.flags & INSTANCE_FLIPPED) != 0u ? -1.0 : 1.0; // a mirrored instance
         if (turned * dot(cross(corners[1] - corners[0], corners[2] - corners[0]), corners[0]) >= 0.0)
@@ -61,6 +69,14 @@ void main()
     if (shadows)
     {
         gl_Position = vec4(probeShadowPlace(probeShadowLight(face), vary_fromProbe), 1.0);
+    }
+    else if (planar)
+    {
+        // The point mirrored by the water, seen by the main view: it lands where the water
+        // showing it is. What is under the water is cut by the fragment.
+        const vec3 relative = vec3(world.xy - view.camera.xy, 2.0 * height - world.z - view.camera.z);
+        gl_Position = view.viewProjection * vec4(relative, 0.0) + view.viewProjection * vec4(view.camera.xyz, 1.0);
+        vary_above = world.z - height;
     }
     else
     {

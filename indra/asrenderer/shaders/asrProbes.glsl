@@ -29,10 +29,10 @@ const float PROBE_BOX = 2.0;
 // GpuProbes
 layout(buffer_reference, std430) readonly buffer ProbesRef
 {
-    vec4 gridOrigin;
+    vec4 gridOrigin;    // w: the planar reflection's water height
     vec4 capture;       // xyz: where the probe being captured stands; w: its near clip
     uint64_t work;      // ProbeWorkRef
-    uint64_t unused;
+    uint64_t planar;    // PlanarRef: the water's planar reflection this frame, 0 without one
     vec4 positions[PROBE_SLOTS];
     vec4 volumes[PROBE_SLOTS * 4u]; // manual probes: rows taking the world to the unit cube or sphere, then PROBE_SPHERE or PROBE_BOX, its ambient's scale, its radius
     uvec2 manual[16 * 16 * 8];      // a bit per slot whose manual probe reaches the cell
@@ -50,6 +50,28 @@ layout(buffer_reference, std430) buffer ProbeWorkRef
     uvec2 list[PROBE_LIST]; // instance, its face at SHADOW_VIEW_SHIFT; cluster
     uint surfaces[];        // [slot][plane][face][y][x]: color (a: the sun's and moon's light reaching it, 4 bits each), normal (a: emissive), distance (0: nothing there)
 };
+
+// The water's planar reflection (doc/ayanestorm-new-renderer-water-planar.md): the main view
+// mirrored by the water plane, drawn by the probes' passes at half the screen's size. Its
+// planes, a word per texel each: color then normal (asrProbeF.glsl; once lit, the light as two
+// half float pairs, exposed), then the distance from the mirrored eye (0: nothing there).
+layout(buffer_reference, std430) buffer PlanarRef
+{
+    uint words[];
+};
+
+const uint PROBE_CULL_PLANAR = 2u; // push.phase of the cull and the draw: the planar reflection
+
+uvec2 planarSize(ViewRef view)
+{
+    return (uvec2(view.pixelSize.xy) + 1u) / 2u;
+}
+
+// The mirrored eye: the camera under the water plane.
+vec3 planarEye(ViewRef view, float height)
+{
+    return vec3(view.camera.xy, 2.0 * height - view.camera.z);
+}
 
 vec3 probeAxis(uint i)
 {

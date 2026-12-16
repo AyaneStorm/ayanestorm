@@ -18,6 +18,7 @@ layout(location = 2) in vec3 vary_fromProbe;
 layout(location = 3) flat in uint vary_material;
 layout(location = 4) in vec2 vary_region;
 layout(location = 5) flat in uint vary_masked;
+layout(location = 6) in float vary_above; // the planar reflection cuts what is under the water
 layout(location = 0) out vec4 frag_color;
 layout(location = 1) out vec4 frag_normal;
 layout(location = 2) out float frag_distance;
@@ -33,6 +34,10 @@ void main()
     const vec2 uvDy = dFdy(vary_uv);
     const vec2 regionDx = dFdx(vary_region);
     const vec2 regionDy = dFdy(vary_region);
+    if (vary_above < 0.0) // after the derivatives, which its neighbours need
+    {
+        discard;
+    }
     const Material material = MaterialsRef(push.materials).items[vary_material];
     vec4 color;
     float emissive = 0.0;

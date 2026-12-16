@@ -2154,6 +2154,32 @@ private:
             mRetiredBuffers.push_back({ mResolveTiles, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
         }
         mResolveTiles = createSceneBuffer(resolveTilesBytes(width, height), MemoryCategory::RenderTargets, "resolve tiles", true);
+        // The water's planar reflection (asrProbes.glsl's PlanarRef): the probes' capture
+        // targets at half the screen's size, copied into one buffer the water reads.
+        {
+            static const MTLPixelFormat formats[PROBE_PLANES + 1] = { MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatR32Float,
+                                                                      MTLPixelFormatDepth32Float };
+            mPlanarWidth = (width + 1) / 2;
+            mPlanarHeight = (height + 1) / 2;
+            for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
+            {
+                // Arrays of one: the probes' vertex shader picks a layer.
+                const uint64_t bytes = uint64_t(mPlanarWidth) * mPlanarHeight * 4;
+                mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets, bytes);
+                mSceneTargetBytes += bytes;
+                MTLTextureDescriptor* target = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[i] width:mPlanarWidth height:mPlanarHeight mipmapped:NO];
+                target.textureType = MTLTextureType2DArray;
+                target.arrayLength = 1;
+                target.storageMode = MTLStorageModePrivate;
+                target.usage = MTLTextureUsageRenderTarget;
+                mPlanarTargets[i] = [mDevice newTextureWithDescriptor:target];
+            }
+            if (mPlanarWork)
+            {
+                mRetiredBuffers.push_back({ mPlanarWork, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
+            }
+            mPlanarWork = createSceneBuffer(uint64_t(mPlanarWidth) * mPlanarHeight * 4 * PROBE_PLANES, MemoryCategory::RenderTargets, "water reflection", true);
+        }
         if (mLightMasks)
         {
             mRetiredBuffers.push_back({ mLightMasks, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
@@ -2332,7 +2358,14 @@ private:
         view.shadowReach = view.instanceLods + 2 * uint64_t(mInstanceWords) * sizeof(uint32_t);
         view.contactShadows = addressOf(mContactShadows);
         mSceneStore.probes().setLimits(mRecordSky.probeCount, mRecordSky.probeAutomatic);
-        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, addressOf(mProbeWork), *static_cast<GpuProbes*>(mProbeViews[slot].contents));
+        GpuProbes& probesOut = *static_cast<GpuProbes*>(mProbeViews[slot].contents);
+        mProbeFrame = mSceneStore.probes().prepare(mRecordCamera->position, mRecordSky.sunDirection, mRecordSky.moonDirection, addressOf(mProbeWork), probesOut);
+        // The water's planar reflection: water in view, the camera above the plane of its region.
+        const float plane = mRecordSky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2];
+        mPlanarOn = mPlanarWork != nil && mRecordCamera->position[2] > plane + 0.05f &&
+                    waterInView(mRecordSky, mRecordCamera->position, mRecordCamera->viewRows, mRecordCamera->focal);
+        probesOut.gridOrigin[3] = plane;
+        probesOut.planar = mPlanarOn ? addressOf(mPlanarWork) : 0;
         view.probes = addressOf(mProbeViews[slot]);
         // Projector shadows from RenderShadowDetail 2, as OpenGL's.
         const bool localShadows = mShadowCascades != 0 && mShadowDetail >= 2;
@@ -2828,6 +2861,64 @@ private:
         return true;
     }
 
+    // The water's planar reflection (W2): the probes' cull, draw and copy, from the main view
+    // mirrored by the water plane, into the buffer the water's light phase reads.
+    void drawPlanarReflection()
+    {
+        id<MTLBlitCommandEncoder> clear = [mRecordCommands blitCommandEncoder];
+        [clear waitForFence:mSceneFence];
+        [clear fillBuffer:mProbeWork range:NSMakeRange(0, PROBE_HARMONICS) value:0];
+        [clear updateFence:mSceneFence];
+        [clear endEncoding];
+
+        mScenePush.phase = PROBE_CULL_PLANAR;
+        id<MTLComputeCommandEncoder> cull = [mRecordCommands computeCommandEncoder];
+        [cull waitForFence:mSceneFence];
+        [cull setComputePipelineState:mProbeCullPipeline];
+        [cull setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [cull dispatchThreadgroups:MTLSizeMake((mSceneInstanceEnd + 63) / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [cull updateFence:mSceneFence];
+        [cull endEncoding];
+
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+        {
+            pass.colorAttachments[i].texture = mPlanarTargets[i];
+            pass.colorAttachments[i].loadAction = MTLLoadActionClear; // to 0: nothing there
+            pass.colorAttachments[i].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+        }
+        pass.depthAttachment.texture = mPlanarTargets[PROBE_PLANES];
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.clearDepth = 0.0;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.renderTargetArrayLength = 1;
+        id<MTLRenderCommandEncoder> draw = [mRecordCommands renderCommandEncoderWithDescriptor:pass];
+        draw.label = @"water reflection";
+        [draw waitForFence:mSceneFence beforeStages:MTLRenderStageVertex];
+        [draw setRenderPipelineState:mProbePipeline];
+        [draw setDepthStencilState:mShadowDepthState]; // greater passes and writes: reversed depth's test too
+        [draw setCullMode:MTLCullModeNone];
+        [draw setFragmentBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [draw setFragmentBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mProbeWork indirectBufferOffset:0];
+        [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
+        [draw endEncoding];
+
+        id<MTLBlitCommandEncoder> copy = [mRecordCommands blitCommandEncoder];
+        [copy waitForFence:mSceneFence];
+        const uint64_t planeBytes = uint64_t(mPlanarWidth) * mPlanarHeight * 4;
+        for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+        {
+            [copy copyFromTexture:mPlanarTargets[i] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(mPlanarWidth, mPlanarHeight, 1) toBuffer:mPlanarWork
+                destinationOffset:planeBytes * i destinationBytesPerRow:mPlanarWidth * 4 destinationBytesPerImage:planeBytes];
+        }
+        [copy updateFence:mSceneFence];
+        [copy endEncoding];
+    }
+
     // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
     bool passWater()
     {
@@ -2848,10 +2939,22 @@ private:
             bindSkyTables(encoder);
             return encoder;
         };
+        if (mPlanarOn)
+        {
+            drawPlanarReflection();
+        }
         id<MTLComputeCommandEncoder> water = begin();
         // Metal forbids aliasing a writable texture argument even when the phase skips one access.
         [water setTexture:mRefractionTarget atIndex:28];
         [water setTexture:mRefractionDummy atIndex:29];
+        if (mPlanarOn)
+        {
+            // The planar reflection's light, before the shading reads it.
+            mScenePush.phase = WATER_PHASE_REFLECTION;
+            [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [water dispatchThreadgroups:MTLSizeMake((mPlanarWidth + 7) / 8, (mPlanarHeight + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            [water memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        }
         // The ripple steps, each after the last.
         for (uint32_t step = 0; step < mRippleSteps; ++step)
         {
@@ -4384,6 +4487,11 @@ private:
     id<MTLBuffer> mWaterExclusion[FRAMES_IN_FLIGHT]{}; // the exclusion triangles, per slot
     uint32_t mWaterExclusionTriangles = 0; // this frame's
     id<MTLTexture> mRefractionTarget = nil; // the lit image before the water, which it refracts
+    id<MTLTexture> mPlanarTargets[PROBE_PLANES + 1] = {}; // the water's planar reflection being drawn: the probes' planes, then depth
+    id<MTLBuffer> mPlanarWork = nil;      // its planes, copied for the water's light and shading (PlanarRef)
+    uint32_t mPlanarWidth = 0;
+    uint32_t mPlanarHeight = 0;
+    bool mPlanarOn = false;               // drawn this frame
     id<MTLTexture> mRefractionDummy = nil; // fills the unused refraction slot in each phase
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;

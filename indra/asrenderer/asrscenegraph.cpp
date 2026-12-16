@@ -333,9 +333,11 @@ void declareSceneGraph(FrameGraph& graph)
                              { ResultTextureFeedback, FragmentWrite | Keep } });
     // SL water (asrWaterC.glsl): the lit image copied into its own refraction image, then the
     // water shaded over it, before the blended layers. Its body does nothing without water.
-    graph.addPass("water", { { ResultSceneData, ComputeRead },
+    // First its planar reflection, through the probes' cull, draw and work list (W2).
+    graph.addPass("water", { { ResultSceneData, ComputeRead | VertexRead | FragmentRead },
                              { ResultLightTiles, ComputeRead },
-                             { ResultProbes, ComputeRead },
+                             { ResultDrawArguments, ComputeWrite | Keep }, // what its list turned away
+                             { ResultProbes, ComputeRead | ComputeWrite | Keep },
                              { ResultDepth, ComputeRead | Keep },
                              { ResultTransmittanceLut, ComputeRead },
                              { ResultSkyViewLut, ComputeRead },

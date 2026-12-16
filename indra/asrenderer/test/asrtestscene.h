@@ -1214,6 +1214,29 @@ public:
         {
             place(mSphere, rockMaterial, r[0], r[1], bedHeight(r[0], r[1]), r[2], r[2] * 0.8f, r[3], false);
         }
+        // A pier out from the shore, for the planar reflection (W2): posts from the bed up past
+        // the water, a deck over it, the last post red.
+        asr::MaterialDesc wood = rock;
+        wood.color[0] = 0.45f, wood.color[1] = 0.3f, wood.color[2] = 0.18f;
+        const uint32_t woodMaterial = mScene.addMaterial(wood);
+        asr::MaterialDesc paint = rock;
+        paint.color[0] = 0.7f, paint.color[1] = 0.05f, paint.color[2] = 0.04f;
+        const uint32_t paintMaterial = mScene.addMaterial(paint);
+        const auto beam = [this](uint32_t material, float x, float y, float low, float high, float sx, float sy)
+        {
+            for (uint32_t face = 0; face < 6; ++face)
+            {
+                place(mBoxFaces[face], material, x, y, (low + high) * 0.5f, sx, sy, high - low, false);
+            }
+        };
+        for (float x = 254.f; x <= 278.f; x += 4.f)
+        {
+            for (float y : { 0.f, 3.f })
+            {
+                beam(x == 278.f ? paintMaterial : woodMaterial, x, y, bedHeight(x, y) - 0.5f, 2.5f, 0.3f, 0.3f);
+            }
+        }
+        beam(woodMaterial, 266.f, 1.5f, 1.6f, 1.8f, 25.f, 3.4f);
     }
 
     void addPbrGrid(asr::LightSet& lights)
