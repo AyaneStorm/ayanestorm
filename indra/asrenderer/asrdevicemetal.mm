@@ -2965,6 +2965,7 @@ private:
     {
         id<MTLComputeCommandEncoder> fft = beginCompute(true, false);
         [fft setComputePipelineState:mWaterPipeline];
+        [fft setTexture:mVisibilityTarget atIndex:0];
         [fft setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         [fft setTexture:mDepthTarget atIndex:3];
         [fft setTexture:mSceneColorTarget atIndex:9];
@@ -3002,6 +3003,7 @@ private:
         id<MTLComputeCommandEncoder> gather = [mRecordCommands computeCommandEncoder];
         [gather waitForFence:mSceneFence];
         [gather setComputePipelineState:mWaterPipeline];
+        [gather setTexture:mVisibilityTarget atIndex:0];
         [gather setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         [gather setTexture:mDepthTarget atIndex:3];
         [gather setTexture:mSceneColorTarget atIndex:9];
@@ -3117,6 +3119,7 @@ private:
         {
             id<MTLComputeCommandEncoder> encoder = beginCompute(first, last);
             [encoder setComputePipelineState:mWaterPipeline];
+            [encoder setTexture:mVisibilityTarget atIndex:0];
             [encoder setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
             [encoder setTexture:mDepthTarget atIndex:3];
             [encoder setTexture:mSceneColorTarget atIndex:9];

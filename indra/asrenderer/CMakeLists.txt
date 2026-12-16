@@ -174,6 +174,10 @@ foreach(shader asrShadowFitC asrSceneCullC)
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrShadowPlace.glsl)
 endforeach()
 # The resolve's kinds share one body; the water pass uses its lighting.
+foreach(shader asrSceneClassifyC asrWaterC)
+    add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrScenePixelKind.glsl)
+endforeach()
 add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrSceneMacOITWaterF.spv APPEND
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrWaterShared.glsl)
 add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrWaterC.spv APPEND

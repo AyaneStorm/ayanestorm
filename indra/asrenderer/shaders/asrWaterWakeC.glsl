@@ -160,7 +160,8 @@ void main()
             const float stroke = 1.0 + 0.46 * sin(8.4 * time + float(i));
             const float body = exp(-r2);
             const float contact = min(draft / 0.35, 1.0) * stroke * body;
-            velocity += 0.0015 * moving * (r2 - 1.0) * contact;
+            const float stride = mix(0.5, 1.0, smoothstep(3.2, 4.5, speed));
+            velocity += 0.0015 * stride * moving * (r2 - 1.0) * contact;
             foam += 0.085 * smoothstep(3.5, 5.5, speed) * contact * (1.0 - foam);
             continue;
         }

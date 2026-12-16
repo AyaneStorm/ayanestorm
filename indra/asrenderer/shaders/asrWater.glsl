@@ -60,6 +60,7 @@ const uint WATER_SPECTRUM_SLOT = 65535u;   // asratmosphere.h: the wave spectrum
 const uint WATER_FOCUS_SLOT = 65534u;      // asratmosphere.h: the light its short band focuses
 
 #include "asrWaterShared.glsl" // the water's height, waves and medium, shared with Mac OIT
+#include "asrScenePixelKind.glsl"
 
 // How far along the ray the nearest water seen from above lies, or -1; its height.
 float waterHit(AtmosphereRef a, vec3 camera, vec3 direction, out float height)
@@ -265,6 +266,25 @@ vec4 wakeFoam(AtmosphereRef w, ivec2 pixel, vec4 wake, vec2 xy, vec2 dx, vec2 dy
     const float density = smoothstep(0.19, 0.71, islands) * smoothstep(0.027, 0.33, wake.b + 0.145 * wake.a);
     const vec3 bubbles = light * vec3(0.79, 0.87, 0.864) * (0.614 + 0.68 * film.b + 0.34 * cloud.g);
     return vec4(bubbles, density * (0.785 + 0.39 * film.g));
+}
+
+// Sierra Water's swashLine, adapted to arbitrary terrain. Move the front
+// along depth contours. The same thin film spreads farther on gentle banks.
+float shoreFoam(AtmosphereRef w, ivec2 pixel, float depth, vec2 xy, vec2 dx, vec2 dy, vec2 slope)
+{
+    if (depth >= 0.22 || w.waterFroth == WATER_NO_TEXTURE)
+        return 0.0;
+
+    const float clock = w.spectrumClock;
+    const float surge = 0.5 + 0.5 * sin(1.7 * clock + dot(xy, vec2(0.47, 0.33))
+                                      + 0.7 * sin(dot(xy, vec2(-0.74, 0.59)) - 1.1 * clock));
+    const vec2 uv = xy * 0.48 + 0.12 * slope + vec2(0.018, -0.024) * clock;
+    const vec3 grain = sampleBits(pixel, w.waterFroth, uv, dx * 0.48, dy * 0.48).rgb;
+    const float front = 0.022 + (0.046 + 0.045 * w.windStrength) * surge + 0.032 * (grain.r - 0.5);
+    const float rim = 1.0 - smoothstep(0.004, 0.026, abs(depth - front));
+    const float lace = smoothstep(0.34, 0.72, dot(grain, vec3(0.32, 0.45, 0.23)));
+    const float wash = 1.0 - smoothstep(front, front + 0.09, depth);
+    return smoothstep(0.0, 0.015, depth) * (0.20 * rim + 0.72 * wash * lace) * (0.62 + 0.38 * surge);
 }
 
 // The eye depth of the opaque surface at a pixel; 0 for the sky.
@@ -959,6 +979,24 @@ void main()
     const float veil = 1.0 - exp(-lakeLoss * min(below, 1e3));
 #endif
     vec3 refracted = through * kept + fogLight * veil + waveLight * facing;
+    // Test the original hit, before refraction shifts the bed or clamps its
+    // path to 10 cm. Skip the material lookup for open and deep water.
+    float swash = 0.0;
+    float filmCover = 1.0;
+#ifndef ASR_WATER_CLASSIC
+    const float shoreDepth = (behind - waterDepth) * es / max(along, 1e-4);
+    if (shoreDepth > 0.0 && shoreDepth < 3.0 && pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN)
+    {
+        // Let the bed show through the thin edge. Shallow scattering keeps
+        // the region's water colour and fades back to the lake optics.
+        const float shallow = 1.0 - smoothstep(0.55, 3.0, shoreDepth);
+        const float tint = shallow * smoothstep(0.0, 0.7, shoreDepth) * min(kd / 16.0, 1.0);
+        refracted += fogLight * vec3(0.32, 0.54, 0.23) * tint;
+        refracted = mix(refracted, through, 0.7 * (1.0 - smoothstep(0.0, 0.65, shoreDepth)));
+        filmCover = smoothstep(0.0, 0.055, shoreDepth);
+        swash = shoreFoam(w, pixel, shoreDepth, point.xy, xyDx, xyDy, wavef.xy);
+    }
+#endif
     const vec4 froth = wakeFoam(w, pixel, wake, point.xy, xyDx, xyDy, wavef.xy, direction,
                                 below, irradiance / ATMOSPHERE_PI, refracted);
     const float foam = froth.a;
@@ -1098,6 +1136,8 @@ void main()
     }
 
     vec3 shown = mix(refracted, radiance, reflectShare) + glints;
+    shown = mix(through, shown, filmCover);
+    shown = mix(shown, irradiance * (vec3(0.82, 0.88, 0.86) / ATMOSPHERE_PI), swash);
     // Opaque bubbles replace the transmitted and reflected light with diffuse white.
     shown = mix(shown, froth.rgb, foam);
     shown = applyAerial(atmosphere, shown, uv, dist);

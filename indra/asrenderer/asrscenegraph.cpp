@@ -360,6 +360,7 @@ void declareSceneGraph(FrameGraph& graph)
     // The refraction copy includes the far layers. The near layers go over the water.
     // First its planar reflection, through the probes' cull, draw and work list (W2).
     graph.addPass("water", { { ResultSceneData, ComputeRead | VertexRead | FragmentRead },
+                             { ResultVisibility, ComputeRead },
                              { ResultWaterWake, ComputeRead },
                              { ResultWaterSpectrum, ComputeRead },
                              { ResultLightTiles, ComputeRead },

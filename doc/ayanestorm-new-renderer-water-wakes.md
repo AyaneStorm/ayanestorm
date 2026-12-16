@@ -40,7 +40,9 @@ caches a 32 × 32 terrain depth patch at 2 m intervals near shore. Hull dimensio
 and trim come from the seat root, with the longer local horizontal axis taken
 as forward. Linked boats with a small or reversed root may need adjustment.
 The round avatar source approximates strokes with periodic displacement and
-starts at 0.01 m/s. Avatar foam ramps from zero at 3.5 m/s to full strength
+starts at 0.01 m/s. Avatar displacement is halved through 3.2 m/s and
+ramps back to the original running strength at 4.5 m/s.
+Avatar foam ramps from zero at 3.5 m/s to full strength
 at 5.5 m/s of horizontal speed. These are tuning values. The walk speed
 documented in llvieweraudio.cpp is 3.2 m/s. Only hulls inject submerged air.
 
