@@ -30,7 +30,9 @@ WHO OWNS WHAT
 - Third-party code keeps the copyright and license stated in its own files
   and in doc/ (for example, code taken from the MIT-licensed
   UnrealEngineSkyAtmosphere sample by Sebastien Hillaire keeps its MIT
-  notice in the files that use it).
+  notice in the files that use it, and the water shading adapted from the
+  MIT-licensed Sierra Water by Rehan and the Sierra Water contributors keeps
+  its MIT notice in indra/asrenderer/shaders/asrWater.glsl).
 
 Each source file's own header states its copyright holders and license. If
 you redistribute this code, modified or not, the license requires you to keep

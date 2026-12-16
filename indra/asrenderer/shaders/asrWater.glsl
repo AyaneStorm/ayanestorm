@@ -11,6 +11,27 @@
  * offset by scale_above with its shore fade and depth test, and waterFogF.glsl's fog over what
  * is seen through the water. The fog's colour is lit by the sky and sun above the water, so
  * night water darkens; reflections are the probes and the sky until planar ones (batch W2).
+ *
+ * The default (non-classic) shading is adapted from Sierra Water by Rehan and the Sierra Water
+ * contributors (https://patch.gg/rehan/sierra-water), with thanks for their fine work: the
+ * per-colour measured loss through the water and the sun's loss down to the bed
+ * (lake-optics.js, here scaled by the EEP fog density), and the exact air-water Fresnel
+ * (filmFresnel, optics.js). Its licence:
+ *
+ * MIT License. Copyright (c) 2026 Rehan and Sierra Water contributors
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this
+ * software and associated documentation files (the 'Software'), to deal in the Software
+ * without restriction, including without limitation the rights to use, copy, modify, merge,
+ * publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+ * to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or
+ * substantial portions of the Software.
+ * THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+ * PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+ * FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
  */
 layout(set = 1, binding = 28, rgba16f) uniform writeonly image2D refractionCopy;
 layout(set = 1, binding = 29) uniform texture2D refractionImage;
@@ -359,7 +380,20 @@ void main()
     const float below = seenDepth > 0.0 ? max((seenDepth - waterDepth) / max(along, 1e-4), 0.1) : 1e6;
     const float t2 = kd + ks * es;
     const float inScatter = pow(min(-kd / t2 * (pow(0.98, t2 * below) - 1.0), 1.0), 1.0 / 1.7);
-    const float kept = pow(0.98, below * kd);
+    // Light kept along the path, per colour (Sierra Water, MIT, lake-optics.js): measured
+    // absorption plus beam loss, red lost about twice as fast as green and blue, shaped to
+    // the EEP density's mean loss (0.98^kd a metre: kd = 16 is near the measured lake). The
+    // sunlight reaching the bed loses its absorption on the way down as well.
+    const vec3 lakeShape = vec3(1.467, 0.787, 0.748);
+    const vec3 lakeAbsorbShape = vec3(0.844, 0.164, 0.125);
+    const float lakeLoss = kd * 0.0202;
+    const float sunDownCos = sqrt(max(1.0 - (1.0 - e.sunDirection.z * e.sunDirection.z) / (1.333 * 1.333), 0.04));
+    const float bedDepth = min(below, 1e3) * es;
+#ifdef ASR_WATER_CLASSIC
+    const vec3 kept = vec3(pow(0.98, below * kd)); // classic EEP mode: waterFogF.glsl exactly
+#else
+    const vec3 kept = exp(-lakeLoss * (lakeShape * below + lakeAbsorbShape * bedDepth / sunDownCos));
+#endif
     const vec3 fogLight = w.waterFog.rgb * irradiance * (1.0 / ATMOSPHERE_PI);
     // Light through the waves: a wave side tilted toward the eye is thin water lit through,
     // brighter in the fog's colour, and most against the sun; the troughs between stay dark.
@@ -367,7 +401,13 @@ void main()
     const float facing = clamp(dot(wavef.xy, normalize(toCamera.xy + vec2(1e-6))) * WAVE_SCATTER_SLOPE, 0.0, 1.0);
     const float againstSun = pow(max(0.0, dot(e.sunDirection, -toCamera)), 4.0);
     const vec3 waveLight = w.waterFog.rgb * (e.sunLight * shadow.x * againstSun * WAVE_SCATTER_SUN + irradiance * WAVE_SCATTER_SKY) * (1.0 / ATMOSPHERE_PI);
-    const vec3 refracted = through * kept + fogLight * inScatter + waveLight * facing;
+#ifdef ASR_WATER_CLASSIC
+    const float veil = inScatter;
+#else
+    // Sierra Water: only the trip to the eye adds a veil, as the light lost along it.
+    const float veil = 1.0 - exp(-lakeLoss * min(below, 1e3));
+#endif
+    const vec3 refracted = through * kept + fogLight * veil + waveLight * facing;
 
     // The reflection: probes and the sky at the waves' angle, as blurred as blur_multiplier.
     const float gloss = clamp(1.0 - w.waterShade.w, 0.0, 1.0);
@@ -382,7 +422,19 @@ void main()
     // the horizon the reflection is the sky's own.
     const float probeShare = smoothstep(0.02, 0.12, reflected.z);
     const vec3 fallback = mix(ambient, sky, gloss);
+#ifdef ASR_WATER_CLASSIC
     const vec3 radiance = mix(fallback, probeReflection(reflected, gloss, fallback), probeShare) * df2.y;
+    const float reflectShare = min(1.0, df2.x);
+#else
+    // Sierra Water's filmFresnel (optics.js): the exact air-water Fresnel, its two
+    // polarizations averaged, at the wave normal: about 2% looking down, all at grazing.
+    const vec3 radiance = mix(fallback, probeReflection(reflected, gloss, fallback), probeShare);
+    const float fv = clamp(dot(toCamera, normalize(waveIbl)), 0.0, 1.0);
+    const float ft = sqrt(0.43722 + 0.56278 * fv * fv);
+    const float frs = (fv - 1.333 * ft) / (fv + 1.333 * ft);
+    const float frp = (ft - 1.333 * fv) / (ft + 1.333 * fv);
+    const float reflectShare = 0.5 * (frs * frs + frp * frp);
+#endif
 
     // The sun's and moon's glints, as pbrPunctual() on a metal of white colour; held to 10
     // times the light, as its clamp. Not flattened with distance as OpenGL's (that narrowed
@@ -452,7 +504,7 @@ void main()
         glints += localLights(s, toCamera, true);
     }
 
-    vec3 shown = mix(refracted, radiance, min(1.0, df2.x)) + glints;
+    vec3 shown = mix(refracted, radiance, reflectShare) + glints;
     shown = applyAerial(atmosphere, shown, uv, dist);
     imageStore(sceneColor, pixel, vec4(min(shown * exposure, vec3(60000.0)), 0.0));
 }

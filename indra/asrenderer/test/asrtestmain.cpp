@@ -43,7 +43,8 @@
  *                   [--deny-selection]  --overlay with the budget full for 3 s
  *                   [--capture-linear FILE] with --screenshot: scene colour before tone mapping, as a PFM
  *                   [--projector-aspect K] --projector images K times as wide as tall
- *                   [--pbr-grid]        material spheres under a point light and a projector: use its --camera, at night
+ *                   [--lake]             a sloping sand bed with rocks at x 250-410: use --water 0
+ *                   [--pbr-grid]       material spheres under a point light and a projector: use its --camera, at night
  *                   [--validate]         turn on the Vulkan validation layers
  *                   [--vsync]            wait for the display
  *                   [--shaders DIR]      compiled shader folder
@@ -140,7 +141,8 @@ int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera 
 uint32_t sLightCrowd = 0;  // --light-crowd N: N local lights around the start (TestCity)
 std::vector<float> sProjectors; // --projector X Y Z, repeatable: downward projectors there
 float sProjectorAspect = 1.f;   // --projector-aspect K: their image K times as wide as tall (projector audit)
-bool sPbrGrid = false;         // --pbr-grid: material spheres under a point light and a projector (PBR audit)
+bool sLake = false;      // --lake: a sloping sand bed with rocks at x 250-410, for --water 0
+bool sPbrGrid = false;        // --pbr-grid: material spheres under a point light and a projector (PBR audit)
 bool sContactTest = false; // --contact-test: small things on a platform 200 m up (TestCity)
 bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
 std::string sCloseupBody;  // the body OBJ (MakeHuman base mesh, e.g. anny/src/anny/data/mpfb2/3dobjs/base.obj)
@@ -3825,7 +3827,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
     };
     if (drawScene)
     {
-        city = std::make_unique<asrtest::TestCity>(device->scene(), device->textures(), street, sContactTest);
+        city = std::make_unique<asrtest::TestCity>(device->scene(), device->textures(), street, sContactTest, sLake);
         if (sManualProbe != 0)
         {
             asr::ProbeVolume probe;
@@ -4361,6 +4363,10 @@ int main(int argc, char** argv)
         else if (arg == "--scene")
         {
             drawScene = true;
+        }
+        else if (arg == "--lake")
+        {
+            sLake = true;
         }
         else if (arg == "--street")
         {

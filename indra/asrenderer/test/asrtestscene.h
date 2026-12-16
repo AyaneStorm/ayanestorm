@@ -468,7 +468,7 @@ namespace asrtest
 class TestCity
 {
 public:
-    TestCity(asr::SceneQueue& scene, asr::TextureQueue& textures, bool street, bool contactTest = false) : mScene(scene), mStreet(street), mContactTest(contactTest)
+    TestCity(asr::SceneQueue& scene, asr::TextureQueue& textures, bool street, bool contactTest = false, bool lake = false) : mScene(scene), mStreet(street), mContactTest(contactTest)
     {
         for (int axis = 0; axis < 3; ++axis)
         {
@@ -554,6 +554,11 @@ public:
             mMaterials[i] = scene.addMaterial(material);
         }
 
+        if (lake)
+        {
+            addLake(textures); // --lake: the water scene alone, no city
+            return;
+        }
         // The ground.
         place(mBoxFaces[4], mMaterials[0], 0.f, 0.f, 0.f, EXTENT * 2.2f, EXTENT * 2.2f, 1.f, false);
         addHills(scene, textures);
@@ -1097,6 +1102,108 @@ public:
     // bottom) by columns roughness 0.02, 0.2, 0.6, 1, then a row of legacy matte, legacy
     // glossy, masked PBR and blended PBR (metallic 0, roughness 0.2, alpha 0.5). Fills lights;
     // prints the camera to pass with --camera. Use at night: --sun-elevation -10.
+    // --lake: a sand bed past the city's ground, for water at height 0: a beach 1.5 m above it
+    // at x = 250, down to 10 m deep at x = 370, small sand ripples, rocks at several depths.
+    // SL terrain (classic layers by height, as addHills): a land strip 3 m above the water at
+    // x = 250, the waterline near x = 266, down to 10 m deep at x = 410.
+    static float lakeHeight(float x, float y)
+    {
+        const float d = std::min(std::max((x - 250.f) / 160.f, 0.f), 1.f);
+        return 3.f - 13.f * std::pow(d, 0.6f) + 0.15f * std::sin(x * 0.9f + std::sin(y * 0.3f)) + 0.8f * std::sin(y * 0.05f) * d;
+    }
+
+    void addLake(asr::TextureQueue& mTextures)
+    {
+        constexpr uint32_t PATCHES = 10, SIZE = 8;
+        constexpr float SPACING = 2.f; // SL's region height spacing
+        constexpr float WIDTH = PATCHES * SIZE * SPACING;
+        const float origin[3] = { 250.f, -WIDTH * 0.5f, 0.f };
+
+        // Layers by height as SL's classic terrain: 0 sand under and at the water, 1 dirt,
+        // 2 grass, 3 rock. Flat colours until SL ground textures are given.
+        const uint32_t layerColours[4] = { 0xFF5C88A8u, 0xFF3A5870u, 0xFF2E6A48u, 0xFF6A6A70u }; // ABGR
+        asr::TerrainDesc terrain;
+        for (uint32_t i = 0; i < asr::TERRAIN_LAYERS; ++i)
+        {
+            terrain.layers[i].texture = asr::uiTextureBits(checker(mTextures, 20 + i, 128, layerColours[i]), asr::UISampler::LinearWrap);
+            terrain.layers[i].uvRow0[0] = 1.f / 12.f; // RenderTerrainScale
+            terrain.layers[i].uvRow1[1] = 1.f / 12.f;
+        }
+        terrain.ramp = asr::uiTextureBits(ramp(mTextures), asr::UISampler::LinearClamp);
+        const asr::GeometryBox box{ { WIDTH * 0.5f, WIDTH * 0.5f, -4.f }, WIDTH * 0.5f };
+        asr::MaterialDesc material;
+        material.terrain = mScene.addTerrain(terrain);
+        for (uint32_t axis = 0; axis < 3; ++axis)
+        {
+            material.planarScale[axis] = box.scale;
+            material.planarOffset[axis] = box.center[axis];
+        }
+        const uint32_t terrainMaterial = mScene.addMaterial(material);
+
+        constexpr uint32_t POINTS = SIZE + 1;
+        std::vector<float> heights(POINTS * POINTS), normals(POINTS * POINTS * 3), blends(POINTS * POINTS * 2);
+        std::vector<asr::SceneVertex> vertices;
+        std::vector<uint16_t> indices;
+        for (uint32_t py = 0; py < PATCHES; ++py)
+        {
+            for (uint32_t px = 0; px < PATCHES; ++px)
+            {
+                asr::TerrainGrid grid;
+                grid.size = SIZE;
+                grid.origin[0] = px * SIZE * SPACING;
+                grid.origin[1] = py * SIZE * SPACING;
+                grid.spacing = SPACING;
+                for (uint32_t y = 0; y < POINTS; ++y)
+                {
+                    for (uint32_t x = 0; x < POINTS; ++x)
+                    {
+                        const uint32_t at = y * POINTS + x;
+                        const float wx = origin[0] + grid.origin[0] + x * SPACING, wy = origin[1] + grid.origin[1] + y * SPACING;
+                        heights[at] = lakeHeight(wx, wy);
+                        float n[3] = { lakeHeight(wx - 1.f, wy) - lakeHeight(wx + 1.f, wy), lakeHeight(wx, wy - 1.f) - lakeHeight(wx, wy + 1.f), 2.f };
+                        const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                        for (uint32_t axis = 0; axis < 3; ++axis)
+                        {
+                            normals[at * 3 + axis] = n[axis] / length;
+                        }
+                        blends[at * 2] = std::min(std::max((heights[at] - 0.4f) * 1.2f + 0.3f * std::sin(wy * 0.4f), 0.f), 3.f);
+                        blends[at * 2 + 1] = 0.5f + 0.5f * std::sin(wx * 0.13f + wy * 0.29f);
+                    }
+                }
+                grid.heights = heights.data();
+                grid.normals = normals.data();
+                grid.blends = blends.data();
+                uint32_t coarser = 0;
+                const float coarserAt[4] = { 0.f, 3.f, 6.f, 12.f };
+                for (int lod = 3; lod >= 0; --lod)
+                {
+                    asr::buildTerrainLod(grid, 1u << lod, vertices, indices);
+                    coarser = mScene.addGeometry(asr::buildGeometry(vertices.data(), uint32_t(vertices.size()), indices.data(), uint32_t(indices.size()), &box), coarser,
+                                                 coarserAt[lod + 1 < 4 ? lod + 1 : 3]);
+                }
+                asr::InstanceDesc desc = instanceDesc(coarser, terrainMaterial, origin[0], origin[1], origin[2], 1.f, 1.f, 1.f);
+                const float half = SIZE * SPACING * 0.5f;
+                desc.lodCenter[0] = origin[0] + grid.origin[0] + half;
+                desc.lodCenter[1] = origin[1] + grid.origin[1] + half;
+                desc.lodCenter[2] = lakeHeight(desc.lodCenter[0], desc.lodCenter[1]);
+                desc.lodSize = half * 1.4142f;
+                ++mInstances;
+                mScene.addInstance(desc);
+            }
+        }
+        auto bedHeight = lakeHeight;
+        asr::MaterialDesc rock;
+        rock.pbr = rock.linearColor = true;
+        rock.roughness = 0.8f;
+        rock.color[0] = 0.32f, rock.color[1] = 0.3f, rock.color[2] = 0.28f, rock.color[3] = 1.f;
+        const uint32_t rockMaterial = mScene.addMaterial(rock);
+        const float rocks[][4] = { { 262.f, -8.f, 1.2f, 1.4f }, { 275.f, 6.f, 1.5f, 1.f }, { 290.f, -4.f, 2.f, 1.8f }, { 305.f, 10.f, 2.5f, 1.2f }, { 320.f, -12.f, 3.f, 2.5f } };
+        for (const float* r : rocks)
+        {
+            place(mSphere, rockMaterial, r[0], r[1], bedHeight(r[0], r[1]), r[2], r[2] * 0.8f, r[3], false);
+        }
+    }
+
     void addPbrGrid(asr::LightSet& lights)
     {
         const float roughness[4] = { 0.02f, 0.2f, 0.6f, 1.f };
