@@ -754,14 +754,16 @@ void main()
     const uint i0 =clusterIndex(cluster.indices, triangle * 3u);
     const uint i1 = clusterIndex(cluster.indices, triangle * 3u + 1u);
     const uint i2 = clusterIndex(cluster.indices, triangle * 3u + 2u);
-    const mat3 world = mat3(transformPoint(instance.rows, packedPosition(cluster.positions, i0)),
-                            transformPoint(instance.rows, packedPosition(cluster.positions, i1)),
-                            transformPoint(instance.rows, packedPosition(cluster.positions, i2)));
+    // Terrain morphed as the raster drew it (terrainMorphed()).
+    const vec3 q0 = terrainMorphed(cluster.positions, i0, packedPosition(cluster.positions, i0), view, instance);
+    const vec3 q1 = terrainMorphed(cluster.positions, i1, packedPosition(cluster.positions, i1), view, instance);
+    const vec3 q2 = terrainMorphed(cluster.positions, i2, packedPosition(cluster.positions, i2), view, instance);
+    const mat3 world = mat3(transformPoint(instance.rows, q0), transformPoint(instance.rows, q1), transformPoint(instance.rows, q2));
     // Clip positions as the raster made them: camera-relative, so a far region's small
     // separations survive (scenePosition(), whose rank moves z only, unused here) (audit M8).
-    const vec4 p0 = scenePosition(view, instance, packedPosition(cluster.positions, i0));
-    const vec4 p1 = scenePosition(view, instance, packedPosition(cluster.positions, i1));
-    const vec4 p2 = scenePosition(view, instance, packedPosition(cluster.positions, i2));
+    const vec4 p0 = scenePosition(view, instance, q0);
+    const vec4 p1 = scenePosition(view, instance, q1);
+    const vec4 p2 = scenePosition(view, instance, q2);
 
     const vec2 pixelStep = 2.0 * view.pixelSize.zw;
     const vec2 ndc = (vec2(pixel) + 0.5) * pixelStep - 1.0;

@@ -621,7 +621,9 @@ vec3 underwaterColour(ViewRef view, AtmosphereRef w, ivec2 pixel, vec3 eye, vec3
         base = texelFetch(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).rgb / exposure;
         scenery = true;
 #ifndef ASR_WATER_CLASSIC
-        const float shade = sunMoonShadow(point - view.camera.xyz, up, -direction).x;
+        // The bed's own sun shadow, as the resolve lit it (its true normal: looked up again
+        // with `up` on a slope, the fine cascade shadowed the bed near the eye).
+        const float shade = screenSunShadow(pixel).x;
         const float causticFade = causticDepthFade(bedDepth) * sunUp * shade;
         if (causticFade > 0.0 && waves)
         {

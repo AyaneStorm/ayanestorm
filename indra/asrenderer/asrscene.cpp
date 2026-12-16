@@ -466,9 +466,21 @@ GeometryData buildGeometry(const SceneVertex* vertices, uint32_t vertexCount, co
         radius = std::max(radius, length(p));
         positions[i] = { { snorm16(p.x), snorm16(p.y), snorm16(p.z) }, 0 };
 
+        // A terrain point's morph (buildTerrainLod()): the spare word holds the coarser LOD's
+        // rise in 14 bits of the same scale, over the LOD + 1 in 2 bits; 0 elsewhere.
+        float tangent[4] = { vertices[i].tangent[0], vertices[i].tangent[1], vertices[i].tangent[2], vertices[i].tangent[3] };
+        if (tangent[0] == 1.f && tangent[2] >= 1.f)
+        {
+            const float rise = std::clamp(tangent[1] / scale, -1.f, 1.f);
+            const int32_t code = int32_t(tangent[2]) & 3;
+            positions[i].unused =int16_t((int32_t(std::lround(rise * 8191.f)) * 4) | code);
+            tangent[1] = 0.f;
+            tangent[2] = 0.f;
+        }
+
         PackedAttributes& out = attributes[i];
         octahedral(vertices[i].normal, out.normal);
-        octahedral(vertices[i].tangent, out.tangent);
+        octahedral(tangent, out.tangent);
         out.tangent[1] = int16_t((out.tangent[1] & ~1) | (vertices[i].tangent[3] < 0.f ? 1 : 0));
         out.uv[0] = vertices[i].uv[0];
         out.uv[1] = vertices[i].uv[1];
@@ -631,8 +643,85 @@ void textureAnimRows(const TextureAnimDesc& anim, std::chrono::steady_clock::tim
     uvTransformRows(std::cos(rotation), std::sin(rotation), scaleS, scaleT, offsetS, offsetT, row0, row1);
 }
 
+namespace
+{
+
+// The height of a terrain LOD of this step at grid point (x, y): its surface as
+// buildTerrainLod() triangulates it, regular cells split from (x1, y0) to (x0, y1), cells on
+// the patch's border fanned from their centre over every border point.
+float terrainLodHeight(const TerrainGrid& grid, uint32_t step, uint32_t x, uint32_t y)
+{
+    const uint32_t points = grid.size + 1;
+    const auto h = [&](uint32_t px, uint32_t py) { return grid.heights[size_t(py) * points + px]; };
+    const uint32_t cells = grid.size / step;
+    const uint32_t cx = std::min(x / step, cells - 1);
+    const uint32_t cy = std::min(y / step, cells - 1);
+    const uint32_t x0 = cx * step;
+    const uint32_t y0 = cy * step;
+    const uint32_t x1 = x0 + step;
+    const uint32_t y1 = y0 + step;
+    const float u = float(x - x0) / float(step);
+    const float v = float(y - y0) / float(step);
+    const bool border = y0 == 0 || x1 == grid.size || y1 == grid.size || x0 == 0;
+    if (!border)
+    {
+        return u + v <= 1.f ? h(x0, y0) + u * (h(x1, y0) - h(x0, y0)) + v * (h(x0, y1) - h(x0, y0))
+                            : h(x1, y1) * (u + v - 1.f) + h(x1, y0) * (1.f - v) + h(x0, y1) * (1.f - u);
+    }
+    if (x == x0 || x == x1 || y == y0 || y == y1)
+    {
+        // On the cell's edge: exact on a border edge, which keeps every point, else on the
+        // straight edge between the cell's corners.
+        if ((y == y0 && y0 == 0) || (y == y1 && y1 == grid.size) || (x == x0 && x0 == 0) || (x == x1 && x1 == grid.size))
+        {
+            return h(x, y);
+        }
+        return y == y0 || y == y1 ? h(x0, y) + u * (h(x1, y) - h(x0, y)) : h(x, y0) + v * (h(x, y1) - h(x, y0));
+    }
+    // Inside a fanned cell: the fan's sectors are split by the diagonals, so the point is in
+    // the triangle of the centre and the nearest edge's ring points around where the ray from
+    // the centre meets that edge: its two corners, or two neighbouring points on a border edge.
+    const float du = u - 0.5f;
+    const float dv = v - 0.5f;
+    const float centre = h(x0 + step / 2, y0 + step / 2);
+    const auto edgeAt = [&](bool alongX, uint32_t fixed, bool fine, float t)
+    {
+        const float at = t * float(step);
+        const uint32_t lo = fine ? std::min(uint32_t(at), step - 1) : 0;
+        const uint32_t hi = fine ? lo + 1 : step;
+        const float f = (at - float(lo)) / float(hi - lo);
+        const float a = alongX ? h(x0 + lo, fixed) : h(fixed, y0 + lo);
+        const float b = alongX ? h(x0 + hi, fixed) : h(fixed, y0 + hi);
+        return a + f * (b - a);
+    };
+    if (std::abs(du) >= std::abs(dv))
+    {
+        const uint32_t ex = du > 0.f ? x1 : x0;
+        const bool fine = ex == 0 || ex == grid.size;
+        const float edge = edgeAt(false, ex, fine, 0.5f + dv / (2.f * std::abs(du)));
+        return centre + (edge - centre) * (2.f * std::abs(du));
+    }
+    const uint32_t ey = dv > 0.f ? y1 : y0;
+    const bool fine = ey == 0 || ey == grid.size;
+    const float edge = edgeAt(true, ey, fine, 0.5f + du / (2.f * std::abs(dv)));
+    return centre + (edge - centre) * (2.f * std::abs(dv));
+}
+
+} // namespace
+
 void buildTerrainLod(const TerrainGrid& grid, uint32_t step, std::vector<SceneVertex>& vertices, std::vector<uint16_t>& indices)
 {
+    // Geomorphing: each point carries the next coarser LOD's height there, which the GPU
+    // blends to as the patch nears its switch (asrSceneCommon.glsl, terrainMorphed()), so
+    // the switch moves nothing. Edge points are in every LOD and stay. Carried to
+    // buildGeometry() in the tangent, which is (1, 0, 0) on terrain: tangent[1] the rise,
+    // tangent[2] the LOD + 1 (impossible in a unit tangent along x).
+    const bool morphs = step * 4 <= grid.size;
+    uint32_t lod = 0;
+    while ((1u << lod) < step)
+    {
+        ++lod;
+    }
     vertices.clear();
     indices.clear();
     const uint32_t points = grid.size + 1;
@@ -650,6 +739,11 @@ void buildTerrainLod(const TerrainGrid& grid, uint32_t step, std::vector<SceneVe
             memcpy(v.normal, grid.normals + at * 3, sizeof(v.normal));
             v.tangent[0] = 1.f; // x runs east, as the ground's UVs
             v.tangent[3] = 1.f;
+            if (morphs)
+            {
+                v.tangent[1] = terrainLodHeight(grid, step * 2, x, y) - v.position[2];
+                v.tangent[2] = float(lod + 1);
+            }
             v.uv[0] = grid.blends[at * 2];
             v.uv[1] = grid.blends[at * 2 + 1];
             vertices.push_back(v);

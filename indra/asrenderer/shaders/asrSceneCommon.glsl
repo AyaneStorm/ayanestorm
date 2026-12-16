@@ -704,6 +704,30 @@ vec3 packedPosition(uint64_t positions, uint vertex)
     return vec3(float(int(xy << 16) >> 16), float(int(xy) >> 16), float(int(z << 16) >> 16)) / 32767.0;
 }
 
+// Terrain geomorphing (asr::buildTerrainLod()): a point of LOD k rises to the next coarser
+// LOD's surface over the last 30% before the patch's switch, as the cull measures it
+// (geometryAtDistance(): the main camera to the LOD centre, over its size), so the switch
+// moves nothing. The switch for LOD k is 2^(k+1) / 0.15 (LLSurfacePatch::updateVisibility(),
+// TERRAIN_COARSER_AT in newview/asrworld.cpp). Every other geometry stores 0 and is unchanged.
+vec3 terrainMorphed(uint64_t positions, uint vertex, vec3 packed, ViewRef view, Instance instance)
+{
+    if ((positions & 1ul) != 0ul || instance.lod.w <= 0.0)
+    {
+        return packed;
+    }
+    const int spare = int(WordsRef(positions).words[vertex * 2u + 1u]) >> 16;
+    const int code = spare & 3;
+    if (code == 0)
+    {
+        return packed;
+    }
+    const float switchAt = exp2(float(code)) / 0.15;
+    const float ratio = distance(instance.lod.xyz, view.camera.xyz) * view.projection.w / instance.lod.w;
+    const float t = clamp((ratio / switchAt - 0.7) / 0.3, 0.0, 1.0);
+    packed.z += t * float(spare >> 2) / 8191.0;
+    return packed;
+}
+
 vec3 octahedralDecode(float x, float y)
 {
     vec3 n = vec3(x, y, 1.0 - abs(x) - abs(y));

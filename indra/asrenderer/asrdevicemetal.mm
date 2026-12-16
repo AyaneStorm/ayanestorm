@@ -3051,6 +3051,7 @@ private:
         // Metal forbids aliasing a writable texture argument even when the phase skips one access.
         [water setTexture:mRefractionTarget atIndex:28];
         [water setTexture:mRefractionDummy atIndex:29];
+        [water setTexture:mSunShadowScreen atIndex:21]; // the bed's own sun shadow, under the water
         if (mPlanarOn)
         {
             // The planar reflection's light, before the shading reads it.

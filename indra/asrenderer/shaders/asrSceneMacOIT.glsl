@@ -79,7 +79,21 @@ float macoitWaterThrough(out float surface)
     const vec3 eye = ViewRef(push.view).camera.xyz;
     surface = water.waterGrid.z > 0.0 ? waterSurfaceAt(water, eye.xy) : -1e9;
     const vec3 direction = -normalize(vary_toCamera);
-    if (eye.z >= surface || direction.z <= 1e-4 || (surface - eye.z) / direction.z >= length(vary_toCamera))
+    if (eye.z >= surface)
+    {
+        // From above, a layer under the surface (hair, leaves in the water) is seen through it:
+        // what the surface lets in, as for the bed below.
+        const float c = -direction.z;
+        if (c <= 1e-4 || (eye.z - surface) / c >= length(vary_toCamera))
+        {
+            return 1.0;
+        }
+        const float ct = sqrt(max(0.0, 1.0 - (1.0 - c * c) / (1.333 * 1.333)));
+        const float fs = (c - 1.333 * ct) / max(0.001, c + 1.333 * ct);
+        const float fp = (1.333 * c - ct) / max(0.001, 1.333 * c + ct);
+        return 1.0 - 0.5 * (fs * fs + fp * fp);
+    }
+    if (direction.z <= 1e-4 || (surface - eye.z) / direction.z >= length(vary_toCamera))
     {
         return 1.0;
     }
@@ -427,6 +441,20 @@ void main()
                 const WaterMedium m = underwaterMedium(AtmosphereRef(ViewRef(push.view).atmosphere), ExposureRef(ViewRef(push.view).exposure), eye,
                                                        direction, min(t, tSurface), surface, tSurface >= t, 1.0);
                 color.rgb = (color.rgb * m.kept + m.added) * m.gain;
+                color.a *= through;
+            }
+            else if (surface > -1e8 && eye.z - vary_toCamera.z < surface)
+            {
+                // Eye above, layer under the surface: the water's medium from where the ray
+                // enters it down to the layer, then the air above, as the bed is shaded.
+                const float t = length(vary_toCamera);
+                const vec3 direction = -vary_toCamera / max(t, 1e-6);
+                const float tSurface = (eye.z - surface) / max(-direction.z, 1e-4);
+                const vec3 entry = eye + direction * tSurface;
+                const WaterMedium m = underwaterMedium(AtmosphereRef(ViewRef(push.view).atmosphere), ExposureRef(ViewRef(push.view).exposure), entry,
+                                                       direction, t - tSurface, surface, true, 1.0);
+                color.rgb = applyAerial(loadAtmosphere(ViewRef(push.view).atmosphere), (color.rgb * m.kept + m.added) * m.gain,
+                                        gl_FragCoord.xy * ViewRef(push.view).pixelSize.zw, tSurface);
                 color.a *= through;
             }
             else

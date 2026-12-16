@@ -4255,7 +4255,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         printf("moved %u objects, replaced %u geometries\n", city->moved(), city->replaced());
         printf("texture feedback: %u windows, at most %zu textures seen at once, sharpest level %u\n", feedbackWindows, mostSlotsSeen, highestLevel);
         expect(feedbackWindows > 0, "texture feedback comes back");
-        if (city->lookFov == 0.f) // a still sky camera may not see it
+        if (city->lookFov == 0.f && !sLake) // a still sky camera may not see it; the lake's views see its own bed
         {
             expect(groundSeen, "the ground's texture is seen");
         }

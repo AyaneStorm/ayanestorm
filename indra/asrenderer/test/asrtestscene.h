@@ -1186,7 +1186,7 @@ public:
                 grid.normals = normals.data();
                 grid.blends = blends.data();
                 uint32_t coarser = 0;
-                const float coarserAt[4] = { 0.f, 3.f, 6.f, 12.f };
+                const float coarserAt[4] = { 0.f, 2.f / 0.15f, 4.f / 0.15f, 8.f / 0.15f }; // as the viewer's, which terrainMorphed() assumes
                 for (int lod = 3; lod >= 0; --lod)
                 {
                     asr::buildTerrainLod(grid, 1u << lod, vertices, indices);
@@ -1817,7 +1817,7 @@ private:
                 grid.blends = blends.data();
 
                 uint32_t coarser = 0;
-                const float coarserAt[4] = { 0.f, 3.f, 6.f, 12.f };
+                const float coarserAt[4] = { 0.f, 2.f / 0.15f, 4.f / 0.15f, 8.f / 0.15f }; // as the viewer's, which terrainMorphed() assumes
                 for (int lod = 3; lod >= 0; --lod)
                 {
                     asr::buildTerrainLod(grid, 1u << lod, vertices, indices);

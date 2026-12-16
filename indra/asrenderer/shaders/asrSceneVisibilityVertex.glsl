@@ -76,7 +76,7 @@ void main()
         corner = 3u - corner;
     }
     const uint vertex = clusterIndex(cluster.indices, triangle * 3u + corner);
-    const vec3 packed = packedPosition(cluster.positions, vertex);
+    const vec3 packed = terrainMorphed(cluster.positions, vertex, packedPosition(cluster.positions, vertex), view, instance);
 #ifdef SHADOW
     gl_Position = shadowPosition(view, shadow.viewProjection, instance, packed);
     if (shadow.rect[2] != 0u)
