@@ -366,8 +366,16 @@ constexpr uint32_t WATER_SPECTRUM_SLOT = 65535; // MAX_TEXTURES - 1: never given
 // (a vec2 per texel: band 0 real, band 1 imaginary), the slopes (two half float pairs per texel).
 constexpr uint64_t WAVE_SPECTRUM_SEEDS_BYTES = uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 16;
 constexpr uint64_t WAVE_SPECTRUM_SLOPES_OFFSET = WAVE_SPECTRUM_SEEDS_BYTES + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8;
-constexpr uint64_t WAVE_SPECTRUM_BYTES = WAVE_SPECTRUM_SLOPES_OFFSET + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8;
-constexpr uint32_t WATER_PHASE_SPECTRUM = 0x200; // asrWater.glsl's push.phase: + 0 rows, + 1 columns, + 2 slopes
+// Then the light the short band focuses (Sierra Water, dive.js gather: their focusMap), a byte per
+// texel over one 5.82 m tile, copied into its own image with mips in the slot before the last:
+// the mips average the focused light, not the slopes (a blurred slope would lose it).
+constexpr uint32_t WAVE_FOCUS_SIZE = 256;
+constexpr uint32_t WAVE_FOCUS_LEVELS = 9; // 256 down to 1
+constexpr uint32_t WATER_FOCUS_SLOT = 65534; // never given to a texture either (asrtexturequeue.cpp)
+constexpr uint64_t WAVE_FOCUS_OFFSET = WAVE_SPECTRUM_SLOPES_OFFSET + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8;
+constexpr uint64_t WAVE_SPECTRUM_BYTES = WAVE_FOCUS_OFFSET + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE;
+constexpr uint32_t WATER_PHASE_UNDER = 0x300; // asrWater.glsl's push.phase: the view below the water, after phase 1
+constexpr uint32_t WATER_PHASE_SPECTRUM = 0x200; // asrWater.glsl's push.phase: + 0 rows, + 1 columns, + 2 slopes, + 3 focus
 
 // Sierra Water's waveSeeds(): the two bands' amplitudes, WAVE_SPECTRUM_SIZE^2 vec4.
 std::vector<float> waveSpectrumSeeds();

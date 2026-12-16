@@ -2250,30 +2250,35 @@ private:
             error = mError;
             return false;
         }
-        VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-        image.imageType = VK_IMAGE_TYPE_2D;
-        image.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        image.extent = { WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_SIZE, 1 };
-        image.mipLevels = WAVE_SPECTRUM_LEVELS;
-        image.arrayLayers = 1;
-        image.samples = VK_SAMPLE_COUNT_1_BIT;
-        image.tiling = VK_IMAGE_TILING_OPTIMAL;
-        image.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        VmaAllocationCreateInfo allocation{};
-        allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        if (!check(vmaCreateImage(mAllocator, &image, &allocation, &mSpectrumImage.image, &mSpectrumImage.allocation, nullptr), "wave spectrum"))
+        // The slopes' image and the focused light's (both filtered into mips by blits).
+        const auto make = [&](TargetImage& target, VkFormat format, uint32_t size, uint32_t levels, uint32_t texelBytes, const char* what)
         {
-            error = mError;
-            return false;
-        }
-        mSpectrumImage.bytes = uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 * 4 / 3;
-        mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets, mSpectrumImage.bytes);
-        VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-        view.image = mSpectrumImage.image;
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = image.format;
-        view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, WAVE_SPECTRUM_LEVELS, 0, 1 };
-        if (!check(vkCreateImageView(mDevice, &view, nullptr, &mSpectrumImage.view), "wave spectrum"))
+            VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            image.imageType = VK_IMAGE_TYPE_2D;
+            image.format = format;
+            image.extent = { size, size, 1 };
+            image.mipLevels = levels;
+            image.arrayLayers = 1;
+            image.samples = VK_SAMPLE_COUNT_1_BIT;
+            image.tiling = VK_IMAGE_TILING_OPTIMAL;
+            image.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            VmaAllocationCreateInfo allocation{};
+            allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            if (!check(vmaCreateImage(mAllocator, &image, &allocation, &target.image, &target.allocation, nullptr), what))
+            {
+                return false;
+            }
+            target.bytes = uint64_t(size) * size * texelBytes * 4 / 3;
+            mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets, target.bytes);
+            VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            view.image = target.image;
+            view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view.format = format;
+            view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1 };
+            return check(vkCreateImageView(mDevice, &view, nullptr, &target.view), what);
+        };
+        if (!make(mSpectrumImage, VK_FORMAT_R16G16B16A16_SFLOAT, WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_LEVELS, 8, "wave spectrum") ||
+            !make(mFocusImage, VK_FORMAT_R8_UNORM, WAVE_FOCUS_SIZE, WAVE_FOCUS_LEVELS, 1, "wave focus"))
         {
             error = mError;
             return false;
@@ -2284,16 +2289,19 @@ private:
 
     void destroyWaterSpectrum()
     {
-        if (mSpectrumImage.view != VK_NULL_HANDLE)
+        for (TargetImage* target : { &mSpectrumImage, &mFocusImage })
         {
-            vkDestroyImageView(mDevice, mSpectrumImage.view, nullptr);
+            if (target->view != VK_NULL_HANDLE)
+            {
+                vkDestroyImageView(mDevice, target->view, nullptr);
+            }
+            if (target->image != VK_NULL_HANDLE)
+            {
+                vmaDestroyImage(mAllocator, target->image, target->allocation);
+                mMemoryBudget.release(MemoryCategory::RenderTargets, target->bytes);
+            }
+            *target = TargetImage();
         }
-        if (mSpectrumImage.image != VK_NULL_HANDLE)
-        {
-            vmaDestroyImage(mAllocator, mSpectrumImage.image, mSpectrumImage.allocation);
-            mMemoryBudget.release(MemoryCategory::RenderTargets, mSpectrumImage.bytes);
-        }
-        mSpectrumImage = TargetImage();
         destroyBufferObject(mSpectrumWork, MemoryCategory::RenderTargets);
         mSpectrumReady = false;
     }
@@ -2303,6 +2311,7 @@ private:
     void advanceWaterSpectrum(VkCommandBuffer commands)
     {
         constexpr VkAccessFlags2 storage = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        VkImage target = mSpectrumImage.image; // the image the barriers below name
         const auto imageBarrier = [&](uint32_t firstLevel, uint32_t levels, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
                                       VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess)
         {
@@ -2314,7 +2323,7 @@ private:
             barrier.oldLayout = from;
             barrier.newLayout = to;
             barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.image = mSpectrumImage.image;
+            barrier.image = target;
             barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, firstLevel, levels, 0, 1 };
             VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
             dependency.imageMemoryBarrierCount = 1;
@@ -2332,8 +2341,13 @@ private:
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
             imageBarrier(0, WAVE_SPECTRUM_LEVELS, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            target = mFocusImage.image;
+            imageBarrier(0, WAVE_FOCUS_LEVELS, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            target = mSpectrumImage.image;
             mSpectrumReady = true;
-            mSlotCopies.changed(WATER_SPECTRUM_SLOT); // the next frames' arrays name it
+            mSlotCopies.changed(WATER_SPECTRUM_SLOT); // the next frames' arrays name them
+            mSlotCopies.changed(WATER_FOCUS_SLOT);
         }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
         for (uint32_t step = 0; step < 3; ++step)
@@ -2346,31 +2360,41 @@ private:
             pushScene(commands);
             vkCmdDispatch(commands, step < 2 ? WAVE_SPECTRUM_SIZE : WAVE_SPECTRUM_SIZE / 8, step < 2 ? 1 : WAVE_SPECTRUM_SIZE / 8, 1);
         }
-        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        imageBarrier(0, WAVE_SPECTRUM_LEVELS, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        VkBufferImageCopy region{};
-        region.bufferOffset = WAVE_SPECTRUM_SLOPES_OFFSET;
-        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        region.imageExtent = { WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_SIZE, 1 };
-        vkCmdCopyBufferToImage(commands, mSpectrumWork.buffer, mSpectrumImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-        for (uint32_t level = 1; level < WAVE_SPECTRUM_LEVELS; ++level)
+        // The work buffer's piece at `offset` into level 0 of an image, then filtered into its mips.
+        const auto copyWithMips = [&](const TargetImage& image, uint64_t offset, uint32_t size, uint32_t levels)
         {
-            imageBarrier(level - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-            const int32_t from = int32_t(WAVE_SPECTRUM_SIZE >> (level - 1)), to = int32_t(WAVE_SPECTRUM_SIZE >> level);
-            VkImageBlit blit{};
-            blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1 };
-            blit.srcOffsets[1] = { from, from, 1 };
-            blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 };
-            blit.dstOffsets[1] = { to, to, 1 };
-            vkCmdBlitImage(commands, mSpectrumImage.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mSpectrumImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-                           VK_FILTER_LINEAR);
-        }
-        imageBarrier(0, WAVE_SPECTRUM_LEVELS - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                     VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        imageBarrier(WAVE_SPECTRUM_LEVELS - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                     VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            target = image.image;
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            imageBarrier(0, levels, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VkBufferImageCopy region{};
+            region.bufferOffset = offset;
+            region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            region.imageExtent = { size, size, 1 };
+            vkCmdCopyBufferToImage(commands, mSpectrumWork.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            for (uint32_t level = 1; level < levels; ++level)
+            {
+                imageBarrier(level - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                             VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                const int32_t from = int32_t(size >> (level - 1)), to = int32_t(size >> level);
+                VkImageBlit blit{};
+                blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1 };
+                blit.srcOffsets[1] = { from, from, 1 };
+                blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 };
+                blit.dstOffsets[1] = { to, to, 1 };
+                vkCmdBlitImage(commands, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+            }
+            imageBarrier(0, levels - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                         VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            imageBarrier(levels - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        };
+        copyWithMips(mSpectrumImage, WAVE_SPECTRUM_SLOPES_OFFSET, WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_LEVELS);
+        // The light the short band focuses, from the slopes just filtered (four texels a thread).
+        mScenePush.phase = WATER_PHASE_SPECTRUM + 3;
+        pushScene(commands);
+        vkCmdDispatch(commands, WAVE_FOCUS_SIZE / 4 / 8, WAVE_FOCUS_SIZE / 8, 1);
+        copyWithMips(mFocusImage, WAVE_FOCUS_OFFSET, WAVE_FOCUS_SIZE, WAVE_FOCUS_LEVELS);
     }
 
     // The water's planar reflection (asrProbes.glsl's PlanarRef): the probes' capture targets at
@@ -3738,6 +3762,10 @@ private:
             if (slot == WATER_SPECTRUM_SLOT && mSpectrumReady)
             {
                 view = mSpectrumImage.view; // the water's wave slopes (asratmosphere.h)
+            }
+            if (slot == WATER_FOCUS_SLOT && mSpectrumReady)
+            {
+                view = mFocusImage.view; // the light the waves focus
             }
             return VkDescriptorImageInfo{ VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         };
@@ -5517,6 +5545,13 @@ private:
             pushScene(commands);
             vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
         }
+        // The view below the water and its waterline (asrWater.glsl underwaterPhase()), over phase 1's
+        // shading: each pixel reads only its own scene colour, the refraction copy for the rest.
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        mScenePush.phase = WATER_PHASE_UNDER;
+        pushScene(commands);
+        vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
         mScenePush.phase = 0;
         return true;
     }
@@ -6587,6 +6622,7 @@ private:
     bool mPlanarOn = false;       // drawn this frame
     GpuBuffer mSpectrumWork;      // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
     TargetImage mSpectrumImage;   // its slopes with mips, the last bindless slot
+    TargetImage mFocusImage;      // the light its short band focuses, with mips, the slot before
     std::vector<float> mSpectrumSeeds; // sent on its first frame
     bool mSpectrumReady = false;  // seeded and its image laid out
     RippleClock mRippleClock;

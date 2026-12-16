@@ -307,9 +307,16 @@ bool waterInView(const SkyInput& sky, const float position[3], const float viewR
         return false;
     }
     float lowest = sky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2]; // void water's
+    float highest = lowest;
     for (float h : sky.waterHeights)
     {
         lowest = std::min(lowest, h);
+        highest = std::max(highest, h);
+    }
+    // Under water or within a wave of its surface: the waterline lens and the underwater view need the pass.
+    if (position[2] < highest + 1.f)
+    {
+        return true;
     }
     // A ray (x / focal x, y / focal y, -1) in camera space has world z r0z x / fx + r1z y / fy - r2z;
     // over the corners (x, y = +-1) its least is below.

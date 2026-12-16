@@ -2873,20 +2873,28 @@ private:
         slopes.storageMode = MTLStorageModePrivate;
         slopes.usage = MTLTextureUsageShaderRead;
         mSpectrumTexture = [mDevice newTextureWithDescriptor:slopes];
-        if (!mSpectrumWork || !mSpectrumTexture)
+        MTLTextureDescriptor* focus = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:WAVE_FOCUS_SIZE
+                                                                                        height:WAVE_FOCUS_SIZE mipmapped:YES];
+        focus.storageMode = MTLStorageModePrivate;
+        focus.usage = MTLTextureUsageShaderRead;
+        mFocusTexture = [mDevice newTextureWithDescriptor:focus];
+        if (!mSpectrumWork || !mSpectrumTexture || !mFocusTexture)
         {
             error = "cannot create the wave spectrum";
             return false;
         }
-        mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets, uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 * 4 / 3);
+        mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets,
+                                    uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 * 4 / 3 + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE * 4 / 3);
         const std::vector<float> seeds = waveSpectrumSeeds();
         std::memcpy(mSpectrumWork.contents, seeds.data(), WAVE_SPECTRUM_SEEDS_BYTES);
         if (@available(macOS 15.0, *))
         {
             [(id<MTLResidencySet>)mResidency addAllocation:mSpectrumTexture]; // read through the texture array
+            [(id<MTLResidencySet>)mResidency addAllocation:mFocusTexture];
             [(id<MTLResidencySet>)mResidency commit];
         }
         mSlotCopies.changed(WATER_SPECTRUM_SLOT);
+        mSlotCopies.changed(WATER_FOCUS_SLOT);
         return true;
     }
 
@@ -2927,6 +2935,33 @@ private:
         [copy generateMipmapsForTexture:mSpectrumTexture];
         [copy updateFence:mSceneFence];
         [copy endEncoding];
+
+        // The light the short band focuses, from the slopes just filtered, into its texture and mips.
+        id<MTLComputeCommandEncoder> gather = beginCompute();
+        [gather setComputePipelineState:mWaterPipeline];
+        [gather setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        [gather setTexture:mDepthTarget atIndex:3];
+        [gather setTexture:mSceneColorTarget atIndex:9];
+        [gather setTexture:mSunShadow atIndex:20];
+        [gather setTexture:mProbeAtlas atIndex:24];
+        [gather setTexture:mRefractionTarget atIndex:28];
+        [gather setTexture:mRefractionDummy atIndex:29];
+        [gather setTexture:mRippleTarget atIndex:30];
+        bindSkyTables(gather);
+        mScenePush.phase = WATER_PHASE_SPECTRUM + 3;
+        [gather setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [gather dispatchThreadgroups:MTLSizeMake(WAVE_FOCUS_SIZE / 4 / 8, WAVE_FOCUS_SIZE / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [gather updateFence:mSceneFence];
+        [gather endEncoding];
+
+        id<MTLBlitCommandEncoder> focus = [mRecordCommands blitCommandEncoder];
+        [focus waitForFence:mSceneFence];
+        [focus copyFromBuffer:mSpectrumWork sourceOffset:WAVE_FOCUS_OFFSET sourceBytesPerRow:WAVE_FOCUS_SIZE
+              sourceBytesPerImage:uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE sourceSize:MTLSizeMake(WAVE_FOCUS_SIZE, WAVE_FOCUS_SIZE, 1)
+                        toTexture:mFocusTexture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [focus generateMipmapsForTexture:mFocusTexture];
+        [focus updateFence:mSceneFence];
+        [focus endEncoding];
     }
 
     // The water's planar reflection (W2): the probes' cull, draw and copy, from the main view
@@ -3080,6 +3115,11 @@ private:
             [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
             [water dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         }
+        // The view below the water and its waterline (asrWater.glsl underwaterPhase()), over phase 1's shading.
+        [water memoryBarrierWithScope:MTLBarrierScopeTextures];
+        mScenePush.phase = WATER_PHASE_UNDER;
+        [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [water dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         mScenePush.phase = 0;
         [water updateFence:mSceneFence];
         [water endEncoding];
@@ -3955,6 +3995,10 @@ private:
             {
                 return mSpectrumTexture; // the water's wave slopes (asratmosphere.h)
             }
+            if (slot == WATER_FOCUS_SLOT && mFocusTexture)
+            {
+                return mFocusTexture; // the light the waves focus
+            }
             return slot < mTextureObjects.size() && mTextureObjects[slot].texture ? mTextureObjects[slot].texture : white;
         };
         mSlotCopies.bring(frameSlot,
@@ -4567,6 +4611,7 @@ private:
     bool mPlanarOn = false;               // drawn this frame
     id<MTLBuffer> mSpectrumWork = nil;    // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
     id<MTLTexture> mSpectrumTexture = nil; // its slopes with mips, the last bindless slot
+    id<MTLTexture> mFocusTexture = nil;    // the light its short band focuses, with mips, the slot before
     id<MTLTexture> mRefractionDummy = nil; // fills the unused refraction slot in each phase
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;
