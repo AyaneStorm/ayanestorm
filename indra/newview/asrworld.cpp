@@ -5662,6 +5662,21 @@ void ASRWorld::update()
     timed(PART_APPLY, applyChanges);
     timed(PART_MOVE, []()
     {
+        // TEMPORARY (boat jumps while sailing): the seat's root, as the viewer and as we have it.
+        if (isAgentAvatarValid() && gAgentAvatarp->isSitting())
+        {
+            LLViewerObject* seat = dynamic_cast<LLViewerObject*>(gAgentAvatarp->getParent());
+            LLViewerObject* root = seat ? seat->getRootEdit() : nullptr;
+            if (root && root->mDrawable.notNull())
+            {
+                LLDrawable* drawable = root->mDrawable.get();
+                const LLMatrix4& render = drawable->getRenderMatrix();
+                LL_INFOS("ASRBoat") << "frame " << LLFrameTimer::getFrameCount() << " moved " << sMoved.count(drawable)
+                                    << " active " << drawable->isActive() << " early " << drawable->isState(LLDrawable::EARLY_MOVE)
+                                    << " agent " << root->getPositionAgent() << " render " << render.getTranslation()
+                                    << " avatar " << gAgentAvatarp->getPositionAgent() << LL_ENDL;
+            }
+        }
         for (LLDrawable* drawable : sMoved)
         {
             moveObject(drawable);
