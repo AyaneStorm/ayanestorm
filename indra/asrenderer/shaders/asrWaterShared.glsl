@@ -21,7 +21,14 @@ layout(buffer_reference, std430) buffer SpectrumRef
     vec2 field[SPECTRUM_N * SPECTRUM_N];  // band 0 real, band 1 imaginary
     uvec2 slopes[SPECTRUM_N * SPECTRUM_N]; // half floats: band 0 xy, band 1 xy
     uint focus[WAVE_FOCUS_SIZE * WAVE_FOCUS_SIZE / 4]; // bytes: the focused light
+    uint impacts[2 * 256 * 256]; // contact strength, then persistent foam
 };
+
+uint impactIndex(ivec2 cell, uint layer)
+{
+    const uvec2 at = uvec2(cell) & 255u;
+    return (layer - 1u) * 65536u + at.y * 256u + at.x;
+}
 
 // A world point in the waves' frame, metres: turned to their direction (the first wind's, then
 // fixed: advanceRipples()).

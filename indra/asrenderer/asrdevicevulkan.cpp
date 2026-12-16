@@ -1597,7 +1597,8 @@ private:
         mSunShadowBlurPipeline = mSunShadowPipelines[1] ? createComputePipeline("asrSunShadowBlurC", error) : VK_NULL_HANDLE;
         mAmbientOcclusionPipeline = mSunShadowBlurPipeline ? createComputePipeline("asrAmbientOcclusionC", error) : VK_NULL_HANDLE;
         mWakePipeline = mAmbientOcclusionPipeline ? createComputePipeline("asrWaterWakeC", error) : VK_NULL_HANDLE;
-        mWaterPipeline = mWakePipeline ? createComputePipeline("asrWaterC", error) : VK_NULL_HANDLE;
+        mImpactPipeline = mWakePipeline ? createComputePipeline("asrWaterImpactC", error) : VK_NULL_HANDLE;
+        mWaterPipeline = mImpactPipeline ? createComputePipeline("asrWaterC", error) : VK_NULL_HANDLE;
         if (mWaterPipeline)
         {
             RasterSetup exclusion;
@@ -2374,6 +2375,19 @@ private:
             mScenePush.phase = WATER_PHASE_SPECTRUM + step;
             pushScene(commands);
             vkCmdDispatch(commands, step < 2 ? WAVE_SPECTRUM_SIZE : WAVE_SPECTRUM_SIZE / 8, step < 2 ? 1 : WAVE_SPECTRUM_SIZE / 8, 1);
+        }
+        // Use the newly transformed wave heights to drive waterline impacts.
+        if (mUpdateImpacts)
+        {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mImpactPipeline);
+            for (uint32_t phase = 0; phase < 3; ++phase)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
+                mScenePush.phase = phase;
+                pushScene(commands);
+                vkCmdDispatch(commands, phase == 1 ? 64 : IMPACT_SIZE / 8, phase == 1 ? 8 : IMPACT_SIZE / 8, 1);
+            }
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
         }
         // The work buffer's piece at `offset` into level 0 of an image, then filtered into its mips.
         const auto copyWithMips = [&](const TargetImage& image, uint64_t offset, uint32_t size, uint32_t levels)
@@ -3585,7 +3599,7 @@ private:
         destroyOverlay();
         for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
                                      mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
-                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWakePipeline, mWaterPipeline, mWaterExclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
+                                     mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWakePipeline, mImpactPipeline, mWaterPipeline, mWaterExclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
@@ -5171,6 +5185,7 @@ private:
         // whose texture array names its image.
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumReady ? mSpectrumWork.address : 0;
         atmosphere.waterFroth = mWaterFroth;
+        mUpdateImpacts = advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as vec4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -6738,6 +6753,8 @@ private:
     TargetImage mAmbientOcclusionBlur; // R8, the blur's pass along x
     VkPipeline mAmbientOcclusionPipeline = VK_NULL_HANDLE;
     VkPipeline mWakePipeline = VK_NULL_HANDLE; // asrWaterWakeC.glsl
+    VkPipeline mImpactPipeline = VK_NULL_HANDLE; // asrWaterImpactC.glsl
+    bool mUpdateImpacts = false;
     VkPipeline mWaterPipeline = VK_NULL_HANDLE; // asrWaterC.glsl
     VkPipeline mWaterExclusionPipeline = VK_NULL_HANDLE; // asrWaterExclusionV/F.glsl
     MappedBuffer mWaterExclusion[FRAMES_IN_FLIGHT]; // the exclusion triangles, per slot

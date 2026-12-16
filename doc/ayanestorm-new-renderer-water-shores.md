@@ -30,3 +30,29 @@ Phase 1 rejects dry ground before shading. Moving the water over dry sand
 and leaving a damp strip would also require handling those pixels and
 matching the water coverage used by other passes. Test low viewing angles,
 steep banks and shallow shelves before extending to mesh beaches.
+
+## Rock and pier impact foam
+
+The spectrum pass runs asrWaterImpactC at up to 20 Hz. It intersects
+visible static opaque triangles with the region water plane. It skips
+terrain, attachments, skinned geometry, moving instances and nearly
+horizontal faces. A cluster uses the water level at its centre. Occluded
+or culled geometry stops supplying foam and its residual wash fades.
+
+Two 256 × 256 grids occupy 512 KiB at the end of the spectrum work buffer.
+Each covers 64 m around the camera. The destination doubles as a contact
+map. Atomic maximum combines overlapping triangles. Wave height and face
+orientation drive injection. A four-neighbour stencil spreads foam and
+drifts it downwind. The update blends halfway toward the new state to
+slow the motion without widening the strip. This approximates exposure,
+without computing diffraction or blocking flow through solid interiors.
+
+The surface uses the wake froth texture, half-rate scrolling for isolated
+impact foam and 54% of normal coverage. Only the dense centre shows.
+Narrow posts can have very little visible foam, particularly in shadow.
+The wake timer excludes this work. The spectrum timer includes it.
+
+Windows Vulkan lake views use `--scene --lake --sky noon --water 0 --wind 6 --size 900 600 --seconds 4 --screenshot impact.png 3`
+with `--camera 271 18 5 274 23 0` for rocks or
+`--camera 276 -2.5 1.25 278 0 0` for pier posts. For Metal, sync the new
+shader and CMake changes along with the atmosphere, water and backend files.

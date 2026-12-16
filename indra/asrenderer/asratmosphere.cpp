@@ -325,6 +325,36 @@ bool waterInView(const SkyInput& sky, const float position[3], const float viewR
     return position[2] > lowest && lowestRayZ < 0.f;
 }
 
+// Persistent foam only needs 20 Hz. A missed window starts with an empty
+// history, including after the spectrum was parked or the clock rewound.
+bool advanceImpacts(GpuAtmosphere& out, double time, const float camera[3], RippleClock& clock)
+{
+    if (!out.waterSpectrum || out.waterFroth == NO_SKY_TEXTURE)
+    {
+        clock.impactLayer = out.impactLayer = 0;
+        return false;
+    }
+    constexpr double tick = 1.0 / 20.0;
+    const double elapsed = time - clock.impactTime;
+    const bool reset = !clock.impactLayer || elapsed < 0.0 || elapsed > 0.5;
+    const bool update = reset || elapsed >= tick;
+    if (update)
+    {
+        clock.impactTime = reset ? time : time - std::fmod(elapsed, tick);
+        clock.impactLayer = clock.impactLayer == 1 ? 2 : 1;
+        for (int i = 0; i < 2; ++i)
+        {
+            const float cell = std::floor(camera[i] / RIPPLE_CELL);
+            out.impactCells[i + 2] = reset ? cell + IMPACT_SIZE : clock.impactCell[i];
+            clock.impactCell[i] = cell;
+        }
+    }
+    out.impactCells[0] = clock.impactCell[0];
+    out.impactCells[1] = clock.impactCell[1];
+    out.impactLayer = clock.impactLayer;
+    return update;
+}
+
 void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[3], bool visible, RippleClock& clock)
 {
     const float cellX = std::floor(camera[0] / RIPPLE_CELL);

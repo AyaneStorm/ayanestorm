@@ -116,7 +116,7 @@ set(ASR_MACOIT_COLOR asrSceneMacOITColorF asrSceneMacOITWaterF)
 foreach(shader asrTestTriangleV asrTestTriangleF asrUIV asrUIF asrSceneCullC asrScenePyramidC asrSceneVisibilityV
         asrSceneVisibilityF asrSceneMaskedV asrSceneMaskedF asrSceneClassifyC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSceneCompositeV asrSceneCompositeF asrSceneSkinC
         asrSceneMacOITV asrSceneMacOITLitV asrSceneMacOITKeysF asrSceneMacOITTailF ${ASR_MACOIT_COLOR} asrSceneMacOITResolveC asrSceneMacOITClearC
-        asrOverlayV asrOverlayMaskF asrOverlayHudF asrOverlayOutlineF asrOverlayDepthF asrWaterExclusionV asrWaterExclusionF asrWaterWakeC
+        asrOverlayV asrOverlayMaskF asrOverlayHudF asrOverlayOutlineF asrOverlayDepthF asrWaterExclusionV asrWaterExclusionF asrWaterWakeC asrWaterImpactC
         asrTextureMipC asrEncodeBC1C asrEncodeBC45C asrEncodeBC7C
         asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC
         asrSkyStarsV asrSkyStarsF asrSceneBloomC
@@ -181,7 +181,9 @@ endforeach()
 add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrSceneMacOITWaterF.spv APPEND
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrWaterShared.glsl)
 add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrWaterC.spv APPEND
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrWater.glsl)
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrWater.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrWaterShared.glsl)
+add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrWaterImpactC.spv APPEND
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCounts.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrWaterShared.glsl)
 foreach(shader asrWaterC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneResolve.glsl)
@@ -194,7 +196,7 @@ endforeach()
 # The sky's tables, the resolve and Mac OIT's passes (through asrSceneMacOIT.glsl) share the atmosphere functions.
 foreach(shader asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC
         asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSceneMacOITKeysF asrSceneMacOITTailF ${ASR_MACOIT_COLOR}
-        asrSkyStarsV asrSkyStarsF asrWaterC asrWaterWakeC)
+        asrSkyStarsV asrSkyStarsF asrWaterC asrWaterWakeC asrWaterImpactC)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrAtmosphere.glsl)
 endforeach()

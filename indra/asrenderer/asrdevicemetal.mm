@@ -1047,7 +1047,8 @@ private:
         mSunShadowBlurPipeline = createComputePipeline(shaderDir, "asrSunShadowBlurC", error);
         mAmbientOcclusionPipeline = createComputePipeline(shaderDir, "asrAmbientOcclusionC", error);
         mWakePipeline = createComputePipeline(shaderDir, "asrWaterWakeC", error);
-        mWaterPipeline = mWakePipeline ? createComputePipeline(shaderDir, "asrWaterC", error) : nil;
+        mImpactPipeline = mWakePipeline ? createComputePipeline(shaderDir, "asrWaterImpactC", error) : nil;
+        mWaterPipeline = mImpactPipeline ? createComputePipeline(shaderDir, "asrWaterC", error) : nil;
         if (mWaterPipeline)
         {
             // The water exclusion faces into the refraction copy's alpha (asrWaterExclusionF.glsl).
@@ -2489,6 +2490,7 @@ private:
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced before Mac OIT
         atmosphere.waterFroth = mWaterFroth;
+        mUpdateImpacts = advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as float4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -2986,6 +2988,19 @@ private:
             [fft setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
             const uint32_t groups = step < 2 ? WAVE_SPECTRUM_SIZE : WAVE_SPECTRUM_SIZE / 8;
             [fft dispatchThreadgroups:MTLSizeMake(groups, step < 2 ? 1 : groups, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
+        // The contacts use the freshly transformed wave heights.
+        if (mUpdateImpacts)
+        {
+            [fft setComputePipelineState:mImpactPipeline];
+            for (uint32_t phase = 0; phase < 3; ++phase)
+            {
+                [fft memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                mScenePush.phase = phase;
+                [fft setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+                const MTLSize groups = phase == 1 ? MTLSizeMake(64, 8, 1) : MTLSizeMake(IMPACT_SIZE / 8, IMPACT_SIZE / 8, 1);
+                [fft dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            }
         }
         [fft updateFence:mSceneFence];
         [fft endEncoding];
@@ -4700,6 +4715,8 @@ private:
     id<MTLTexture> mAmbientOcclusionBlur = nil; // R8, the blur's pass along x
     id<MTLComputePipelineState> mAmbientOcclusionPipeline = nil;
     id<MTLComputePipelineState> mWakePipeline = nil; // asrWaterWakeC.glsl
+    id<MTLComputePipelineState> mImpactPipeline = nil; // asrWaterImpactC.glsl
+    bool mUpdateImpacts = false;
     id<MTLComputePipelineState> mWaterPipeline = nil; // asrWaterC.glsl
     id<MTLRenderPipelineState> mWaterExclusionPipeline = nil; // asrWaterExclusionV/F.glsl
     id<MTLBuffer> mWaterExclusion[FRAMES_IN_FLIGHT]{}; // the exclusion triangles, per slot

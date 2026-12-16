@@ -386,9 +386,10 @@ struct GpuAtmosphere
     uint32_t rippleActive; // 0 idle, 1 deep water, 2 sampled bed
     RippleBed rippleBed;
     uint32_t waterFroth;
-    uint32_t ripplePadding;
+    uint32_t impactLayer; // 0 off, 1 or 2 for the latest obstacle foam grid
+    float impactCells[4]; // current and previous grid centres in world cells
 };
-static_assert(sizeof(GpuAtmosphere) == 2624, "asrAtmosphere.glsl reads this layout");
+static_assert(sizeof(GpuAtmosphere) == 2640, "asrAtmosphere.glsl reads this layout");
 static_assert(offsetof(GpuAtmosphere, rippleBed) == 1584 && offsetof(RippleBed, depths) == 8);
 
 // The wave spectrum (Sierra Water, MIT: spectrum.js): two square bands, WAVE_SPECTRUM_LENGTHS
@@ -409,7 +410,11 @@ constexpr uint32_t WAVE_FOCUS_SIZE = 256;
 constexpr uint32_t WAVE_FOCUS_LEVELS = 9; // 256 down to 1
 constexpr uint32_t WATER_FOCUS_SLOT = 65534; // never given to a texture either (asrtexturequeue.cpp)
 constexpr uint64_t WAVE_FOCUS_OFFSET = WAVE_SPECTRUM_SLOPES_OFFSET + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8;
-constexpr uint64_t WAVE_SPECTRUM_BYTES = WAVE_FOCUS_OFFSET + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE;
+// Two world-space foam layers behind the focus map. On each tick the
+// destination doubles as the atomic triangle contact map before spreading.
+constexpr uint32_t IMPACT_SIZE = 256;
+constexpr uint64_t WAVE_SPECTRUM_BYTES = WAVE_FOCUS_OFFSET + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE
+                                     + 2 * IMPACT_SIZE * IMPACT_SIZE * sizeof(uint32_t);
 constexpr uint32_t WATER_PHASE_UNDER = 0x300; // asrWater.glsl's push.phase: the view below the water, after phase 1
 constexpr uint32_t WATER_PHASE_SPECTRUM = 0x200; // asrWater.glsl's push.phase: + 0 rows, + 1 columns, + 2 slopes, + 3 focus
 
@@ -429,6 +434,9 @@ constexpr uint32_t RIPPLE_MAX_STEPS = 8;    // per frame; a longer frame drops t
 // A device's ripple clock, kept across frames.
 struct RippleClock
 {
+    double impactTime = -1.0;
+    float impactCell[2]{};
+    uint32_t impactLayer = 0;
     uint32_t band = 0;
     double wakeUntil = -1.0; // let a shed trail fade before parking the simulation
     bool fresh = true;
@@ -448,6 +456,9 @@ struct RippleClock
 // once per frame after fillAtmosphere(); camera: the camera's position in its frame. Hidden
 // water (waterInView() false) runs no steps.
 void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[3], bool visible, RippleClock& clock);
+
+// Called after the backend supplies waterSpectrum. True schedules a grid update.
+bool advanceImpacts(GpuAtmosphere& out, double time, const float camera[3], RippleClock& clock);
 
 // Whether any of the view's rays can meet water from above: the camera above the lowest
 // water and its lowest frustum ray pointing down. Else the water pass is skipped entirely.

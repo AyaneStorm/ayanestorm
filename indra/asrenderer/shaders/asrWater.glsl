@@ -242,28 +242,62 @@ vec4 rippleSurface(AtmosphereRef w, vec2 xy)
     return vec4(surface.xy / RIPPLE_CELL, surface.zw) * fade;
 }
 
+// The impact grid persists independently of the faster hull and avatar
+// solver. One lookup rejects empty cells before filtering the foam.
+float impactFoam(AtmosphereRef w, vec2 xy)
+{
+    if (w.impactLayer == 0u)
+        return 0.0;
+    const vec2 g = xy / RIPPLE_CELL;
+    const vec2 d = abs(g - w.impactCells.xy);
+    const float edge = max(d.x, d.y);
+    if (edge >= 126.0)
+        return 0.0;
+    SpectrumRef s = SpectrumRef(w.waterSpectrum);
+    const ivec2 cell = ivec2(floor(g));
+    const float a = uintBitsToFloat(s.impacts[impactIndex(cell, w.impactLayer)]);
+    if (a < 0.005)
+        return 0.0;
+    const vec2 f = fract(g) - 0.5;
+    const ivec2 stepTo = ivec2(sign(f));
+    const float b = uintBitsToFloat(s.impacts[impactIndex(cell + ivec2(stepTo.x, 0), w.impactLayer)]);
+    const float c = uintBitsToFloat(s.impacts[impactIndex(cell + ivec2(0, stepTo.y), w.impactLayer)]);
+    const float e = uintBitsToFloat(s.impacts[impactIndex(cell + stepTo, w.impactLayer)]);
+    const float mass = mix(mix(a, b, abs(f.x)), mix(c, e, abs(f.x)), abs(f.y));
+    // Keep the dilute fringe in the simulation so it can drift and collect,
+    // but show bubbles only in the dense strip next to the contact.
+    return min(1.0, mass * 1.65) * smoothstep(0.14, 0.47, mass) * (1.0 - smoothstep(94.0, 126.0, edge));
+}
+
 // Sierra Water, water.js propellerWash and hullWater. Air scatters light
 // below the surface. Only islands of bubbles obscure the reflections.
-vec4 wakeFoam(AtmosphereRef w, ivec2 pixel, vec4 wake, vec2 xy, vec2 dx, vec2 dy,
+vec4 wakeFoam(AtmosphereRef w, ivec2 pixel, vec4 wake, float impact, vec2 xy, vec2 dx, vec2 dy,
               vec2 slope, vec3 ray, float depth, vec3 light, inout vec3 refracted)
 {
-    if (max(wake.b, wake.a) <= 0.002 || w.waterFroth == WATER_NO_TEXTURE)
+    if (max(impact, max(wake.b, wake.a)) <= 0.002 || w.waterFroth == WATER_NO_TEXTURE)
         return vec4(0.0);
 
     const float column = min(depth, 0.24 / max(0.54, -ray.z));
     const vec2 q = xy + 0.096 * wake.xy;
     const mat2 turn = mat2(0.82, 0.57, -0.57, 0.82) * 0.41;
-    const vec2 at = turn * (q + ray.xy * (0.5 * column)) - 0.026 * w.spectrumClock;
-    const vec2 uv = q * 0.87 + 0.038 * slope + vec2(-0.025, 0.013) * w.spectrumClock;
+    // Let contact flecks linger. A passing wake keeps its usual scrolling.
+    const float rate = max(wake.b, wake.a) > 0.002 ? 1.0 : 0.5;
+    const float driftTime = rate * w.spectrumClock;
+    const vec2 at = turn * (q + ray.xy * (0.5 * column)) - 0.026 * driftTime;
+    const vec2 uv = q * 0.87 + 0.038 * rate * slope + vec2(-0.025, 0.013) * driftTime;
     const vec3 cloud = sampleBits(pixel, w.waterFroth, at, turn * dx * 1.79, turn * dy * 1.79).rgb - 0.5;
     const vec3 film = sampleBits(pixel, w.waterFroth, uv, dx * 0.87, dy * 0.87).rgb - 0.5;
     const float flocs = max(0.0, 1.0 + 2.44 * cloud.r + 2.34 * cloud.b + 1.12 * film.b);
     const float tau = 2.43 * wake.a * column * flocs;
     refracted = mix(refracted, light * vec3(0.298, 0.391, 0.366), tau / (1.0 + tau));
 
-    const float islands = 0.895 * wake.b + 0.22 * wake.a + 0.49 * cloud.r + 0.45 * cloud.g
-                        + 0.54 * film.g + 0.24 * film.b;
-    const float density = smoothstep(0.19, 0.71, islands) * smoothstep(0.027, 0.33, wake.b + 0.145 * wake.a);
+    // Thin impact wash lets the water show through. Keep the stronger
+    // wake coverage when a boat passes through the same patch.
+    const float grain = 0.49 * cloud.r + 0.45 * cloud.g + 0.54 * film.g + 0.24 * film.b;
+    const float islands = 0.895 * wake.b + 0.22 * wake.a + grain;
+    const float trail = smoothstep(0.19, 0.71, islands) * smoothstep(0.027, 0.33, wake.b + 0.145 * wake.a);
+    const float wash = smoothstep(0.19, 0.71, 0.895 * impact + grain) * smoothstep(0.027, 0.33, impact);
+    const float density = max(trail, 0.54 * wash);
     const vec3 bubbles = light * vec3(0.79, 0.87, 0.864) * (0.614 + 0.68 * film.b + 0.34 * cloud.g);
     return vec4(bubbles, density * (0.785 + 0.39 * film.g));
 }
@@ -997,7 +1031,8 @@ void main()
         swash = shoreFoam(w, pixel, shoreDepth, point.xy, xyDx, xyDy, wavef.xy);
     }
 #endif
-    const vec4 froth = wakeFoam(w, pixel, wake, point.xy, xyDx, xyDy, wavef.xy, direction,
+    const float impact = impactFoam(w, point.xy + 0.14 * wavef.xy);
+    const vec4 froth = wakeFoam(w, pixel, wake, impact, point.xy, xyDx, xyDy, wavef.xy, direction,
                                 below, irradiance / ATMOSPHERE_PI, refracted);
     const float foam = froth.a;
 

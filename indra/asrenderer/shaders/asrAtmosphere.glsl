@@ -120,6 +120,8 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     vec2 rippleBedOrigin;
     uint rippleDepths[256];
     uint waterFroth;
+    uint impactLayer;
+    vec4 impactCells;
 };
 
 // SkyStar in asratmosphere.h.

@@ -345,9 +345,11 @@ void declareSceneGraph(FrameGraph& graph)
                                   { ResultWaterWake, ComputeRead | ComputeWrite | Keep } });
     // Advance the waves while depth and scene colour still have their compute layouts.
     graph.addPass("water spectrum", { { ResultSceneData, ComputeRead },
+                                      { ResultVisibleClusters, ComputeRead },
+                                      { ResultDrawArguments, ComputeRead },
                                       { ResultDepth, ComputeRead },
                                       { ResultSceneColor, ComputeRead | ComputeWrite | Keep },
-                                      { ResultWaterSpectrum, ComputeWrite } });
+                                      { ResultWaterSpectrum, ComputeRead | ComputeWrite | Keep } });
     // The stars, added to the lit image where the depth is still the far plane, before the
     // blended layers go over it.
     graph.addPass("stars", { { ResultTransmittanceLut, FragmentRead },

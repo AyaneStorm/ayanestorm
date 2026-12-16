@@ -1218,6 +1218,10 @@ public:
         {
             place(mSphere, rockMaterial, r[0], r[1], bedHeight(r[0], r[1]), r[2], r[2] * 0.8f, r[3], false);
         }
+        // Impact foam: a broken waterline and a narrow gap off the wake route.
+        place(mSphere, rockMaterial, 274.f, 24.f, -0.5f, 1.65f, 1.3f, 1.55f, false);
+        place(mSphere, rockMaterial, 273.f, 25.2f, -0.4f, 0.9f, 1.2f, 0.95f, false);
+        place(mSphere, rockMaterial, 274.8f, 21.7f, -0.5f, 0.8f, 0.7f, 0.9f, false);
         // A pier out from the shore, for the planar reflection (W2): posts from the bed up past
         // the water, a deck over it, the last post red.
         asr::MaterialDesc wood = rock;
