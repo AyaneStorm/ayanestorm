@@ -53,6 +53,11 @@ const float WAVE_SCATTER_SKY = 0.3;      // the sky's light through a wave
 
 const float PLANAR_SHIFT_SCALE = 0.3;    // the waves' shift of the planar reflection, of their reflected ray's: the EEP normal maps are steep
 const float PLANAR_SHIFT_MAX = 0.03;     // uv: its largest
+#ifdef ASR_WATER_CLASSIC
+const float PLANAR_MIRROR = 1.0;
+#else
+const float PLANAR_MIRROR = 0.88;        // Sierra Water's mirror, a little darker than the scene
+#endif
 
 const float WATER_FOG_LIGHT_CLAMP = 0.3; // LLSettingsVOWater::WATER_FOG_LIGHT_CLAMP
 const uint WATER_NO_TEXTURE = 0xFFFFFFFFu; // NO_SKY_TEXTURE
@@ -113,8 +118,23 @@ float waterHit(AtmosphereRef a, vec3 camera, vec3 direction, out float height)
 vec3 waveLayer(ivec2 pixel, AtmosphereRef a, vec2 uv, vec2 uvDx, vec2 uvDy);
 
 // The long wave layers' slope at a world point (waterV.glsl's big and second little wave).
+vec4 spectrumSlopes(ivec2 pixel, vec2 p, float length_, vec2 dx, vec2 dy);
+
+// The waves' slope at a world point, unfiltered: Sierra's spectrum when there is one (its two
+// bands, as caustics.js moves the bed's light with both), else the EEP layers.
 vec2 causticSlope(ivec2 pixel, AtmosphereRef w, vec2 xy)
 {
+#ifndef ASR_WATER_CLASSIC
+    if (w.waterSpectrum != 0ul)
+    {
+        const vec2 along = w.windRipple.zw;
+        const vec2 across = vec2(-along.y, along.x);
+        const vec2 p = mat2(along.x, across.x, along.y, across.y) * xy;
+        const vec2 s = (spectrumSlopes(pixel, p, 26.4, vec2(0.0), vec2(0.0)).rg + spectrumSlopes(pixel, p, 5.82, vec2(0.0), vec2(0.0)).ba) *
+                       ((0.55 + 0.75 * w.windStrength) / 0.35); // undoes CAUSTIC_STRENGTH, meant for the steeper maps
+        return along * s.x + across * s.y;
+    }
+#endif
     xy.x += (cos(xy.x * 0.08) + sin(xy.y * 0.02)) * 6.0;
     const vec3 a = waveLayer(pixel, w, xy * 0.04 + w.waterWaves.xy * 0.055, vec2(0.0), vec2(0.0));
     const vec3 b = waveLayer(pixel, w, xy * vec2(0.1, 0.2) + w.waterWaves.xy * 0.1, vec2(0.0), vec2(0.0));
@@ -680,7 +700,7 @@ void main()
     vec3 kept = exp(-lakeLoss * (lakeShape * below + lakeAbsorbShape * bedDepth / sunDownCos));
     // Caustics on a bed 5 cm to 8 m down, in the sun, fading out as the sun sets.
     const float causticFade = smoothstep(0.05, 0.4, bedDepth) * (1.0 - smoothstep(4.0, 8.0, bedDepth)) * smoothstep(0.0, 0.15, e.sunDirection.z) * shadow.x;
-    if (causticFade > 0.0 && w.waterNormalTexture != WATER_NO_TEXTURE)
+    if (causticFade > 0.0 && (w.waterNormalTexture != WATER_NO_TEXTURE || w.waterSpectrum != 0ul))
     {
         const vec3 sunDown = vec3(-e.sunDirection.xy / 1.333, -sunDownCos);
         kept *= mix(1.0, causticFocus(pixel, w, point.xy + direction.xy * below, bedDepth, -sunDown), causticFade);
@@ -722,12 +742,25 @@ void main()
         // direction mirrored is a main view ray, and the shift from this pixel's own ray is the
         // waves' distortion. Where it holds nothing it is the sky: the probes would show again
         // what it already shows, blurred and in the wrong place.
+        vec2 at;
+#ifdef ASR_WATER_CLASSIC
         const vec4 waved = view.viewProjection * vec4(reflected.xy, -reflected.z, 0.0);
         const vec4 flat_ = view.viewProjection * vec4(direction, 0.0);
         vec2 shift = waved.w > 1e-6 && flat_.w > 1e-6 ? (waved.xy / waved.w - flat_.xy / flat_.w) * (0.5 * PLANAR_SHIFT_SCALE) : vec2(0.0);
         shift *= min(1.0, PLANAR_SHIFT_MAX / max(length(shift), 1e-6));
-        const vec4 planar = planarReflection(view, uv + shift);
-        reflectedLight = planar.rgb + fallback * (1.0 - planar.a);
+        at = uv + shift;
+#else
+        // Sierra Water's lookup (water.js): a point 36 m along the waves' reflected ray, seen
+        // through the mirror camera, so the waves move it as much as they turn the ray.
+        const vec3 far_ = relative + vec3(reflected.xy, max(reflected.z, 0.006)) * 36.0;
+        const vec4 clip = view.viewProjection * vec4(far_.xy, 2.0 * (height - camera.z) - far_.z, 0.0) + view.viewProjection * vec4(camera, 1.0);
+        at = clip.w > 1e-4 ? clip.xy / clip.w * 0.5 + 0.5 : uv;
+#endif
+        const vec4 planar = planarReflection(view, at);
+        // Outside the image, the sky (their rim fade); their mirror is a little darker.
+        const float rim = max(abs(at.x - 0.5), abs(at.y - 0.5));
+        const float inside = 1.0 - smoothstep(0.441, 0.5, rim);
+        reflectedLight = planar.rgb * (PLANAR_MIRROR * inside) + fallback * (1.0 - planar.a * inside);
     }
     else
     {
