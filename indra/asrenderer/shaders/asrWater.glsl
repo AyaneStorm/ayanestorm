@@ -63,19 +63,8 @@ const float WATER_FOG_LIGHT_CLAMP = 0.3; // LLSettingsVOWater::WATER_FOG_LIGHT_C
 const uint WATER_NO_TEXTURE = 0xFFFFFFFFu; // NO_SKY_TEXTURE
 const uint WATER_SPECTRUM_SLOT = 65535u;   // asratmosphere.h: the wave spectrum's slopes, bindless
 const uint WATER_FOCUS_SLOT = 65534u;      // asratmosphere.h: the light its short band focuses
-const int WAVE_FOCUS_SIZE = 256;
 
-// The water height over a world point.
-float waterHeightAt(AtmosphereRef a, vec2 xy)
-{
-    const vec2 cell = floor((xy - a.waterGrid.xy) / a.waterGrid.z);
-    if (any(lessThan(cell, vec2(0.0))) || any(greaterThanEqual(cell, vec2(3.0))))
-    {
-        return a.waterGrid.w;
-    }
-    const uint i = uint(cell.y) * 3u + uint(cell.x);
-    return a.waterHeights[i >> 2][i & 3u];
-}
+#include "asrWaterShared.glsl" // the water's height, waves and medium, shared with Mac OIT
 
 // How far along the ray the nearest water seen from above lies, or -1; its height.
 float waterHit(AtmosphereRef a, vec3 camera, vec3 direction, out float height)
@@ -131,7 +120,7 @@ vec2 causticSlope(ivec2 pixel, AtmosphereRef w, vec2 xy)
     {
         const vec2 along = w.windRipple.zw;
         const vec2 across = vec2(-along.y, along.x);
-        const vec2 p = mat2(along.x, across.x, along.y, across.y) * xy;
+        const vec2 p = windFrame(w, xy);
         const vec2 s = (spectrumSlopes(pixel, p, 26.4, vec2(0.0), vec2(0.0)).rg + spectrumSlopes(pixel, p, 5.82, vec2(0.0), vec2(0.0)).ba) *
                        ((0.55 + 0.75 * w.windStrength) / 0.35); // undoes CAUSTIC_STRENGTH, meant for the steeper maps
         return along * s.x + across * s.y;
@@ -334,17 +323,6 @@ const uint WATER_PHASE_REFLECTION = 0x100u; // push.phase: the planar reflection
 // rows then columns (one workgroup of 64 a line, a 128-point FFT in shared memory), then its
 // slopes, which the device copies into the last bindless slot and filters into mips.
 const uint WATER_PHASE_SPECTRUM = 0x200u; // + 0 rows, + 1 columns, + 2 slopes
-const int SPECTRUM_N = 128;
-const vec2 SPECTRUM_LENGTHS = vec2(26.4, 5.82);
-
-layout(buffer_reference, std430) buffer SpectrumRef
-{
-    vec4 seeds[SPECTRUM_N * SPECTRUM_N];  // each band's complex amplitude
-    vec2 field[SPECTRUM_N * SPECTRUM_N];  // band 0 real, band 1 imaginary
-    uvec2 slopes[SPECTRUM_N * SPECTRUM_N]; // half floats: band 0 xy, band 1 xy
-    uint focus[WAVE_FOCUS_SIZE * WAVE_FOCUS_SIZE / 4]; // bytes: the focused light
-};
-
 shared vec2 spectrumLine[SPECTRUM_N];
 
 // Both bands' heights at a mode and time packed in one complex value: each band's field is
@@ -532,41 +510,6 @@ const uint WATER_PHASE_UNDER = 0x300u; // push.phase: after phase 1, over its sh
 const float WATER_LENS = 0.204;        // their portRadius: the lens the waterline crosses, metres
 const float WATERLINE_SPAN = 4.5;      // pixels either side of the line the film blends over
 
-// The waves' height at a world point: both spectrum bands, bilinear, as the shading scales them.
-float spectrumHeight(AtmosphereRef w, vec2 xy)
-{
-#ifndef ASR_WATER_CLASSIC
-    if (w.waterSpectrum != 0ul)
-    {
-        SpectrumRef s = SpectrumRef(w.waterSpectrum);
-        const vec2 along = w.windRipple.zw;
-        const vec2 across = vec2(-along.y, along.x);
-        const vec2 p = mat2(along.x, across.x, along.y, across.y) * xy;
-        float h = 0.0;
-        for (int band = 0; band < 2; ++band)
-        {
-            const vec2 at = p / SPECTRUM_LENGTHS[band] * float(SPECTRUM_N) - 0.5;
-            const ivec2 low = ivec2(floor(at));
-            const vec2 part = at - vec2(low);
-            for (int k = 0; k < 4; ++k)
-            {
-                const ivec2 t = (low + ivec2(k & 1, k >> 1)) & (SPECTRUM_N - 1);
-                const vec2 f = s.field[t.y * SPECTRUM_N + t.x];
-                h += ((k & 1) != 0 ? part.x : 1.0 - part.x) * ((k >> 1) != 0 ? part.y : 1.0 - part.y) * (band == 0 ? f.x : f.y);
-            }
-        }
-        return h * PLANAR_MIRROR * (0.55 + 0.75 * w.windStrength);
-    }
-#endif
-    return 0.0;
-}
-
-// The water's surface over a point, with the waves.
-float waterSurfaceAt(AtmosphereRef w, vec2 xy)
-{
-    return waterHeightAt(w, xy) + spectrumHeight(w, xy);
-}
-
 // The lens point's height for a pixel: the eye moved along the camera's up by the row's place.
 float lensHeight(ViewRef view, vec2 ndc)
 {
@@ -623,10 +566,8 @@ vec3 underwaterColour(ViewRef view, AtmosphereRef w, ivec2 pixel, vec3 eye, vec3
     const float tOpaque = behind > 0.0 ? behind / max(along, 1e-4) : 1e6;
     const float tSurface = direction.z > 1e-4 ? (surface - eye.z) / direction.z : 1e6;
     const float t = min(min(tOpaque, tSurface), 1e3);
-    const float lakeLoss = w.waterFog.w * 0.0202;
-    // Sierra's values are display values for a day's light: times the sun's light / pi here.
-    // `light` is their daylight (0 at night), `shelf` their shallow sandy water: they take it
-    // from the bed's depth under the eye, unknown here, so from the eye's depth plus a metre.
+    // As underwaterMedium(): Sierra's display values times the sun's light / pi, their daylight,
+    // their shallow sandy water from the eye's depth plus a metre.
     const vec3 sunScale = e.sunLight * (1.0 / ATMOSPHERE_PI);
     const float light = sunUp;
     const float shelf = clamp((4.6 - (surface - eye.z + 1.0)) / 3.6, 0.0, 1.0);
@@ -691,21 +632,9 @@ vec3 underwaterColour(ViewRef view, AtmosphereRef w, ivec2 pixel, vec3 eye, vec3
 
     // The water between (dive.js gather, for a clear lake: no silt, hull, wake, inlet or rapids).
     const float depth = min(36.0, t);
-    const float h = max(0.0, surface - (eye.z + direction.z * depth));
     const vec3 sunRay = -refract(-e.sunDirection, up, 0.7502);
     const vec2 refraction = sunRay.xy / max(0.001, sunRay.z);
-    const float scatteringCosine = clamp(dot(direction, sunRay), -1.0, 1.0);
-    const float forward = max(0.0, scatteringCosine);
-    // Their lake loss (lake-optics.js) scaled by the EEP fog density as the shading above does:
-    // turbidity 1 is their clear lake.
-    const float turbidity = lakeLoss / 0.353;
-    const vec3 lakeAbsorption = vec3(0.298, 0.058, 0.044);
-    const vec3 lakeExtinction = lakeAbsorption + 0.22;
-    const float incoming = h * mix(1.193, 1.0 / max(sunRay.z, 0.05), light);
-    const vec3 tau = (lakeAbsorption * (depth + incoming) + 0.22 * depth + 0.03 * h) * turbidity;
-    const vec3 beta = lakeExtinction * turbidity;
-    const float point = 0.5 + 0.5 * direction.z;
-    vec3 ambient = mix(vec3(0.0014, 0.017, 0.028), vec3(0.006, 0.074, 0.094), point * point) * (0.41 + 0.59 * light);
+    const float forward = max(0.0, dot(direction, sunRay));
     // Shafts: the light the waves focus where each step's sunlight entered the water, read from
     // the focus image at the footprint of a step, so the steps cannot alias. Sierra takes 8
     // steps, whose footprint blurs the shafts away; 32 keep them visible as rays (their sum
@@ -717,9 +646,6 @@ vec3 underwaterColour(ViewRef view, AtmosphereRef w, ivec2 pixel, vec3 eye, vec3
     const float start = max(0.0, surface - eye.z);
     const vec2 travelXY = direction.xy - refraction * direction.z;
     const vec2 entry = eye.xy + start * refraction;
-    const vec2 windAlong = w.windRipple.zw;
-    const vec2 windAcross = vec2(-windAlong.y, windAlong.x);
-    const mat2 toWind = mat2(windAlong.x, windAcross.x, windAlong.y, windAcross.y) / SPECTRUM_LENGTHS.y;
     const float pitch = length(travelXY) * travel * stepShare / SPECTRUM_LENGTHS.y * float(WAVE_FOCUS_SIZE);
     const float footprint = max(1.0, 0.25 * pitch) / float(WAVE_FOCUS_SIZE); // their level, as texel steps
     float weight = exp(-0.147 * travel * 0.5 * stepShare);
@@ -727,30 +653,21 @@ vec3 underwaterColour(ViewRef view, AtmosphereRef w, ivec2 pixel, vec3 eye, vec3
     for (int i = 0; i < SHAFT_STEPS; ++i)
     {
         const vec2 foot = entry + travelXY * ((float(i) + 0.5) * travel * stepShare);
-        shafts += (waves ? sampleBits(pixel, WATER_FOCUS_SLOT | (1u << 28), toWind * foot, vec2(footprint, 0.0), vec2(0.0, footprint)).r : 0.5) * weight;
+        shafts += (waves ? sampleBits(pixel, WATER_FOCUS_SLOT | (1u << 28), windFrame(w, foot) / SPECTRUM_LENGTHS.y, vec2(footprint, 0.0), vec2(0.0, footprint)).r : 0.5) * weight;
         weight *= transmission;
     }
     shafts *= 8.0 * stepShare;
-    // Unresolved distant shafts merge into the blue-green water column.
-    const float distant = 0.84 * smoothstep(3.0, 13.0, depth) * (1.0 - 0.49 * forward);
-    shafts = mix(shafts, 1.51, 0.79 * distant);
-    ambient += vec3(0.002, 0.017, 0.028) * distant * light;
-    const vec3 scatter = ambient + light * vec3(0.095, 0.205, 0.196) * (0.24 + 0.76 * forward) * (shafts * 0.195 + 0.91 * pow(forward, 9.0));
-    const vec3 T = exp(-tau);
-    const vec3 veil = 1.0 - exp(-beta * depth);
-    // The eye adapts below the split view; the floor's diffuse return is warmer in shallows.
-    const float adapt = light * smoothstep(0.095, 0.73, start);
-    const float skin = scenery ? 0.0 : smoothstep(0.05, 0.76, direction.z);
-    const float bounce = mix(0.26, 1.43, shelf) * (1.0 - 0.36 * smoothstep(2.0, 11.0, depth)) * (1.0 - 0.90 * skin);
-    const vec3 tint = mix(vec3(1.0), vec3(1.34, 1.103, 0.721), bounce * adapt);
-    // Relative Henyey-Greenstein lobe, g 0.575.
-    const float hg = 0.669375 * pow(1.330625 - 1.15 * scatteringCosine, -1.5);
-    const vec3 flux = mix(vec3(0.038, 0.077, 0.092), vec3(0.15, 0.139, 0.064), bounce);
-    const float roof = smoothstep(-0.01, 0.64, direction.z);
-    const vec3 broad = flux * (0.288 * hg + 0.221) * (0.235 + 0.185 * shafts) + flux * 0.248 * roof * (0.64 + 0.34 * hg);
-    vec3 result = base * T * mix(vec3(1.0), tint, 0.74) + sunScale * (scatter * tint * veil + broad * adapt * (1.0 - exp(-min(11.0, depth) * 0.264)));
-    result *= 1.0 + (0.473 + 0.34 * skin) * adapt;    // Their specks, two grid sizes, brighter toward the sun.
-    const vec3 drift = vec3(windAlong * (0.05 * w.spectrumClock), -0.013 * w.spectrumClock);
+    const WaterMedium medium = underwaterMedium(w, e, eye, direction, t, surface, scenery, shafts);
+    vec3 result = (base * medium.kept + medium.added) * medium.gain;
+    // Their specks, two grid sizes, brighter toward the sun. A lake has no current: they drift
+    // as dive.js's still-water drift (2.8 and 4.7 cm/s) and rise 1.3 cm/s, never with the wind.
+    // Under waves the water itself circles once a period, the circles shrinking with depth as
+    // exp(-k depth) (deep-water orbits): the long band's, 26.4 m (k 0.238, 4.1 s), about 7 cm
+    // across at the surface in a fresh wind, along the waves' direction.
+    const float orbitK = 6.2831853 / SPECTRUM_LENGTHS.x;
+    const float orbitPhase = sqrt(9.81 * orbitK) * w.spectrumClock;
+    const float orbit = 0.035 * (0.55 + 0.75 * w.windStrength) * exp(-orbitK * max(surface - eye.z, 0.0));
+    const vec3 drift = vec3(0.028, 0.047, -0.013) * w.spectrumClock + orbit * vec3(w.windRipple.zw * cos(orbitPhase), sin(orbitPhase));
     const float dust = fleck(eye, drift, direction, depth, 3.21) + fleck(eye, drift, direction, depth, 6.7);
     result += sunScale * vec3(0.368, 0.467, 0.342) * dust * (0.36 + 0.91 * forward) * (0.35 + 0.65 * light);
     return result;
@@ -913,7 +830,7 @@ void main()
         const mat2 toWind = mat2(along.x, across.x, along.y, across.y);
         const float amount = 0.55 + 0.75 * w.windStrength;
         vec2 longSlope;
-        const vec2 s = surfaceWind(pixel, toWind * point.xy, toWind * xyDx, toWind * xyDy, amount, longSlope);
+        const vec2 s = surfaceWind(pixel, windFrame(w, point.xy), toWind * xyDx, toWind * xyDy, amount, longSlope);
         wave1 = wave2 = wave3 = vec3(along * s.x + across * s.y, 1.0);
         // What the mips averaged away, as roughness: the bands' mean square slope (0.081 and
         // 0.051 RMS) as the footprint covers more of the short band's texels.
@@ -934,7 +851,7 @@ void main()
         const vec2 along = w.windRipple.zw;
         const vec2 across = vec2(-along.y, along.x);
         const mat2 toWind = mat2(along.x, across.x, along.y, across.y) / 1.5; // rows: along, across
-        const vec2 windUv = toWind * point.xy - vec2(w.windRipple.x, 0.0);
+        const vec2 windUv = windFrame(w, point.xy) / 1.5 - vec2(w.windRipple.x, 0.0);
         const vec3 n = waveLayer(pixel, w, windUv, toWind * xyDx, toWind * xyDy);
         const vec2 slope = (along * n.x + across * n.y) * w.windStrength;
         wave2.xy += slope;

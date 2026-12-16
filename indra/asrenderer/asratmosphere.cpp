@@ -362,18 +362,32 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
     constexpr double WIND_REPEAT = 1.5;     // metres a repeat of the wind layer covers
     constexpr double WIND_DRIFT = 0.12;     // the ripples' speed as a share of the wind's
     constexpr float WIND_STRONG = 10.f;     // m/s: full strength
-    const float windX = sky.windVelocity[0];
-    const float windY = sky.windVelocity[1];
-    const float windSpeed = std::sqrt(windX * windX + windY * windY);
+    constexpr double WIND_EASE = 3.0;       // seconds: the region's wind steps eased over this
     const double dt = clock.windTime < 0.0 ? 0.0 : std::clamp(sky.waterTime - clock.windTime, 0.0, 0.25);
     clock.windTime = sky.waterTime;
+    const double ease = clock.windStarted ? 1.0 - std::exp(-dt / WIND_EASE) : 1.0;
+    clock.windStarted = true;
+    clock.windVelocity[0] += (sky.windVelocity[0] - clock.windVelocity[0]) * ease;
+    clock.windVelocity[1] += (sky.windVelocity[1] - clock.windVelocity[1]) * ease;
+    const float windX = float(clock.windVelocity[0]);
+    const float windY = float(clock.windVelocity[1]);
+    const float windSpeed = std::sqrt(windX * windX + windY * windY);
+    // The waves' direction is the wind's when first known, then fixed, as Sierra Water's scenes
+    // keep theirs: turning the waves with the region's wind slid them, and the caustics with
+    // them, whenever it changed. The wind then sets only their strength, eased above.
+    if (!clock.windDirectionSet && windSpeed > 0.1f)
+    {
+        clock.windDirection[0] = windX / windSpeed;
+        clock.windDirection[1] = windY / windSpeed;
+        clock.windDirectionSet = true;
+    }
     // In the layer's own frame (turned to the wind) it moves along x.
     clock.windOffset[0] = std::fmod(clock.windOffset[0] + dt * windSpeed * WIND_DRIFT / WIND_REPEAT, 1.0);
     out.windStrength = std::clamp(windSpeed / WIND_STRONG, 0.f, 1.f);
     out.windRipple[0] = float(clock.windOffset[0]);
     out.windRipple[1] = float(clock.windOffset[1]);
-    out.windRipple[2] = windSpeed > 1e-3f ? windX / windSpeed : 1.f;
-    out.windRipple[3] = windSpeed > 1e-3f ? windY / windSpeed : 0.f;
+    out.windRipple[2] = float(clock.windDirection[0]);
+    out.windRipple[3] = float(clock.windDirection[1]);
 
     out.rippleSourceCount = std::min(sky.rippleSourceCount, SkyInput::RIPPLE_SOURCES);
     for (uint32_t i = 0; i < out.rippleSourceCount; ++i)

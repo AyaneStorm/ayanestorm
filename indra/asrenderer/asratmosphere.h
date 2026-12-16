@@ -397,6 +397,12 @@ struct RippleClock
     double time = -1.0; // the simulated time; < 0: not started
     double windOffset[2]{}; // the wind layer's scroll, repeats, kept under 1
     double windTime = -1.0; // the last frame's waterTime
+    // The region's wind arrives in steps (LLWind updates): eased over a few seconds. The waves'
+    // direction is the first wind's, then fixed (advanceRipples()).
+    double windVelocity[2]{};
+    double windDirection[2]{ 1.0, 0.0 };
+    bool windDirectionSet = false;
+    bool windStarted = false;
     float cell[2]{};
 };
 

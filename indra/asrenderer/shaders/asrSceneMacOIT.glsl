@@ -29,8 +29,9 @@ layout(early_fragment_tests) in;
 
 layout(set = 0, binding = 0) uniform texture2D textures[65536];
 layout(set = 0, binding = 1) uniform sampler samplers[4];
-#if MACOIT_PASS == 2
 #include "asrAtmosphere.glsl" // the air in front of each layer
+#include "asrWaterShared.glsl" // or the water, when the eye is under it (every pass: its alpha)
+#if MACOIT_PASS == 2
 #define ASR_LOCAL_LIGHTS
 #include "asrShadow.glsl" // before the lighting: local lights read asr_shadow_local()
 #include "asrSceneLighting.glsl"
@@ -67,6 +68,28 @@ const float MACOIT_OVERESTIMATION = 0.25;
 
 // Log-distance depth, 0 at the near plane and 1 at the far end of the view. Uniform
 // relative precision. 1 / w is the distance along the view axis.
+// The share of a layer's cover that reaches an eye under the water: 1 for a layer in the
+// water; above it, what the flat surface's Fresnel lets through inside Snell's window and
+// nothing past it, where the surface mirrors. Every pass scales the layer's alpha by it, so
+// its keys, tail and colour agree. Sets `surface` to the water's surface over the eye
+// (-1e9 without water; the eye is under the water when below it).
+float macoitWaterThrough(out float surface)
+{
+    AtmosphereRef water = AtmosphereRef(ViewRef(push.view).atmosphere);
+    const vec3 eye = ViewRef(push.view).camera.xyz;
+    surface = water.waterGrid.z > 0.0 ? waterSurfaceAt(water, eye.xy) : -1e9;
+    const vec3 direction = -normalize(vary_toCamera);
+    if (eye.z >= surface || direction.z <= 1e-4 || (surface - eye.z) / direction.z >= length(vary_toCamera))
+    {
+        return 1.0;
+    }
+    const float c = direction.z;
+    const float ct = sqrt(max(0.0, 1.0 - 1.333 * 1.333 * (1.0 - c * c)));
+    const float fs = (1.333 * c - ct) / max(0.001, 1.333 * c + ct);
+    const float fp = (c - 1.333 * ct) / max(0.001, c + 1.333 * ct);
+    return ct > 0.001 ? 1.0 - 0.5 * (fs * fs + fp * fp) : 0.0;
+}
+
 float macoitDepth01()
 {
     ViewRef view = ViewRef(push.view);
@@ -258,11 +281,13 @@ void main()
     {
         discard; // at or in front of layer K-2: exact, not in the moments
     }
-    // Alpha alone: sampled alpha times tint alpha, as tintBaseColor() gives it.
+    // Alpha alone: sampled alpha times tint alpha, as tintBaseColor() gives it, and what of it
+    // reaches an eye under the water (as the other passes).
+    float surface;
     const uint slot = vary_texture & 0xFFFFFu;
     const uint samplerIndex = (vary_texture >> 28) & 3u;
     const float alpha = clamp(textureGrad(sampler2D(textures[nonuniformEXT(slot)], samplers[nonuniformEXT(samplerIndex)]), vary_uv, uvDx, uvDy).a
-                              * vary_color.a, 0.0, 1.0);
+                              * vary_color.a, 0.0, 1.0) * macoitWaterThrough(surface);
     if (alpha < MACOIT_MIN_LAYER_ALPHA)
     {
         discard; // not a layer
@@ -387,10 +412,28 @@ void main()
         }
         else
         {
-            // The layer's own air: the weights then count it at the layer's alpha, as the
-            // resolve counts the opaque surface's at full cover.
-            color.rgb = applyAerial(loadAtmosphere(ViewRef(push.view).atmosphere), color.rgb, gl_FragCoord.xy * ViewRef(push.view).pixelSize.zw,
-                                    length(vary_toCamera));
+            // The layer's own air, or its water when the eye is under it (the water pass's
+            // underwaterMedium(), as the opaque scene gets): the weights then count it at the
+            // layer's alpha, as the resolve counts the opaque surface's at full cover.
+            float surface;
+            const float through = macoitWaterThrough(surface);
+            const vec3 eye = ViewRef(push.view).camera.xyz;
+            if (eye.z < surface)
+            {
+                // Sierra's shafts sum stands at its mean (1): a layer has no ray march of its own.
+                const float t = length(vary_toCamera);
+                const vec3 direction = -vary_toCamera / max(t, 1e-6);
+                const float tSurface = direction.z > 1e-4 ? (surface - eye.z) / direction.z : 1e6;
+                const WaterMedium m = underwaterMedium(AtmosphereRef(ViewRef(push.view).atmosphere), ExposureRef(ViewRef(push.view).exposure), eye,
+                                                       direction, min(t, tSurface), surface, tSurface >= t, 1.0);
+                color.rgb = (color.rgb * m.kept + m.added) * m.gain;
+                color.a *= through;
+            }
+            else
+            {
+                color.rgb = applyAerial(loadAtmosphere(ViewRef(push.view).atmosphere), color.rgb, gl_FragCoord.xy * ViewRef(push.view).pixelSize.zw,
+                                        length(vary_toCamera));
+            }
         }
     }
 #endif
@@ -407,6 +450,10 @@ void main()
     {
         return; // never form a physical buffer address for a pixel outside this view
     }
+#if MACOIT_PASS == 0
+    float surface;
+    color.a *= macoitWaterThrough(surface); // as the colour pass scales it
+#endif
     const float alpha = clamp(color.a, 0.0, 1.0);
     if (alpha <= 0.0)
     {
