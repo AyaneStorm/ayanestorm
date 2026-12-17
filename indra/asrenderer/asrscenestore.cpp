@@ -613,6 +613,8 @@ void SceneStore::applyGeometry(GeometryCommand& command)
     for (const ClusterData& cluster : command.data.clusters)
     {
         ++geometry.buckets[bucketOf(cluster.triangles)];
+        // Shadow bindings compare LOD surface areas before upload, even on the first frame.
+        geometry.triangles += cluster.triangles;
     }
     geometry.skinned = command.data.skinned;
     geometry.jointSpheres = std::move(command.data.jointSpheres);
@@ -2189,8 +2191,6 @@ bool SceneStore::upload(uint32_t id, SceneChunks& chunks)
         to.indices = base + from.indexOffset;
         to.positions = base + data.positionsOffset + (data.skinned ? 1u : 0u); // float positions
         to.attributes = base + data.attributesOffset;
-
-        geometry.triangles += from.triangles;
     }
     writeTable(SceneTable::Clusters, uint32_t(firstCluster), mClusterScratch.data(), clusterCount * sizeof(GpuCluster));
 

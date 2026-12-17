@@ -6,10 +6,12 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 
 ## Avatar shadows and shoreline foam, 17 Dec 2026
 
+- Reverted flat-water refraction after the user reported artifacts from the 16 cm Snell offset. The committed wave refraction remains in use.
 - Fixed and viewer-confirmed. [Shore foam](ayanestorm-new-renderer-water-shores.md) meets the terrain at the waterline.
-- OPEN. Avatar shadow missing body parts after rez. Moving the camera did not restore them. They returned later on the original build. The 28 November LOD issue looked similar, but the cause here remains unconfirmed. Removed the unbuilt near-cascade override.
+- Pending viewer test. Avatar shadow missing body parts after rez. The user saw gaps in views 10, 20 (receiver culling bypassed) and 21 (rigged alpha ignored). Only 19 (camera mesh casting) restored the complete silhouette. Removed temporary views 19–21.
 - At 11:24:42 UTC the viewer logged self fully loaded, zero meshes pending, zero objects waiting to apply and 179 simplified shadow LODs generated. The cumulative count stayed at 179 through 11:30:02. It does not record which meshes cast. Bound instances bypass the static cache. The nearest two maps redraw every frame, and the log recorded only one frame with a moving view omitted through 11:26:02.
-- Temporary ASRendererDebugView tests use view 10's blue shadows on green ground. Compare 10 with 19 (camera mesh where available), 20 (skip receiver and sub-texel rejection for rigged casters), 21 (ignore rigged caster alpha). Return to 10 between tests to distinguish spontaneous recovery. View 21 also fills intentional holes. Remove 19–21 after diagnosis.
+- Found a CPU ordering bug in `asrscenestore.cpp`. Instances can bind before upload. Until upload, triangle counts were zero, so `bindSkinned` and `writeSkinnedBinding` could admit collapsed LODs when both surface estimates were zero. Upload did not rewrite the binding. A later binding write could reject the same LOD, consistent with delayed recovery. The log cannot identify which LOD was used in the capture.
+- Count triangles alongside cluster buckets in `applyGeometry`. Draw statistics still count only uploaded geometry. Restored per-view simplification for all avatars. Added `testShadowLodBeforeUpload` to check a complete coarse tube and a partial band before upload and after rebinding. C++ test pending.
 
 ## Status 14 Dec (user)
 

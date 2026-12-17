@@ -2879,6 +2879,46 @@ void testRemovedShadowChainNotBound()
     expect(a != b, "a geometry removed twice gives its id back once");
 }
 
+// Rez can bind a mesh before any LOD uploads. A complete coarse tube should
+// cast immediately, but the next LOD (just one band) must never be selected.
+void testShadowLodBeforeUpload()
+{
+    asr::SceneQueue queue;
+    asr::SceneStore store(2);
+    FakeChunks chunks;
+    constexpr uint64_t LIMIT = 4 * 1024 * 1024;
+    std::vector<asr::SkinWeights> weights;
+    const asrtest::Mesh fine = asrtest::makeTube(64, 24, weights);
+    asrtest::Mesh coarse = fine;
+    coarse.indices = asrtest::coarseTubeIndices(64, 24, 8, 3);
+    asrtest::Mesh band = coarse;
+    band.indices.resize(8 * 6);
+    const uint32_t bandId = queue.addGeometry(asrtest::build(band, &asrtest::CREATURE_BOX, weights.data()));
+    const uint32_t coarseId = queue.addGeometry(asrtest::build(coarse, &asrtest::CREATURE_BOX, weights.data()), bandId, 60.f);
+    asr::InstanceDesc desc;
+    desc.geometry = queue.addGeometry(asrtest::build(fine, &asrtest::CREATURE_BOX, weights.data()), coarseId, 30.f);
+    desc.skin = queue.addSkin(asrtest::creatureSkin());
+    desc.skeleton = queue.addSkeleton(asrtest::CREATURE_JOINTS);
+    const uint32_t instance = queue.addInstance(desc);
+    chunks.limit = 0;
+    store.update(queue, chunks, 1, LIMIT);
+    expect(store.pendingGeometries() == 3 && store.triangles() == 0, "queued LODs do not count as drawn triangles");
+    const auto validTwin = [&]()
+    {
+        const auto* entry = writtenEntry<asr::GpuInstance>(store, asr::SceneTable::Instances, instance);
+        const auto* main = entry ? writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, entry->binding) : nullptr;
+        const auto* twin = main && main->twin ? writtenEntry<asr::GpuBinding>(store, asr::SceneTable::Bindings, main->twin) : nullptr;
+        return twin && twin->lodWidth[1] > 0.f && twin->lodWidth[2] < 0.f;
+    };
+    expect(validTwin(), "before upload the shadow twin accepts the tube and rejects the band");
+    chunks.limit = 1;
+    store.update(queue, chunks, 2, LIMIT);
+    expect(store.pendingGeometries() == 0 && store.triangles() == fine.indices.size() / 3, "upload counts the mesh once");
+    queue.setInstance(instance, desc);
+    store.update(queue, chunks, 3, LIMIT);
+    expect(validTwin(), "rewriting the binding after upload preserves the same shadow LOD choices");
+}
+
 // A rigged face with no coarser LOD of its own and a shadow chain (InstanceDesc::shadowGeometry):
 // its twin draws from the chain, its finest included, keeps it while bound, and lets it go after.
 void testShadowChain()
@@ -4820,6 +4860,7 @@ int main(int argc, char** argv)
         testSkinStore();
         testDeformationCompaction();
         testShadowChain();
+        testShadowLodBeforeUpload();
         testRemovedShadowChainNotBound();
         testMacOITKeys();
         testFrameGraph();

@@ -676,11 +676,6 @@ uint castingViewsOf(ViewRef view, Instance instance, bool moving, vec3 relative,
 {
     // Only the cascades redrawn this frame (view.shadowDue): the others keep their maps as drawn.
     const uint inside = shadowViewsOf(view, relative, radius, candidates & shadowDueOf(view));
-    // Temporary avatar shadow test. Keep frustum clipping, bypass receiver rejection.
-    if (view.debugView == 20u && moving && (instance.flags & INSTANCE_SKINNED) != 0u)
-    {
-        return inside;
-    }
     return inside == 0u ? 0u : moving ? receiverViewsOf(view, relative, radius, inside) : dirtyViewsOf(view, relative, radius, inside);
 }
 
@@ -842,11 +837,6 @@ shared uint sDemand[MAX_SHADOW_VIEWS * LISTS];
 // from the first cascade that admits one, so the finer views go to the main binding).
 uint twinViews(ViewRef view, Binding twin, vec3 offset, uint views)
 {
-    // Temporary avatar shadow test. Where a main mesh exists, let it cast alone.
-    if (view.debugView == 19u)
-    {
-        return 0u;
-    }
     GeometriesRef geometries = GeometriesRef(push.geometries);
     float width = 0.0;
     uint id = twin.source;

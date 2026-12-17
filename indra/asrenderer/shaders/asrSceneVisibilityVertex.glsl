@@ -119,11 +119,6 @@ void main()
         // texture alpha reaches cutoff / colour alpha. Above 1 nothing is shown.
         vary_alpha = vec2(1.0, material.alphaCutoff / max(material.color.a, 1e-6));
     }
-    // Temporary avatar shadow test. Keep the geometry and ignore its alpha holes.
-    if (view.debugView == 21u && (instance.flags & INSTANCE_SKINNED) != 0u)
-    {
-        vary_alpha = vec2(1.0, 0.0);
-    }
 #endif
 #endif
 }
