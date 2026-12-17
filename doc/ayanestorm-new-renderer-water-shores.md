@@ -12,9 +12,8 @@ for the bank profile and wave motion. Those coordinates have no SL equivalent.
 The default water shader estimates vertical depth from the original opaque
 hit as (behind - waterDepth) * -direction.z / along. The refracted sample
 moves with the normal and has a 0.1 m path minimum. Below 3 m depth the
-shader checks the original hit with asrScenePixelKind.glsl, shared with
-tile classification. Only MATERIAL_TERRAIN gets the shallow colour gradient
-and transparent edge. Mesh beaches are excluded. The water pass reads
+shader checks the refracted hit for terrain tint with asrScenePixelKind.glsl,
+shared with tile classification. Mesh beaches are excluded. The water pass reads
 visibility at binding 0 on both backends.
 
 shoreFoam() samples the existing froth texture in the last 22 cm. The
@@ -26,10 +25,17 @@ Windows Vulkan passed with `--scene --lake --sky noon --water 0 --wind 1 --camer
 The foam followed the sand without outlining the pier posts. Metal runtime
 and animation in the viewer remain unchecked.
 
-Phase 1 rejects dry ground before shading. Moving the water over dry sand
-and leaving a damp strip would also require handling those pixels and
-matching the water coverage used by other passes. Test low viewing angles,
-steep banks and shallow shelves before extending to mesh beaches.
+## Foam gap at the waterline, 17 Dec 2026
+
+The refracted sample could land on dry sand and skip both foam and the
+transparent film edge. Both now follow the same bed depth as wave calming,
+including the terrain estimate behind submerged objects. Tint still follows
+refraction to avoid outlining submerged legs.
+
+At zero depth, shoreRunUp() and shoreFoam() now both give
+`0.72 * lace * (0.62 + 0.38 * surge)`. Previously the sand received only
+15% of the pulse variation. The sand thinning and water rim fade out at
+the join. Runtime verification pending.
 
 ## Rock and pier impact foam
 

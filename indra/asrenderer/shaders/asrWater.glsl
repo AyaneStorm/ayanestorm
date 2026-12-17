@@ -302,9 +302,9 @@ vec4 wakeFoam(AtmosphereRef w, ivec2 pixel, vec4 wake, float impact, vec2 xy, ve
     return vec4(bubbles, density * (0.785 + 0.39 * film.g));
 }
 
-const float SHORE_FOAM_SCALE = 5.0;
+const float SHORE_FOAM_SCALE = 5.0; // repeats of the froth texture per metre at the shore
 const float SHORE_CALM = 0.15;      // what is left of the waves at the waterline
-const float SHORE_CLIMB_MAX = 0.25; // metres above the water the run-up can reach (shoreRunUp) // repeats of the froth texture per metre at the shore
+const float SHORE_CLIMB_MAX = 0.25; // metres above the water the run-up can reach (shoreRunUp)
 
 // The shore foam's slow surge, shared by the water side and the run-up so they meet.
 float shoreSurge(float clock, vec2 xy)
@@ -370,22 +370,22 @@ float shoreRunUp(AtmosphereRef w, ivec2 pixel, float above, vec2 xy, vec2 dx, ve
     const float amount = covered || level <= -1.0 ? 1.0 : min(left, 1.0);
 
     // Carried by the waves only at the line (to meet the water side), settled on the sand.
-    const float carry = SHORE_CALM * (1.0 - smoothstep(0.0, 0.01, max(above, 0.0)));
-    const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, carry);
+    const float atLine = 1.0 - smoothstep(0.0, low, above);
+    const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, SHORE_CALM * atLine);
     // The band turns transparent all the way from the waterline to its limit: over only its
     // upper half, a band a few pixels wide still ended in a hard line (user, 17 Dec 2026).
     const float height = max(above, 0.0) / (low + rise);
     const float top = (1.0 - height) * (1.0 - height);
     // At the line, the water side's pulse (shoreFoam), so the two meet.
-    const float pulse = mix(1.0, 0.62 + 0.38 * shoreSurge(clock, xy), carry);
+    const float pulse = mix(1.0, 0.62 + 0.38 * shoreSurge(clock, xy), atLine);
     // Fading foam thins and dims together: the weakest lace goes first, as bubbles pop.
     const float thin = smoothstep(1.0 - amount, 1.0 - amount + 0.25, shore.a);
-    return 0.72 * shore.a * thin * (0.3 + 0.7 * amount) * top * pulse;
+    return 0.72 * shore.a * mix(thin, 1.0, atLine) * (0.3 + 0.7 * amount) * top * pulse;
 }
 
 // Sierra Water's swashLine, adapted to arbitrary terrain. Move the front
 // along depth contours. The same thin film spreads farther on gentle banks.
-float shoreFoam(AtmosphereRef w, ivec2 pixel, float depth, vec2 xy, vec2 dx, vec2 dy, vec2 slope)
+float shoreFoam(AtmosphereRef w, ivec2 pixel, float depth, vec2 xy, vec2 dx, vec2 dy)
 {
     if (depth >= 0.22 || w.waterFroth == WATER_NO_TEXTURE)
         return 0.0;
@@ -396,7 +396,8 @@ float shoreFoam(AtmosphereRef w, ivec2 pixel, float depth, vec2 xy, vec2 dx, vec
     const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, mix(SHORE_CALM, 1.0, smoothstep(0.02, 0.6, depth)));
     const vec3 grain = shore.rgb;
     const float front = 0.022 + (0.046 + 0.045 * w.windStrength) * surge + 0.032 * (grain.r - 0.5);
-    const float rim = 1.0 - smoothstep(0.004, 0.026, abs(depth - front));
+    // Only the shared lace reaches the sand. The moving rim ends just short of it.
+    const float rim = smoothstep(0.0, 0.01, depth) * (1.0 - smoothstep(0.004, 0.026, abs(depth - front)));
     const float lace = shore.a;
     const float wash = 1.0 - smoothstep(front, front + 0.09, depth);
     // No fade at the waterline: shoreRunUp carries the same lace on above it, without a seam.
@@ -1054,11 +1055,12 @@ void main()
     // If even the nearest surface is deep, the bed cannot calm these waves.
     const float drop = -direction.z / max(along, 1e-4);
     const float nearestDepth = (behind - waterDepth) * drop;
+    float shoreBedDepth = 0.6;
     if (behind > 0.0 && nearestDepth < 0.6)
     {
-        const float bedDepth = pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN
+        shoreBedDepth = pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN
             ? nearestDepth : hiddenBedDepth(view, pixel, waterDepth, drop);
-        const float calm = mix(SHORE_CALM, 1.0, smoothstep(0.02, 0.6, bedDepth));
+        const float calm = mix(SHORE_CALM, 1.0, smoothstep(0.02, 0.6, shoreBedDepth));
         wave1.xy *= calm;
         wave2.xy *= calm;
         wave3.xy *= calm;
@@ -1190,9 +1192,11 @@ void main()
         const float tint = shallow * smoothstep(0.0, 0.7, shoreDepth) * min(kd / 16.0, 1.0);
         refracted += fogLight * vec3(0.32, 0.54, 0.23) * tint;
         refracted = mix(refracted, through, 0.7 * (1.0 - smoothstep(0.0, 0.65, shoreDepth)));
-        filmCover = smoothstep(0.0, 0.055, shoreDepth);
-        swash = shoreFoam(w, pixel, shoreDepth, point.xy, xyDx, xyDy, wavef.xy);
     }
+    // Foam and film meet the run-up at the actual waterline. Refraction can
+    // sample dry sand there, dropping both and opening a gap along the bank.
+    filmCover = smoothstep(0.0, 0.055, shoreBedDepth);
+    swash = shoreFoam(w, pixel, shoreBedDepth, point.xy, xyDx, xyDy);
 #endif
     const float impact = impactFoam(w, point.xy + 0.14 * wavef.xy);
     const vec4 froth = wakeFoam(w, pixel, wake, impact, point.xy, xyDx, xyDy, wavef.xy, direction,
