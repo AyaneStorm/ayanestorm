@@ -138,6 +138,8 @@ float sCameraSpeed = 1.f; // --camera-speed: the orbit's pace, slower for frame-
 bool sLookMoon = false; // --look-moon
 bool sLookSun = false;  // --look-sun: level, towards the sun's azimuth
 bool sFixedCamera = false; // --camera EX EY EZ TX TY TZ: a still camera, eye then target
+float sCameraTurn = 0.f;   // --camera-turn DEGREES: that camera swings left and right
+bool sGlassTest = false;   // --glass-test: TestCity::addGlassCheck(), its camera unless --camera
 float sFixedCameraValues[6]{};
 int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera starts
 uint32_t sLightCrowd = 0;  // --light-crowd N: N local lights around the start (TestCity)
@@ -4021,7 +4023,19 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                 std::copy(camera, camera + 6, sFixedCameraValues);
             }
         }
+        if (sGlassTest)
+        {
+            float camera[6];
+            city->addGlassCheck(device->textures(), sSky.sunDirection, camera);
+            std::printf("glass --camera %.3f %.3f %.3f %.3f %.3f %.3f\n", camera[0], camera[1], camera[2], camera[3], camera[4], camera[5]);
+            if (!sFixedCamera)
+            {
+                sFixedCamera = true;
+                std::copy(camera, camera + 6, sFixedCameraValues);
+            }
+        }
         city->fixedCamera = sFixedCamera;
+        city->fixedTurn = sCameraTurn;
         std::copy(sFixedCameraValues, sFixedCameraValues + 3, city->fixedEye);
         std::copy(sFixedCameraValues + 3, sFixedCameraValues + 6, city->fixedTarget);
         if (sLookMoon)
@@ -4558,6 +4572,18 @@ int main(int argc, char** argv)
             {
                 value = float(atof(argv[++i]));
             }
+        }
+        else if (arg == "--camera-turn" && i + 1 < argc)
+        {
+            sCameraTurn = std::stof(argv[++i]);
+        }
+        else if (arg == "--glass-test")
+        {
+            sGlassTest = true;
+        }
+        else if (arg == "--glass-alpha" && i + 1 < argc)
+        {
+            asrtest::TestCity::sGlassAlpha = std::stof(argv[++i]);
         }
         else if (arg == "--look-horizon")
         {

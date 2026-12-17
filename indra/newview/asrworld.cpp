@@ -2526,6 +2526,9 @@ void updateAvatars()
         const bool gone = alive.count(entry->first) == 0 || entry->first->isDead();
         if (gone)
         {
+            // Ghost hunt: which avatar goes, and what it still holds.
+            LL_INFOS("ASRenderer") << "skeleton " << skeleton.id << " gone (avatar named at its creation)"
+                                   << ", objects left " << skeleton.users.size() << ", body " << (skeleton.body ? 1 : 0) << LL_ENDL;
             // Its objects normally went first. Any left are dropped with it.
             std::vector<LLDrawable*> users(skeleton.users.begin(), skeleton.users.end());
             for (LLDrawable* drawable : users)

@@ -27,9 +27,18 @@ layout(location = 4) flat in uint vary_layer;
 const float SHADOW_BLENDED_NONE = 0.05;
 const float SHADOW_BLENDED_SOLID = 0.88;
 
+// Anchored to the world's texel grid, not the map's: a cascade's cache scrolls by whole texels,
+// and a caster crossing a dirty tile is drawn again whole over the kept texels. Map-anchored,
+// each scroll laid a second pattern over the first, and a 0.4 pane went solid while the camera
+// turned (glass flicker, 17 Dec 2026). The sun's cascades are views 0-3, by layer.
 float shadowDither()
 {
-    const uvec2 p = uvec2(gl_FragCoord.xy) & 3u;
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    if (vary_layer < 4u)
+    {
+        at += ShadowViewsRef(ViewRef(push.view).shadowViews).views[vary_layer].origin;
+    }
+    const uvec2 p = uvec2(at) & 3u;
     const uint bayer = ((p.x ^ p.y) & 1u) * 8u + (p.y & 1u) * 4u + (((p.x ^ p.y) >> 1) & 1u) * 2u + ((p.y >> 1) & 1u);
     return (float(bayer) + 0.5) * (1.0 / 16.0);
 }

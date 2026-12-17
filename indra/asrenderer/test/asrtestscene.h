@@ -716,10 +716,21 @@ public:
     bool fixedCamera = false;
     float fixedEye[3]{};
     float fixedTarget[3]{};
+    float fixedTurn = 0.f; // --camera-turn DEGREES: the swing's half width, one swing a second
+    static inline float sGlassAlpha = 0.4f; // --glass-alpha A: the --glass-test pane's colour alpha
 
     asr::SceneCamera3D camera(float seconds, uint32_t width, uint32_t height) const
     {
         const float aspect = float(width) / float(std::max(height, 1u));
+        if (fixedCamera && fixedTurn != 0.f)
+        {
+            // --camera-turn: the eye stays, the view swings left and right, as a viewer pan.
+            const float angle = fixedTurn * 3.14159265f / 180.f * std::sin(seconds * 3.14159265f);
+            const float dx = fixedTarget[0] - fixedEye[0], dy = fixedTarget[1] - fixedEye[1];
+            const float c = std::cos(angle), sn = std::sin(angle);
+            const float target[3] = { fixedEye[0] + dx * c - dy * sn, fixedEye[1] + dx * sn + dy * c, fixedTarget[2] };
+            return asr::makeCamera(fixedEye, target, 1.05f, aspect, 0.05f);
+        }
         if (fixedCamera)
         {
             return asr::makeCamera(fixedEye, fixedTarget, 1.05f, aspect, 0.05f);
@@ -1387,6 +1398,46 @@ public:
         place(mSphere, mMaterials[2], 0.6f, 0.f, top + 0.5f, 0.05f, 0.8f, 0.5f, false);
         const uint32_t instance = place(mSphere, mMaterials[3], 0.f, 0.9f, top + 0.4f, 0.15f, 0.15f, 0.15f, true);
         mMoving.push_back({ instance, mSphere, mMaterials[3], 0.f, 0.9f, top + 0.4f, 0.15f, 0.f });
+    }
+
+    // --glass-test: sun, then an upright pane of blended glass, then what flickered behind it in
+    // the viewer (glass flicker, 17 Dec 2026): a wall facing the sun 1.5 m behind the pane and
+    // the platform's floor between them. The pane as the viewer's was: colour alpha 0.4 on an
+    // opaque-alpha texture, not fullbright. `camera`: an eye behind the wall's side, looking
+    // at the wall past the pane, for --camera and --camera-turn.
+    void addGlassCheck(asr::TextureQueue& textures, const float sun[3], float camera[6])
+    {
+        const float top = 200.1f;
+        const float flatLength = std::max(std::sqrt(sun[0] * sun[0] + sun[1] * sun[1]), 1e-6f);
+        const float f[2] = { sun[0] / flatLength, sun[1] / flatLength }; // towards the sun
+        const float s[2] = { -f[1], f[0] };
+        const float base[2] = { s[0] * 14.f, s[1] * 14.f }; // clear of the other checks
+
+        // An upright quad facing the sun: mBoxFaces[4]'s x along s, y up, its normal (z) along f.
+        auto upright = [&](uint32_t material, float along, float width, float height, uint32_t flags)
+        {
+            const float depth = 0.002f;
+            const float x = base[0] + f[0] * along, y = base[1] + f[1] * along;
+            const float rows[12] = { s[0] * width, 0.f, f[0] * depth, x, s[1] * width, 0.f, f[1] * depth, y, 0.f, height, 0.f, top + height * 0.5f };
+            asr::InstanceDesc desc = instanceDesc(mBoxFaces[4], material, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, flags);
+            std::copy(rows, rows + 12, desc.objectToWorld);
+            ++mInstances;
+            mScene.addInstance(desc);
+        };
+
+        asr::MaterialDesc glass;
+        glass.texture = filled(textures, 64, [](uint32_t, uint32_t) { return 0xFFE8F0F4u; });
+        glass.color[3] = sGlassAlpha;
+        upright(mScene.addMaterial(glass), 0.f, 2.f, 2.f, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_BLENDED);
+        upright(mMaterials[0], -1.5f, 4.f, 3.f, 0u); // the wall behind, lit through the pane
+
+        // Down-sun of the pane, beside the wall's edge, looking along the wall at its lit part.
+        camera[0] = base[0] - f[0] * 0.6f + s[0] * 2.6f;
+        camera[1] = base[1] - f[1] * 0.6f + s[1] * 2.6f;
+        camera[2] = top + 1.2f;
+        camera[3] = base[0] - f[0] * 1.5f;
+        camera[4] = base[1] - f[1] * 1.5f;
+        camera[5] = top + 1.f;
     }
 
     void addShadowChecks(asr::TextureQueue& textures, const float sun[3], float tubeSpot[3], float cardSpot[3], float canopySpot[3])
