@@ -112,6 +112,47 @@ Staged by the user: changes 1, 3, 4, 5 and debug view 19 in `asrWater.glsl`, thi
 three lines in the work tracker. Unstaged: a comment only, and this rewrite. Not committed.
 Temporary views 19–21 were removed after runtime confirmation.
 
+## Waterline continuity, 17 Dec 2026
+
+The full wave offset at the first submerged pixel separated the wet and dry
+parts of a leg. In the default shader, `contactBend` limits displacement using
+the vertical distance from the mesh to the water plane in pixel units. Four
+depth taps back toward the current pixel also constrain a bed pixel looking
+onto the crossing. The reverse fallback checks the other side on demand.
+The shader still samples one colour. Terrain keeps its separate shore treatment.
+Thin crossings can fall between taps. Check the join and the straight outline
+in motion. The flat Snell offset remains reverted.
+
+## Underwater view and Snell's window, 17 Dec 2026
+
+Beyond about 48.6 degrees from the surface normal, the underside reflects the
+underwater scene ([OpenStax, total internal reflection](https://openstax.org/books/university-physics-volume-3/pages/1-4-total-internal-reflection)).
+The submerged leg can meet its reflection instead of the transmitted thigh.
+The underwater shader uses a generic bed colour for internal reflection and
+projects transmitted rays 36 m. This can leave a gap near a crossing.
+The nearWaterHit experiment used a vertical plane to approximate nearby
+objects. Switching between near and distant samples duplicated the avatar,
+and the reflection showed detached fragments. Reverted after viewer testing.
+
+### Submerged calves duplicated inside Snell's window
+
+The user confirmed the tattoo and lake bed reappeared in the transmitted
+view after reverting nearWaterHit. The original 36 m projection sampled the
+whole scene without checking the source depth. Rejecting submerged taps
+and substituting sky left open, sky-coloured thighs in the viewer.
+
+The inverse-depth solvers left sky holes and duplicate silhouettes in the
+viewer despite passing synthetic plane tests. Reverted both the underwater
+lookup and the lens change. The original underwater gap remains open.
+
+### Screen Space Reflections checkbox
+
+The graphics and Phototools checkboxes set `RenderScreenSpaceReflections`.
+The OpenGL pipeline reads it in `pipeline.cpp` and `llviewershadermgr.cpp`.
+The new renderer has no corresponding setting or SSR pass. The reverted
+underwater experiment ran independently of the checkbox. Above-water planar
+reflections and probe reflections also operate independently.
+
 ## Follow-up by chanayane@firestorm, 17 Dec 2026
 
 ### Remaining straight outline in shallow terrain

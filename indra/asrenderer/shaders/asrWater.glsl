@@ -439,6 +439,39 @@ float hiddenBedDepth(ViewRef view, ivec2 pixel, float waterDepth, float drop)
     return count > 0.0 ? sum / count : 0.6;
 }
 
+// Limit the bend at a surface crossing. A sample on the waterline can move
+// zero pixels. Away from it, allow half a pixel per pixel of separation.
+// Check the path too: a bed pixel can otherwise pull the seam out sideways
+// even when the leg itself has stopped moving there.
+float contactBend(ViewRef view, ivec2 pixel, vec2 offset, float behind, float waterDepth, float drop)
+{
+    const vec2 span = offset * view.pixelSize.xy;
+    const float reach = length(span);
+    if (reach < 0.5)
+        return 1.0;
+
+    const float pixelsPerMetre = 0.5 * view.pixelSize.y * view.projection.y / max(waterDepth, 1e-4);
+    const vec2 dropStep = 2.0 * view.pixelSize.zw * vec2(-view.viewRows[0].z / view.projection.x,
+                                                         view.viewRows[1].z / view.projection.y);
+    float limit = reach;
+    // Work back from the displaced sample. When a tap finds the seam,
+    // concentrate the remaining taps inside the shortened span.
+    for (int i = 4; i >= 0; --i)
+    {
+        const ivec2 delta = ivec2(round(span * (float(i) * 0.25 * limit / reach)));
+        const ivec2 at = clamp(pixel + delta, ivec2(0), ivec2(view.pixelSize.xy) - 1);
+        const float depth = i == 0 ? behind : opaqueDepth(view, at);
+        // Each tap has its own eye ray. Measure its height against the same
+        // water plane, including when the camera rolls.
+        const vec2 stepPixels = vec2(at - pixel);
+        const float gap = abs(depth * (drop + dot(stepPixels, dropStep)) - waterDepth * drop);
+        const float allowed = 0.5 * (length(stepPixels) + gap * pixelsPerMetre);
+        if (depth > 0.0 && allowed < limit && pixelKind(view, at) == RESOLVE_KIND_SURFACE)
+            limit = allowed;
+    }
+    return limit / reach;
+}
+
 const uint WATER_PHASE_REFLECTION = 0x100u; // push.phase: the planar reflection's light
 
 // The wave spectrum (Sierra Water, spectrum.js; asratmosphere.h): advanced, transformed by
@@ -1095,11 +1128,8 @@ void main()
     const float vdu = clamp(-dot(direction, up) * 2.0, 0.0, 1.0);
     wavef = normalize(wavef);
 
-    // The refraction: the lit image offset by the waves, the same at every depth, never
-    // pulling in what is in front of the water. No fade near the surface: a fade kept a body's
-    // straight outline beside its bent copy (user, 17 Dec 2026, from a photo of a swimmer).
-    // Depth-following versions (a fade by the depth seen, a bent ray through the depth buffer)
-    // were tried the same day and looked worse: ghosts behind the avatar, stairs.
+    // Keep a single refracted colour sample. Only its coordinates ease into
+    // the waterline, so no straight copy is blended over the bent image.
     const float dist = t;
     vec2 distorted = clamp(uv + waver.xy * w.waterShade.y / max(sqrt(dist), 1.0) * 2.0, vec2(0.0), vec2(0.999));
     // An offset landing on what is in front of the water (a body standing in it) is drawn
@@ -1107,11 +1137,19 @@ void main()
     // the unbent body beside the bent one (user, 16 Dec 2026). The opposite offset is tried
     // too: shrinking alone ended on the pixel itself just under the surface, a thin band of
     // straight outline where a leg leaves the water (user, 17 Dec 2026).
-    const vec2 offset = distorted - uv;
+    vec2 offset = distorted - uv;
+#ifndef ASR_WATER_CLASSIC
+    offset *= contactBend(view, pixel, offset, behind, waterDepth, drop);
+#endif
     float seenDepth = behind;
     const float shares[4] = float[4](1.0, -1.0, 0.5, -0.5);
     for (int i = 0; i < 5; ++i)
     {
+#ifndef ASR_WATER_CLASSIC
+        // Only a rejected lookup needs the other side checked.
+        if (i == 1)
+            offset *= contactBend(view, pixel, -offset, behind, waterDepth, drop);
+#endif
         const vec2 tried = i < 4 ? clamp(uv + offset * shares[i], vec2(0.0), vec2(0.999)) : uv;
         const ivec2 triedPixel = min(ivec2(tried * view.pixelSize.xy), ivec2(view.pixelSize.xy) - 1);
         const float depthThere = i < 4 ? opaqueDepth(view, triedPixel) : behind;

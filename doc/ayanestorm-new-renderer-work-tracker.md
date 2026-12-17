@@ -6,7 +6,10 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 
 ## Avatar shadows and shoreline foam, 17 Dec 2026
 
+- Reverted both [underwater depth solvers](ayanestorm-new-renderer-water-leg-ghost-handoff.md#submerged-calves-duplicated-inside-snells-window) and the lens change after viewer tests showed sky holes and duplicate silhouettes.
+- Reverted the [underwater reflection and refraction experiment](ayanestorm-new-renderer-water-leg-ghost-handoff.md#underwater-view-and-snells-window-17-dec-2026). The viewer showed duplicate silhouettes and detached reflections. The original underwater gap remains open.
 - Reverted flat-water refraction after the user reported artifacts from the 16 cm Snell offset. The committed wave refraction remains in use.
+- Pending viewer test. To connect submerged legs to the dry mesh, `contactBend` limits the wave displacement near the waterline. Check continuity, straight ghosts, and the cost of the extra depth reads.
 - Fixed and viewer-confirmed. [Shore foam](ayanestorm-new-renderer-water-shores.md) meets the terrain at the waterline.
 - Pending viewer test. Avatar shadow missing body parts after rez. The user saw gaps in views 10, 20 (receiver culling bypassed) and 21 (rigged alpha ignored). Only 19 (camera mesh casting) restored the complete silhouette. Removed temporary views 19–21.
 - At 11:24:42 UTC the viewer logged self fully loaded, zero meshes pending, zero objects waiting to apply and 179 simplified shadow LODs generated. The cumulative count stayed at 179 through 11:30:02. It does not record which meshes cast. Bound instances bypass the static cache. The nearest two maps redraw every frame, and the log recorded only one frame with a moving view omitted through 11:26:02.
