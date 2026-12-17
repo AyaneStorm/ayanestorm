@@ -1023,7 +1023,9 @@ void main()
 #ifndef ASR_WATER_CLASSIC
     // Waves calm down in the last half metre of depth: the bed takes their energy. Full ripples
     // to the waterline made the shore look and its foam restless (user, 17 Dec 2026).
-    if (behind > 0.0)
+    // Only over the bed: a leg under the surface took it for shallow ground, flattened the waves
+    // above it and showed its straight outline in their reflection (user, 17 Dec 2026).
+    if (behind > 0.0 && pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN)
     {
         const float bedDepth = (behind - waterDepth) * -direction.z / max(along, 1e-4);
         const float calm = mix(SHORE_CALM, 1.0, smoothstep(0.02, 0.6, bedDepth));
@@ -1061,39 +1063,33 @@ void main()
     const float vdu = clamp(-dot(direction, up) * 2.0, 0.0, 1.0);
     wavef = normalize(wavef);
 
-    // The refraction: the lit image offset by the waves, less so near the shore (within a
-    // metre of depth), never pulling in what is in front of the water.
+    // The refraction: the lit image offset by the waves, the same at every depth, never
+    // pulling in what is in front of the water. No fade near the surface: anything under the
+    // water is seen only bent; a fade kept a body's straight outline beside its bent copy
+    // (user, 17 Dec 2026, from a photo of a swimmer).
     const float dist = t;
-    // Full from 0.3 m under the surface (was 1 m: a leg just under it stayed straight while
-    // the bed beside it, fully offset, pulled in a second, bent copy of it).
-    const float REFRACTION_FULL_DEPTH = 0.3;
-    const float fade = behind > 0.0 ? clamp((behind - waterDepth) / REFRACTION_FULL_DEPTH, 0.0, 1.0) : 1.0;
     vec2 distorted = clamp(uv + waver.xy * w.waterShade.y / max(sqrt(dist), 1.0) * 2.0, vec2(0.0), vec2(0.999));
-    distorted = mix(uv, distorted, fade);
     // An offset landing on what is in front of the water (a body standing in it) is drawn
     // back toward the pixel until it lands in the water: snapping straight to the pixel drew
-    // the unbent body beside the bent one (user, 16 Dec 2026).
+    // the unbent body beside the bent one (user, 16 Dec 2026). The opposite offset is tried
+    // too: shrinking alone ended on the pixel itself just under the surface, a thin band of
+    // straight outline where a leg leaves the water (user, 17 Dec 2026).
     const vec2 offset = distorted - uv;
     float seenDepth = behind;
-    float share = 1.0;
-    for (int i = 0; i < 4; ++i, share *= 0.5)
+    int refractionPath = 0; // debug view 19: which try was kept
+    const float shares[4] = float[4](1.0, -1.0, 0.5, -0.5);
+    for (int i = 0; i < 5; ++i)
     {
-        const vec2 tried = i < 3 ? uv + offset * share : uv;
+        const vec2 tried = i < 4 ? clamp(uv + offset * shares[i], vec2(0.0), vec2(0.999)) : uv;
         const ivec2 triedPixel = min(ivec2(tried * view.pixelSize.xy), ivec2(view.pixelSize.xy) - 1);
-        const float depthThere = i < 3 ? opaqueDepth(view, triedPixel) : behind;
-        if (i == 3 || !(depthThere > 0.0 && depthThere < waterDepth - 0.05))
+        const float depthThere = i < 4 ? opaqueDepth(view, triedPixel) : behind;
+        if (i == 4 || !(depthThere > 0.0 && depthThere < waterDepth - 0.05))
         {
+            refractionPath = i;
             distorted = tried;
             seenDepth = depthThere;
             break;
         }
-    }
-    // What is seen is offset no more than its own depth allows: a pixel of deep bed landing on
-    // a leg just under the surface takes the leg's small offset, so one leg is drawn, once.
-    if (seenDepth > 0.0 && fade > 1e-3)
-    {
-        const float fadeSeen = clamp((seenDepth - waterDepth) / REFRACTION_FULL_DEPTH, 0.0, 1.0);
-        distorted = uv + (distorted - uv) * min(1.0, fadeSeen / fade);
     }
     const float exposure = max(e.exposure, 1e-20);
     const vec3 through = textureLod(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), distorted, 0.0).rgb / exposure;
@@ -1153,8 +1149,12 @@ void main()
     float swash = 0.0;
     float filmCover = 1.0;
 #ifndef ASR_WATER_CLASSIC
-    const float shoreDepth = (behind - waterDepth) * es / max(along, 1e-4);
-    if (shoreDepth > 0.0 && shoreDepth < 3.0 && pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN)
+    // Taken where the refraction looks (seenDepth, its pixel), not at the pixel: a leg's
+    // pixels showing the bent bed missed the shallow tint and kept the leg's straight outline
+    // (user, 17 Dec 2026).
+    const ivec2 seenPixel = min(ivec2(distorted * view.pixelSize.xy), ivec2(view.pixelSize.xy) - 1);
+    const float shoreDepth = (seenDepth - waterDepth) * es / max(along, 1e-4);
+    if (shoreDepth > 0.0 && shoreDepth < 3.0 && pixelKind(view, seenPixel) == RESOLVE_KIND_TERRAIN)
     {
         // Let the bed show through the thin edge. Shallow scattering keeps
         // the region's water colour and fades back to the lake optics.
@@ -1311,5 +1311,13 @@ void main()
     // Opaque bubbles replace the transmitted and reflected light with diffuse white.
     shown = mix(shown, froth.rgb, foam);
     shown = applyAerial(atmosphere, shown, uv, dist);
+    if (view.debugView == 19u) // development: the straight-outline hunt (17 Dec 2026)
+    {
+        // Red: the refraction's try (0 full bend, up to 1 the straight view). Green: the
+        // surface's sun share. Blue: the light kept below, from what the bend lands on.
+        const vec3 probe = vec3(float(refractionPath) / 4.0, shadow.x, dot(kept, vec3(1.0 / 3.0)));
+        imageStore(sceneColor, pixel, vec4(probe, 0.0));
+        return;
+    }
     imageStore(sceneColor, pixel, vec4(min(shown * exposure, vec3(60000.0)), 0.0));
 }
