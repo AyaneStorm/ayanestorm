@@ -354,8 +354,8 @@ const float SHORE_FOAM_LIFE = 2.0;   // foam left on the sand fades to 1/e in th
 float shoreRunUp(AtmosphereRef w, ivec2 pixel, float above, vec2 xy, vec2 dx, vec2 dy)
 {
     const float clock = w.spectrumClock;
-    const float low = 0.015;                                             // always wet below this
-    const float rise = 0.025 + 0.03 * clamp(w.windStrength, 0.0, 1.0);  // run-up height above it
+    const float low = 0.01;                                              // always wet below this
+    const float rise = 0.06 + 0.04 * clamp(w.windStrength, 0.0, 1.0);   // run-up height above it
     if (above >= low + rise || w.waterFroth == WATER_NO_TEXTURE)       // low + rise < SHORE_CLIMB_MAX
         return 0.0;
     const float omega = 6.2831853 / SHORE_RUN_PERIOD;
@@ -372,10 +372,10 @@ float shoreRunUp(AtmosphereRef w, ivec2 pixel, float above, vec2 xy, vec2 dx, ve
     // Carried by the waves only at the line (to meet the water side), settled on the sand.
     const float carry = SHORE_CALM * (1.0 - smoothstep(0.0, 0.01, max(above, 0.0)));
     const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, carry);
-    // The upper half of the band turns transparent smoothly, reaching 0 at the band's limit: no
-    // line where it stops (a texture-jittered limit left foam at the cut, a hard edge).
+    // The band turns transparent all the way from the waterline to its limit: over only its
+    // upper half, a band a few pixels wide still ended in a hard line (user, 17 Dec 2026).
     const float height = max(above, 0.0) / (low + rise);
-    const float top = 1.0 - smoothstep(0.5, 1.0, height);
+    const float top = (1.0 - height) * (1.0 - height);
     // At the line, the water side's pulse (shoreFoam), so the two meet.
     const float pulse = mix(1.0, 0.62 + 0.38 * shoreSurge(clock, xy), carry);
     // Fading foam thins and dims together: the weakest lace goes first, as bubbles pop.
@@ -910,7 +910,9 @@ void main()
         {
             const vec3 eye = view.camera.xyz;
             const vec3 ground = eye + direction * (behind / max(along, 1e-4));
-            const float above = ground.z - waterSurfaceAt(w, ground.xy);
+            // From the flat level the water is drawn at (waterHit), so the band starts exactly at
+            // the visible line: from the wave surface, waves taller than the band hid it.
+            const float above = ground.z - waterHeightAt(w, ground.xy);
             if (above > -0.05 && above < SHORE_CLIMB_MAX)
             {
                 const vec2 step = 2.0 * view.pixelSize.zw;
