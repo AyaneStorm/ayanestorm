@@ -303,6 +303,7 @@ vec4 wakeFoam(AtmosphereRef w, ivec2 pixel, vec4 wake, float impact, vec2 xy, ve
 }
 
 const float SHORE_FOAM_SCALE = 5.0;
+const float SHORE_CALM = 0.15;      // what is left of the waves at the waterline
 const float SHORE_CLIMB_MAX = 0.25; // metres above the water the run-up can reach (shoreRunUp) // repeats of the froth texture per metre at the shore
 
 // The shore foam's slow surge, shared by the water side and the run-up so they meet.
@@ -369,17 +370,17 @@ float shoreRunUp(AtmosphereRef w, ivec2 pixel, float above, vec2 xy, vec2 dx, ve
     const float amount = covered || level <= -1.0 ? 1.0 : min(left, 1.0);
 
     // Carried by the waves only at the line (to meet the water side), settled on the sand.
-    const float carry = 1.0 - smoothstep(0.0, 0.01, max(above, 0.0));
+    const float carry = SHORE_CALM * (1.0 - smoothstep(0.0, 0.01, max(above, 0.0)));
     const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, carry);
-    // Up the band the foam thins and dims as it does over time: no line where it stops.
-    const float height = (max(above, 0.0) + 0.5 * rise * (shore.r - 0.5)) / (low + rise);
-    const float top = 1.0 - smoothstep(0.2, 1.0, height);
+    // The upper half of the band turns transparent smoothly, reaching 0 at the band's limit: no
+    // line where it stops (a texture-jittered limit left foam at the cut, a hard edge).
+    const float height = max(above, 0.0) / (low + rise);
+    const float top = 1.0 - smoothstep(0.5, 1.0, height);
     // At the line, the water side's pulse (shoreFoam), so the two meet.
     const float pulse = mix(1.0, 0.62 + 0.38 * shoreSurge(clock, xy), carry);
     // Fading foam thins and dims together: the weakest lace goes first, as bubbles pop.
-    const float fade = amount * top;
-    const float thin = smoothstep(1.0 - fade, 1.0 - fade + 0.25, shore.a);
-    return 0.72 * shore.a * thin * (0.3 + 0.7 * fade) * pulse;
+    const float thin = smoothstep(1.0 - amount, 1.0 - amount + 0.25, shore.a);
+    return 0.72 * shore.a * thin * (0.3 + 0.7 * amount) * top * pulse;
 }
 
 // Sierra Water's swashLine, adapted to arbitrary terrain. Move the front
@@ -391,7 +392,8 @@ float shoreFoam(AtmosphereRef w, ivec2 pixel, float depth, vec2 xy, vec2 dx, vec
 
     const float clock = w.spectrumClock;
     const float surge = shoreSurge(clock, xy);
-    const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, 1.0);
+    // Pushed as the calmed waves are (main(): calm), so as little at the line as on the sand.
+    const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, mix(SHORE_CALM, 1.0, smoothstep(0.02, 0.6, depth)));
     const vec3 grain = shore.rgb;
     const float front = 0.022 + (0.046 + 0.045 * w.windStrength) * surge + 0.032 * (grain.r - 0.5);
     const float rim = 1.0 - smoothstep(0.004, 0.026, abs(depth - front));
@@ -1016,6 +1018,18 @@ void main()
         slopeVariance = spectralVariance; // its slopes are not unit normals
     }
 
+#ifndef ASR_WATER_CLASSIC
+    // Waves calm down in the last half metre of depth: the bed takes their energy. Full ripples
+    // to the waterline made the shore look and its foam restless (user, 17 Dec 2026).
+    if (behind > 0.0)
+    {
+        const float bedDepth = (behind - waterDepth) * -direction.z / max(along, 1e-4);
+        const float calm = mix(SHORE_CALM, 1.0, smoothstep(0.02, 0.6, bedDepth));
+        wave1.xy *= calm;
+        wave2.xy *= calm;
+        wave3.xy *= calm;
+    }
+#endif
     // Ripples and wakes tilt every layer, so they reach the Fresnel factors as the waves do.
     const vec4 wake = rippleSurface(w, point.xy);
     const vec3 ripple = vec3(-wake.xy * RIPPLE_SLOPE_SCALE, 0.0);
