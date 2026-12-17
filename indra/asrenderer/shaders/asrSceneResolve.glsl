@@ -975,7 +975,8 @@ void main()
         const vec3 paths[3] = vec3[](vec3(0.1, 1.0, 0.1), vec3(1.0, 1.0, 0.1), vec3(1.0, 0.1, 1.0));
         shown = vec4(paths[min(gShadowPath, 2u)] * (0.2 + 0.8 * through) / max(ExposureRef(view.exposure).exposure, 1e-20), 1.0);
     }
-    else if (view.debugView == DEBUG_VIEW_SHADOW_CAUSE)
+    // Compare the three temporary avatar caster tests with view 10 in the same colours.
+    else if (view.debugView == DEBUG_VIEW_SHADOW_CAUSE || (view.debugView >= 19u && view.debugView <= 21u))
     {
         // Why the shadowing light does not reach: red, the normal faces away from it; yellow,
         // inverted normals and the side seen faces away; else the maps alone, blue in shadow

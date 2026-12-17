@@ -35,7 +35,7 @@ refraction to avoid outlining submerged legs.
 At zero depth, shoreRunUp() and shoreFoam() now both give
 `0.72 * lace * (0.62 + 0.38 * surge)`. Previously the sand received only
 15% of the pulse variation. The sand thinning and water rim fade out at
-the join. Runtime verification pending.
+the join. The user confirmed the gap was fixed in the viewer on 17 Dec 2026.
 
 ## Rock and pier impact foam
 
