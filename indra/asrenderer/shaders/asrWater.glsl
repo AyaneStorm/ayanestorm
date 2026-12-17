@@ -8,7 +8,7 @@
  * Phase 0 copies the lit image, which phase 1 refracts. The shading follows OpenGL's
  * waterF.glsl and waterV.glsl term by term, so EEP water keeps its look: the three scrolled
  * normal layers, its Fresnel factors from fresnel_scale and fresnel_offset, the refraction
- * offset by scale_above with its shore fade and depth test, and waterFogF.glsl's fog over what
+ * offset by scale_above with a depth test, and waterFogF.glsl's fog over what
  * is seen through the water. The fog's colour is lit by the sky and sun above the water, so
  * night water darkens; reflections are the planar one (W2) at the camera region's height, the
  * probes and the sky elsewhere.
@@ -408,6 +408,34 @@ float opaqueDepth(ViewRef view, ivec2 pixel)
 {
     const float stored = texelFetch(sampler2D(depthImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).r;
     return stored > 0.0 ? view.projection.z / stored : 0.0;
+}
+
+// A submerged object hides the bed. Leaving full waves over it cuts its straight
+// silhouette into the surrounding calm water. Estimate the missing bed from terrain
+// a quarter metre to either side at the surface, enough to span a leg.
+float hiddenBedDepth(ViewRef view, ivec2 pixel, float waterDepth, float drop)
+{
+    const float pixelsPerMetre = 0.5 * view.pixelSize.x * view.projection.x / max(waterDepth, 1e-4);
+    const int stride = max(1, int(round(0.25 * pixelsPerMetre)));
+    float sum = 0.0;
+    float count = 0.0;
+    for (int side = -1; side <= 1; side += 2)
+    {
+        const ivec2 at = pixel + ivec2(side * stride, 0);
+        if (at.x < 0 || at.x >= int(view.pixelSize.x) || pixelKind(view, at) != RESOLVE_KIND_TERRAIN)
+        {
+            continue;
+        }
+        // Vertical drop per metre of eye depth changes across a rolled view.
+        const float sideDrop = drop - float(side * stride) * 2.0 * view.pixelSize.z * view.viewRows[0].z / view.projection.x;
+        const float depth = opaqueDepth(view, at) * sideDrop - waterDepth * drop;
+        if (depth > 0.0)
+        {
+            sum += depth;
+            count += 1.0;
+        }
+    }
+    return count > 0.0 ? sum / count : 0.6;
 }
 
 const uint WATER_PHASE_REFLECTION = 0x100u; // push.phase: the planar reflection's light
@@ -1023,11 +1051,13 @@ void main()
 #ifndef ASR_WATER_CLASSIC
     // Waves calm down in the last half metre of depth: the bed takes their energy. Full ripples
     // to the waterline made the shore look and its foam restless (user, 17 Dec 2026).
-    // Only over the bed: a leg under the surface took it for shallow ground, flattened the waves
-    // above it and showed its straight outline in their reflection (user, 17 Dec 2026).
-    if (behind > 0.0 && pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN)
+    // If even the nearest surface is deep, the bed cannot calm these waves.
+    const float drop = -direction.z / max(along, 1e-4);
+    const float nearestDepth = (behind - waterDepth) * drop;
+    if (behind > 0.0 && nearestDepth < 0.6)
     {
-        const float bedDepth = (behind - waterDepth) * -direction.z / max(along, 1e-4);
+        const float bedDepth = pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN
+            ? nearestDepth : hiddenBedDepth(view, pixel, waterDepth, drop);
         const float calm = mix(SHORE_CALM, 1.0, smoothstep(0.02, 0.6, bedDepth));
         wave1.xy *= calm;
         wave2.xy *= calm;
@@ -1064,9 +1094,10 @@ void main()
     wavef = normalize(wavef);
 
     // The refraction: the lit image offset by the waves, the same at every depth, never
-    // pulling in what is in front of the water. No fade near the surface: anything under the
-    // water is seen only bent; a fade kept a body's straight outline beside its bent copy
-    // (user, 17 Dec 2026, from a photo of a swimmer).
+    // pulling in what is in front of the water. No fade near the surface: a fade kept a body's
+    // straight outline beside its bent copy (user, 17 Dec 2026, from a photo of a swimmer).
+    // Depth-following versions (a fade by the depth seen, a bent ray through the depth buffer)
+    // were tried the same day and looked worse: ghosts behind the avatar, stairs.
     const float dist = t;
     vec2 distorted = clamp(uv + waver.xy * w.waterShade.y / max(sqrt(dist), 1.0) * 2.0, vec2(0.0), vec2(0.999));
     // An offset landing on what is in front of the water (a body standing in it) is drawn
@@ -1076,7 +1107,6 @@ void main()
     // straight outline where a leg leaves the water (user, 17 Dec 2026).
     const vec2 offset = distorted - uv;
     float seenDepth = behind;
-    int refractionPath = 0; // debug view 19: which try was kept
     const float shares[4] = float[4](1.0, -1.0, 0.5, -0.5);
     for (int i = 0; i < 5; ++i)
     {
@@ -1085,7 +1115,6 @@ void main()
         const float depthThere = i < 4 ? opaqueDepth(view, triedPixel) : behind;
         if (i == 4 || !(depthThere > 0.0 && depthThere < waterDepth - 0.05))
         {
-            refractionPath = i;
             distorted = tried;
             seenDepth = depthThere;
             break;
@@ -1144,8 +1173,7 @@ void main()
     const float veil = 1.0 - exp(-lakeLoss * min(below, 1e3));
 #endif
     vec3 refracted = through * kept + fogLight * veil + waveLight * facing;
-    // Test the original hit, before refraction shifts the bed or clamps its
-    // path to 10 cm. Skip the material lookup for open and deep water.
+    // Test the refracted hit before clamping its path to 10 cm.
     float swash = 0.0;
     float filmCover = 1.0;
 #ifndef ASR_WATER_CLASSIC
@@ -1311,13 +1339,5 @@ void main()
     // Opaque bubbles replace the transmitted and reflected light with diffuse white.
     shown = mix(shown, froth.rgb, foam);
     shown = applyAerial(atmosphere, shown, uv, dist);
-    if (view.debugView == 19u) // development: the straight-outline hunt (17 Dec 2026)
-    {
-        // Red: the refraction's try (0 full bend, up to 1 the straight view). Green: the
-        // surface's sun share. Blue: the light kept below, from what the bend lands on.
-        const vec3 probe = vec3(float(refractionPath) / 4.0, shadow.x, dot(kept, vec3(1.0 / 3.0)));
-        imageStore(sceneColor, pixel, vec4(probe, 0.0));
-        return;
-    }
     imageStore(sceneColor, pixel, vec4(min(shown * exposure, vec3(60000.0)), 0.0));
 }
