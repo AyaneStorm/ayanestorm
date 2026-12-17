@@ -302,6 +302,86 @@ vec4 wakeFoam(AtmosphereRef w, ivec2 pixel, vec4 wake, float impact, vec2 xy, ve
     return vec4(bubbles, density * (0.785 + 0.39 * film.g));
 }
 
+const float SHORE_FOAM_SCALE = 5.0;
+const float SHORE_CLIMB_MAX = 0.25; // metres above the water the run-up can reach (shoreRunUp) // repeats of the froth texture per metre at the shore
+
+// The shore foam's slow surge, shared by the water side and the run-up so they meet.
+float shoreSurge(float clock, vec2 xy)
+{
+    return 0.5 + 0.5 * sin(1.7 * clock + dot(xy, vec2(0.47, 0.33))
+                           + 0.7 * sin(dot(xy, vec2(-0.74, 0.59)) - 1.1 * clock));
+}
+
+// The shore lace, the same on the water and on the sand so they meet without a seam. The
+// waves push it to and fro (their slope, from the shared wave field, so the sand side moves
+// too), and two reads of the froth at unrelated scales and angles hide its tiling.
+// carry: 1 on the water, easing to 0 up the sand, where the lace settles and drifts slowly.
+// rgb: the grain, a: the lace.
+vec4 shoreGrain(AtmosphereRef w, ivec2 pixel, vec2 xy, vec2 dx, vec2 dy, float carry)
+{
+    // The slow drift stays the same everywhere: a clock scaled per pixel shears the lace apart.
+    const float clock = w.spectrumClock;
+    const float e = 0.25;
+    const vec2 slope = vec2(spectrumHeight(w, xy + vec2(e, 0.0)) - spectrumHeight(w, xy - vec2(e, 0.0)),
+                            spectrumHeight(w, xy + vec2(0.0, e)) - spectrumHeight(w, xy - vec2(0.0, e))) / (2.0 * e);
+    const vec2 p = xy + 1.6 * carry * slope; // metres the waves carry the foam
+    // A coarse read (one repeat about 1.2 m, turned) first: it warps the fine read and sets how
+    // dense the lace is, so the fine swirls neither line up nor repeat in step.
+    const mat2 turn = mat2(0.80, 0.60, -0.60, 0.80);
+    const float scaleB = SHORE_FOAM_SCALE * 0.17;
+    const vec2 uvB = turn * (p * scaleB) + vec2(-0.004, 0.003) * clock + vec2(0.37, 0.71);
+    const vec3 b = sampleBits(pixel, w.waterFroth, uvB, turn * (dx * scaleB), turn * (dy * scaleB)).rgb;
+    const vec2 warp = (b.rg - 0.5) * 0.45; // in fine repeats
+    const vec2 uvA = p * SHORE_FOAM_SCALE + vec2(0.018, -0.024) * clock + warp;
+    const vec3 a = sampleBits(pixel, w.waterFroth, uvA, dx * SHORE_FOAM_SCALE, dy * SHORE_FOAM_SCALE).rgb;
+    const vec3 grain = mix(a, b, 0.4);
+    // Dense bubble clusters where the coarse read is bright, thin streaks where it is dark.
+    const float density = smoothstep(0.2, 0.7, dot(b, vec3(0.32, 0.45, 0.23)));
+    const float threshold = mix(0.58, 0.30, density);
+    const float lace = smoothstep(threshold, threshold + 0.3, dot(a, vec3(0.32, 0.45, 0.23))) * (0.45 + 0.55 * density);
+    return vec4(grain, lace);
+}
+
+const float SHORE_RUN_PERIOD = 10.0; // seconds between run-ups at a shore point
+const float SHORE_FOAM_LIFE = 2.0;   // foam left on the sand fades to 1/e in this, gone in about 6 s
+
+// The same lace a little above the waterline. Run-ups climb the sand at a steady rhythm (their
+// phase drifting along the shore); each leaves its foam behind to fade slowly, and the next
+// adds to what is left. No state is needed: from the rhythm, a pixel knows when the water
+// last left it, and the earlier run-ups are a geometric sum. A height limit reaches farther
+// on gentle banks and barely past the line on steep ones.
+float shoreRunUp(AtmosphereRef w, ivec2 pixel, float above, vec2 xy, vec2 dx, vec2 dy)
+{
+    const float clock = w.spectrumClock;
+    const float low = 0.015;                                             // always wet below this
+    const float rise = 0.025 + 0.03 * clamp(w.windStrength, 0.0, 1.0);  // run-up height above it
+    if (above >= low + rise || w.waterFroth == WATER_NO_TEXTURE)       // low + rise < SHORE_CLIMB_MAX
+        return 0.0;
+    const float omega = 6.2831853 / SHORE_RUN_PERIOD;
+    const float theta = omega * clock + dot(xy, vec2(0.21, 0.13)) + 0.8 * sin(dot(xy, vec2(-0.17, 0.29)));
+    // The water covers this height while sin(theta) > level; it last drew back at thetaEnd.
+    const float level = clamp(2.0 * (max(above, 0.0) - low) / rise - 1.0, -1.0, 1.0);
+    const bool covered = sin(theta) > level;
+    const float thetaEnd = 3.14159265 - asin(level);
+    const float since = mod(theta - thetaEnd, 6.2831853) / omega; // seconds since it drew back
+    const float decay = exp(-SHORE_RUN_PERIOD / SHORE_FOAM_LIFE);
+    const float left = exp(-since / SHORE_FOAM_LIFE) / (1.0 - decay); // this and every earlier run-up
+    const float amount = covered || level <= -1.0 ? 1.0 : min(left, 1.0);
+
+    // Carried by the waves only at the line (to meet the water side), settled on the sand.
+    const float carry = 1.0 - smoothstep(0.0, 0.01, max(above, 0.0));
+    const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, carry);
+    // Up the band the foam thins and dims as it does over time: no line where it stops.
+    const float height = (max(above, 0.0) + 0.5 * rise * (shore.r - 0.5)) / (low + rise);
+    const float top = 1.0 - smoothstep(0.2, 1.0, height);
+    // At the line, the water side's pulse (shoreFoam), so the two meet.
+    const float pulse = mix(1.0, 0.62 + 0.38 * shoreSurge(clock, xy), carry);
+    // Fading foam thins and dims together: the weakest lace goes first, as bubbles pop.
+    const float fade = amount * top;
+    const float thin = smoothstep(1.0 - fade, 1.0 - fade + 0.25, shore.a);
+    return 0.72 * shore.a * thin * (0.3 + 0.7 * fade) * pulse;
+}
+
 // Sierra Water's swashLine, adapted to arbitrary terrain. Move the front
 // along depth contours. The same thin film spreads farther on gentle banks.
 float shoreFoam(AtmosphereRef w, ivec2 pixel, float depth, vec2 xy, vec2 dx, vec2 dy, vec2 slope)
@@ -310,15 +390,15 @@ float shoreFoam(AtmosphereRef w, ivec2 pixel, float depth, vec2 xy, vec2 dx, vec
         return 0.0;
 
     const float clock = w.spectrumClock;
-    const float surge = 0.5 + 0.5 * sin(1.7 * clock + dot(xy, vec2(0.47, 0.33))
-                                      + 0.7 * sin(dot(xy, vec2(-0.74, 0.59)) - 1.1 * clock));
-    const vec2 uv = xy * 0.48 + 0.12 * slope + vec2(0.018, -0.024) * clock;
-    const vec3 grain = sampleBits(pixel, w.waterFroth, uv, dx * 0.48, dy * 0.48).rgb;
+    const float surge = shoreSurge(clock, xy);
+    const vec4 shore = shoreGrain(w, pixel, xy, dx, dy, 1.0);
+    const vec3 grain = shore.rgb;
     const float front = 0.022 + (0.046 + 0.045 * w.windStrength) * surge + 0.032 * (grain.r - 0.5);
     const float rim = 1.0 - smoothstep(0.004, 0.026, abs(depth - front));
-    const float lace = smoothstep(0.34, 0.72, dot(grain, vec3(0.32, 0.45, 0.23)));
+    const float lace = shore.a;
     const float wash = 1.0 - smoothstep(front, front + 0.09, depth);
-    return smoothstep(0.0, 0.015, depth) * (0.20 * rim + 0.72 * wash * lace) * (0.62 + 0.38 * surge);
+    // No fade at the waterline: shoreRunUp carries the same lace on above it, without a seam.
+    return (0.20 * rim + 0.72 * wash * lace) * (0.62 + 0.38 * surge);
 }
 
 // The eye depth of the opaque surface at a pixel; 0 for the sky.
@@ -802,7 +882,10 @@ void main()
             {
                 return;
             }
-            camera.z = max(lens, waterHeightAt(w, camera.xy) + 1e-3);
+            // Dry pixels keep the real eye, lifted only out of the water. Starting them from the
+            // lens height (up to WATER_LENS off the eye) moved the waterline and mis-shaded the
+            // shallows, flipping as waves crossed the 1 m test above (user, 17 Dec 2026).
+            camera.z = max(camera.z, waterHeightAt(w, camera.xy) + 1e-3);
         }
     }
     float height;
@@ -815,8 +898,44 @@ void main()
     const float along = dot(direction, forward);
     const float waterDepth = t * along; // eye depth of the water here
     const float behind = opaqueDepth(view, pixel);
-    if ((behind > 0.0 && behind <= waterDepth) || texelFetch(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).a > 0.5)
+    const bool excluded = texelFetch(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).a > 0.5;
+    if ((behind > 0.0 && behind <= waterDepth) || excluded)
     {
+#ifndef ASR_WATER_CLASSIC
+        // Terrain in front of the water: the shore lace carries on a little above the waterline
+        // (shoreRunUp). Only here, so the run-up can never hide water that is drawn.
+        if (!excluded && behind > 0.0 && behind < 200.0 * along && pixelKind(view, pixel) == RESOLVE_KIND_TERRAIN)
+        {
+            const vec3 eye = view.camera.xyz;
+            const vec3 ground = eye + direction * (behind / max(along, 1e-4));
+            const float above = ground.z - waterSurfaceAt(w, ground.xy);
+            if (above > -0.05 && above < SHORE_CLIMB_MAX)
+            {
+                const vec2 step = 2.0 * view.pixelSize.zw;
+                const vec2 gDx = planePoint(eye, viewDirection(view, ndc + vec2(step.x, 0.0)), ground.z, ground.xy + vec2(1e3)) - ground.xy;
+                const vec2 gDy = planePoint(eye, viewDirection(view, ndc + vec2(0.0, step.y)), ground.z, ground.xy + vec2(1e3)) - ground.xy;
+                const float run = shoreRunUp(w, pixel, above, ground.xy, gDx, gDy);
+                if (run > 0.0)
+                {
+                    const vec3 up = vec3(0.0, 0.0, 1.0);
+                    const float exposure = max(ExposureRef(view.exposure).exposure, 1e-20);
+                    // Looked up a little above the sand: at the surface the terrain shadowed itself
+                    // and the lace came out dark.
+                    const vec2 shadow = sunMoonShadow(ground + 0.15 * up - eye, up, -direction);
+                    findProbes(ground, up);
+                    findLocalLights(vec2(pixel), ground);
+                    gAmbientOcclusion = 1.0;
+                    const vec3 irradiance = surfaceIrradiance(probeAmbient(up), up, shadow);
+                    // The aerial veil is linear in colour: veiling the foam alone keeps the mix right.
+                    const vec3 foam = applyAerial(loadAtmosphere(view.atmosphere),
+                                                  irradiance * (vec3(0.82, 0.88, 0.86) / ATMOSPHERE_PI),
+                                                  uv, behind / max(along, 1e-4));
+                    const vec3 shown = mix(imageLoad(sceneColor, pixel).rgb, foam * exposure, run);
+                    imageStore(sceneColor, pixel, vec4(min(shown, vec3(60000.0)), 0.0));
+                }
+            }
+        }
+#endif
         return; // the opaque surface is in front, or an exclusion face (asrWaterExclusionF.glsl)
     }
 
