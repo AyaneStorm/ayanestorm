@@ -2819,6 +2819,7 @@ private:
         [shadow setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
         [shadow setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
         [shadow setTexture:mVisibilityTarget atIndex:0];
+        [shadow setTexture:mContactMask atIndex:1]; // storeSunShadow(): unbound, it read 0 and shadowed every sunlit pixel in its range
         [shadow setTexture:mDepthTarget atIndex:3];
         [shadow setTexture:mSunShadow atIndex:20]; // asrShadow.glsl
         [shadow setTexture:mSunShadowScreen atIndex:21];
