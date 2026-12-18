@@ -57,21 +57,21 @@ struct RippleSource
 };
 static_assert(sizeof(RippleSource) == 48);
 
-// Sierra Water (MIT) wake-bed.js, sampled every two metres. Four depths per word.
-struct RippleBed
+// The water's bed around the camera, from the caller's terrain: what the ripples (Sierra
+// Water's wake-bed.js), the waves' fade and the long waves' shoaling (shoal.js) read. Sierra
+// Water is MIT, credited in asrWater.glsl's header.
+struct WaterBed
 {
-    float origin[2];
-    uint32_t depths[32 * 32 / 4]{};
-
-    // Sierra's R8 encoding reserves half a metre above the surface for dry banks.
-    void setDepth(uint32_t i, float metres)
-    {
-        const float d = 32.5f + 64.f * metres;
-        const uint32_t value = d > 255.f ? 255u : d > 0.f ? uint32_t(d) : 0u;
-        const uint32_t shift = 8 * (i % 4);
-        depths[i / 4] = (depths[i / 4] & ~(255u << shift)) | (value << shift);
-    }
+    static constexpr uint32_t SIZE = 128;   // cells per side
+    static constexpr float SPACING = 2.f;   // metres between cell centres
+    float origin[2]{};                      // world xy of cell (0, 0)'s centre, the camera's frame
+    float depths[SIZE * SIZE]{};            // metres below the water (negative: dry), x first
 };
+// Its GPU form (asrWaterShared.glsl): per cell four half floats, the depth, the long waves'
+// delay in metres of deep-water path (shoal.js) and that delay's x and y slopes.
+static constexpr uint64_t WATER_BED_BYTES = uint64_t(WaterBed::SIZE) * WaterBed::SIZE * 8;
+// Bakes bed into texels (WATER_BED_BYTES): the delay of waves arriving along wind (cos, sin).
+void bakeWaterBed(const WaterBed& bed, const float wind[2], uint16_t* texels);
 
 // One star of the viewer's catalogue (ASStars), in the stars' own frame (SkyInput::
 // starRotation). Also the GPU layout of the star list: std430, read by asrSkyStarsV.glsl.
@@ -272,7 +272,9 @@ struct SkyInput
     double waterTime = 0.0; // seconds, any origin; the simulation's clock
     uint32_t rippleSourceCount = 0;
     RippleSource rippleSources[RIPPLE_SOURCES]{};
-    std::shared_ptr<const RippleBed> rippleBed; // null for deep water
+    // The bed around the camera; null where the caller has none (all water deep). A new
+    // pointer is a new bed: the renderer bakes it again.
+    std::shared_ptr<const WaterBed> waterBed;
     // Water exclusion (asrWaterExclusionV.glsl): triangles that hold the water out, three
     // positions each in the camera's frame (xyz, w unused). At most WATER_EXCLUSION_TRIANGLES.
     static constexpr uint32_t WATER_EXCLUSION_TRIANGLES = 16384;
@@ -384,13 +386,16 @@ struct GpuAtmosphere
     uint64_t waterSpectrum;     // the wave spectrum's work buffer (asrWater.glsl), 0 without one
     float rippleLag; // seconds from the last step to the input pose
     uint32_t rippleActive; // 0 idle, 1 deep water, 2 sampled bed
-    RippleBed rippleBed;
+    float waterBedOrigin[2];  // WaterBed::origin of the baked bed
+    uint64_t waterBed;        // the baked bed (WATER_BED_BYTES), 0 without one: all water deep
     uint32_t waterFroth;
     uint32_t impactLayer; // 0 off, 1 or 2 for the latest obstacle foam grid
+    float waterBedWind[2];    // the wind (cos, sin) the bed's delay was baked for
     float impactCells[4]; // current and previous grid centres in world cells
 };
-static_assert(sizeof(GpuAtmosphere) == 2640, "asrAtmosphere.glsl reads this layout");
-static_assert(offsetof(GpuAtmosphere, rippleBed) == 1584 && offsetof(RippleBed, depths) == 8);
+static_assert(sizeof(GpuAtmosphere) == 1632,"asrAtmosphere.glsl reads this layout");
+static_assert(offsetof(GpuAtmosphere, waterBedOrigin) == 1584 && offsetof(GpuAtmosphere, waterBed) == 1592 &&
+              offsetof(GpuAtmosphere, impactCells) == 1616); // std430: impactCells on 16 bytes
 
 // The wave spectrum (Sierra Water, MIT: spectrum.js): two square bands, WAVE_SPECTRUM_LENGTHS
 // metres across, of WAVE_SPECTRUM_SIZE^2 modes, advanced and transformed on the GPU each frame

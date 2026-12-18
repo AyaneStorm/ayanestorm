@@ -2489,6 +2489,7 @@ private:
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
         advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced before Mac OIT
+        prepareWaterBed(atmosphere);
         atmosphere.waterFroth = mWaterFroth;
         mUpdateImpacts = advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
@@ -2932,6 +2933,7 @@ private:
     {
         static_assert(WATER_SPECTRUM_SLOT == MAX_TEXTURES - 1, "the last slot");
         mSpectrumWork = createSceneBuffer(WAVE_SPECTRUM_BYTES, MemoryCategory::RenderTargets, "wave spectrum", true);
+        mWaterBed = createSceneBuffer(WATER_BED_BYTES, MemoryCategory::RenderTargets, "water bed", true);
         MTLTextureDescriptor* slopes = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:WAVE_SPECTRUM_SIZE
                                                                                          height:WAVE_SPECTRUM_SIZE mipmapped:YES];
         slopes.storageMode = MTLStorageModePrivate;
@@ -2942,7 +2944,7 @@ private:
         focus.storageMode = MTLStorageModePrivate;
         focus.usage = MTLTextureUsageShaderRead;
         mFocusTexture = [mDevice newTextureWithDescriptor:focus];
-        if (!mSpectrumWork || !mSpectrumTexture || !mFocusTexture)
+        if (!mSpectrumWork || !mWaterBed || !mSpectrumTexture || !mFocusTexture)
         {
             error = "cannot create the wave spectrum";
             return false;
@@ -3103,8 +3105,52 @@ private:
     }
 
     // asrWaterWakeC.glsl only uses the two slices of the ripple volume.
+    // The water's bed (asratmosphere.h WaterBed): baked again for a new bed or a turned wind,
+    // then copied in by the first water pass to run (uploadWaterBed()).
+    void prepareWaterBed(GpuAtmosphere& atmosphere)
+    {
+        const std::shared_ptr<const WaterBed>& bed = mRecordSky.waterBed;
+        atmosphere.waterBed = 0;
+        if (!mWaterVisible || !bed || !mWaterBed)
+        {
+            return;
+        }
+        const float* wind = &atmosphere.windRipple[2];
+        if (bed != mBakedBed || wind[0] * mBakedWind[0] + wind[1] * mBakedWind[1] < 0.9994f) // 2 degrees
+        {
+            mWaterBedTexels.resize(WATER_BED_BYTES / 2);
+            bakeWaterBed(*bed, wind, mWaterBedTexels.data());
+            mBakedBed = bed;
+            mBakedWind[0] = wind[0];
+            mBakedWind[1] = wind[1];
+            mWaterBedUpload = true;
+        }
+        atmosphere.waterBed = addressOf(mWaterBed);
+        atmosphere.waterBedOrigin[0] = mBakedBed->origin[0];
+        atmosphere.waterBedOrigin[1] = mBakedBed->origin[1];
+        atmosphere.waterBedWind[0] = mBakedWind[0];
+        atmosphere.waterBedWind[1] = mBakedWind[1];
+    }
+
+    // In the command stream, so frames still reading the last bed keep it.
+    void uploadWaterBed()
+    {
+        if (!mWaterBedUpload)
+        {
+            return;
+        }
+        id<MTLBuffer> staging = [mDevice newBufferWithBytes:mWaterBedTexels.data() length:WATER_BED_BYTES options:MTLResourceStorageModeShared];
+        id<MTLBlitCommandEncoder> copy = [mRecordCommands blitCommandEncoder];
+        [copy waitForFence:mSceneFence];
+        [copy copyFromBuffer:staging sourceOffset:0 toBuffer:mWaterBed destinationOffset:0 size:WATER_BED_BYTES];
+        [copy updateFence:mSceneFence];
+        [copy endEncoding];
+        mWaterBedUpload = false;
+    }
+
     bool passWaterWake()
     {
+        uploadWaterBed();
         if (!mRippleSteps)
         {
             return true;
@@ -3131,6 +3177,7 @@ private:
     // asrWaterC.glsl: the lit image copied, then the water shaded over it. Nothing without water.
     bool passWater()
     {
+        uploadWaterBed();
         auto begin = [this](bool first, bool last)
         {
             id<MTLComputeCommandEncoder> encoder = beginCompute(first, last);
@@ -4729,6 +4776,11 @@ private:
     uint32_t mPlanarHeight = 0;
     bool mPlanarOn = false;               // drawn this frame
     id<MTLBuffer> mSpectrumWork = nil;    // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
+    id<MTLBuffer> mWaterBed = nil;        // the baked water bed (WATER_BED_BYTES, prepareWaterBed())
+    std::vector<uint16_t> mWaterBedTexels;
+    std::shared_ptr<const WaterBed> mBakedBed;
+    float mBakedWind[2]{};
+    bool mWaterBedUpload = false;         // baked, not yet copied in
     id<MTLTexture> mSpectrumTexture = nil; // its slopes with mips, the last bindless slot
     id<MTLTexture> mFocusTexture = nil;    // the light its short band focuses, with mips, the slot before
     id<MTLTexture> mRefractionDummy = nil; // fills the unused refraction slot in each phase

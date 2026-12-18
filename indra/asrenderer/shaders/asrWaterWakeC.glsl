@@ -9,6 +9,7 @@
 #include "asrSceneCommon.glsl"
 layout(set = 0, binding = 1) uniform sampler samplers[4];
 #include "asrAtmosphere.glsl"
+#include "asrWaterShared.glsl" // the bed (waterBedAt())
 
 layout(local_size_x = 8, local_size_y = 8) in;
 // Height, vertical velocity times dt, foam and entrained air. Even steps finish in A.
@@ -22,21 +23,11 @@ const float COURANT2 = C2 * DT * DT / (DX * DX);
 // the phase and group speeds at the wavelengths shed by a 3 m/s hull.
 const ivec2 HOPS[4] = ivec2[4](ivec2(9, 0), ivec2(0, 9), ivec2(6, 6), ivec2(-6, 6));
 
-float bedNode(AtmosphereRef w, ivec2 node)
-{
-    node = clamp(node, ivec2(0), ivec2(31));
-    const uint word = w.rippleDepths[node.y * 8 + node.x / 4];
-    return float((word >> uint(8 * (node.x & 3))) & 255u);
-}
-
+// The water column over the bed, at most wake-bed.js's 3.47 m (its R8 range: deeper water
+// carries these short waves as the deep sea does).
 float columnDepth(AtmosphereRef w, vec2 p)
 {
-    const vec2 g = (p - w.rippleBedOrigin) * 0.5;
-    const ivec2 i = ivec2(floor(g));
-    const vec2 f = fract(g);
-    const float d = mix(mix(bedNode(w, i), bedNode(w, i + ivec2(1, 0)), f.x),
-                        mix(bedNode(w, i + ivec2(0, 1)), bedNode(w, i + 1), f.x), f.y);
-    return max(0.0, (d - 32.0) / 64.0);
+    return clamp(waterBedAt(w, p).x, 0.0, 3.47);
 }
 
 // Each end of a face computes the same flux. A dry neighbour blocks it.

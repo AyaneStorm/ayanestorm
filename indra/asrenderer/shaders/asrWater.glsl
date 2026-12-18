@@ -181,7 +181,8 @@ vec4 spectrumSlopes(ivec2 pixel, vec2 p, float length_, vec2 dx, vec2 dy)
 // band's slope, the short band over it shifted by the long one, a rotated finer band down to a
 // metre, the crossing chop, and the rare steep ridges where crossing seas align. longSlope is
 // the long waves alone, for the sun's glitter path. `amount` is the wind's.
-vec2 surfaceWind(ivec2 pixel, vec2 p, vec2 dx, vec2 dy, float amount, out vec2 longSlope)
+// bands: the long and short bands' share over this bed (waveBandsOverBed()).
+vec2 surfaceWind(ivec2 pixel, vec2 p, vec2 dx, vec2 dy, float amount, vec2 bands, out vec2 longSlope)
 {
     vec2 macro = spectrumSlopes(pixel, p, 26.4, dx, dy).rg;
     const vec2 q = p + 0.16 * macro;
@@ -201,11 +202,11 @@ vec2 surfaceWind(ivec2 pixel, vec2 p, vec2 dx, vec2 dy, float amount, out vec2 l
     vec2 secondary = transpose(chop) * crossing.rg;
     secondary.y += 0.5544 * secondary.x;
     macro += secondary * vec2(0.6505, 0.3109) * vec2(0.855, 1.254) - 0.449 * macro;
-    longSlope = (macro + groupTilt * 0.14) * amount * 0.879;
+    longSlope = (macro + groupTilt * 0.14) * amount * 0.879 * bands.x;
     vec2 ripples = (0.468 * micro + transpose(rotation) * fine * 0.456) * 0.855;
     const float ridges = smoothstep(0.0114, 0.0324, dot(ripples, ripples));
     ripples += ridges * ripples * vec2(0.13, 0.31);
-    return (macro + ripples) * amount;
+    return (macro * bands.x + ripples * bands.y) * amount;
 }
 
 // Quadratic B-spline slopes stay continuous across cell edges. The same nine
@@ -1038,8 +1039,14 @@ void main()
         const mat2 toWind = mat2(along.x, across.x, along.y, across.y);
         const float amount = 0.55 + 0.75 * w.windStrength;
         vec2 longSlope;
-        const vec2 s = surfaceWind(pixel, windFrame(w, point.xy), toWind * xyDx, toWind * xyDy, amount, longSlope);
-        wave1 = wave2 = wave3 = vec3(along * s.x + across * s.y, 1.0);
+        // Over the bed (Sierra Water's shoal.js): the waves lose their slope as they feel the
+        // bottom, and arrive late where it slows them, so their crests turn to the shore and
+        // close up. The delay shifts the along-wind coordinate; its slope joins the chain rule.
+        const vec4 bed = waterBedAt(w, point.xy);
+        vec2 p = windFrame(w, point.xy);
+        p.x += bed.y;
+        const vec2 s = surfaceWind(pixel, p, toWind * xyDx, toWind * xyDy, amount, waveBandsOverBed(bed.x), longSlope);
+        wave1 = wave2 = wave3 = vec3(along * s.x + across * s.y + bed.zw * s.x, 1.0);
         // What the mips averaged away, as roughness: the bands' mean square slope (0.081 and
         // 0.051 RMS) as the footprint covers more of the short band's texels.
         const float texels = max(length(xyDx), length(xyDy)) * (float(SPECTRUM_N) / 5.82);

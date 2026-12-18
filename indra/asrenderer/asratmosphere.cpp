@@ -29,6 +29,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 namespace asr
 {
@@ -355,6 +357,139 @@ bool advanceImpacts(GpuAtmosphere& out, double time, const float camera[3], Ripp
     return update;
 }
 
+namespace
+{
+uint16_t toHalf(float value)
+{
+    uint32_t bits;
+    std::memcpy(&bits, &value, 4);
+    const uint32_t sign = (bits >> 16) & 0x8000u;
+    const int exponent = int((bits >> 23) & 255u) - 127 + 15;
+    if (exponent <= 0)
+    {
+        return uint16_t(sign); // tiny: zero
+    }
+    if (exponent >= 31)
+    {
+        return uint16_t(sign | 0x7bffu); // the largest finite half
+    }
+    const uint32_t mantissa = bits & 0x7fffffu;
+    return uint16_t(sign | (uint32_t(exponent) << 10) | ((mantissa + 0x1000u) >> 13)); // rounded
+}
+
+// Sierra Water's fixedFrequency() (shoal.js): the long waves' wavenumber over depth h, for a
+// fixed frequency, as a ratio to deep water's. k tanh(kh) = k0, by Newton steps.
+float shoalIndex(float h)
+{
+    constexpr float K0 = 6.2831853f / 4.6f; // the long band's peak, 4.6 m (spectrum.js)
+    if (h <= 0.f || h > 16.f)
+    {
+        return 1.f; // deep, or dry: shoal.js carries the wind's front through the shore unbent
+    }
+    h = std::max(h, 0.05f);
+    float k = std::sqrt(K0 * K0 + K0 / h);
+    for (int i = 0; i < 5; ++i)
+    {
+        const float t = std::tanh(k * h);
+        k -= (k * t - K0) / (t + k * h * (1.f - t * t));
+    }
+    return k / K0;
+}
+} // namespace
+
+void bakeWaterBed(const WaterBed& bed, const float wind[2], uint16_t* texels)
+{
+    // Sierra Water's wavefront() (shoal.js): |grad T| = k(h) / k0 by upwind sweeps, the
+    // plane wave held on the upwind edges; T in metres of deep-water path.
+    constexpr int N = int(WaterBed::SIZE);
+    constexpr float S = WaterBed::SPACING;
+    std::vector<float> index(N * N), t(N * N);
+    std::vector<uint8_t> fixed(N * N);
+    for (int j = 0; j < N; ++j)
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            const int a = j * N + i;
+            index[a] = shoalIndex(bed.depths[a]) * S;
+            const bool upwind = (i == 0 && wind[0] > 0.f) || (i == N - 1 && wind[0] < 0.f) ||
+                                (j == 0 && wind[1] > 0.f) || (j == N - 1 && wind[1] < 0.f);
+            fixed[a] = upwind;
+            t[a] = upwind ? S * (wind[0] * i + wind[1] * j) : 1e9f;
+        }
+    }
+    auto sweep = [&](int di, int dj)
+    {
+        float change = 0.f;
+        for (int j = dj > 0 ? 0 : N - 1; j >= 0 && j < N; j += dj)
+        {
+            for (int i = di > 0 ? 0 : N - 1; i >= 0 && i < N; i += di)
+            {
+                const int a = j * N + i;
+                if (fixed[a])
+                {
+                    continue;
+                }
+                const float x = std::min(i > 0 ? t[a - 1] : 1e9f, i + 1 < N ? t[a + 1] : 1e9f);
+                const float z = std::min(j > 0 ? t[a - N] : 1e9f, j + 1 < N ? t[a + N] : 1e9f);
+                const float n = index[a];
+                const float d = std::abs(x - z);
+                // (T - x)^2 + (T - z)^2 = n^2 from the upwind neighbours only.
+                const float candidate = d >= n ? std::min(x, z) + n : 0.5f * (x + z + std::sqrt(2.f * n * n - d * d));
+                if (candidate < t[a])
+                {
+                    change = std::max(change, std::min(t[a] - candidate, 1e3f));
+                    t[a] = candidate;
+                }
+            }
+        }
+        return change;
+    };
+    for (int cycle = 0; cycle < 8; ++cycle)
+    {
+        const float change = std::max(std::max(sweep(1, 1), sweep(-1, 1)), std::max(sweep(-1, -1), sweep(1, -1)));
+        if (change < 1e-4f)
+        {
+            break;
+        }
+    }
+    // The delay behind the plane wave, smoothed over one cell (smoothDelay()), faded to none over
+    // the grid's last 16 m so the water outside, unbent, meets it without a seam.
+    std::vector<float> delay(N * N), phase(N * N);
+    for (int j = 0; j < N; ++j)
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            const int a = j * N + i;
+            delay[a] = std::max(0.f, t[a] - S * (wind[0] * i + wind[1] * j));
+        }
+    }
+    for (int j = 0; j < N; ++j)
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            const int a = j * N + i;
+            const bool inner = i > 0 && j > 0 && i + 1 < N && j + 1 < N;
+            const float smooth = inner ? 0.5f * delay[a] + 0.125f * (delay[a - 1] + delay[a + 1] + delay[a - N] + delay[a + N]) : delay[a];
+            const float edge = std::min(std::min(i, N - 1 - i), std::min(j, N - 1 - j)) / 8.f;
+            const float fade = std::min(edge, 1.f);
+            phase[a] = smooth * fade * fade * (3.f - 2.f * fade);
+        }
+    }
+    for (int j = 0; j < N; ++j)
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            const int a = j * N + i;
+            const float dx = (phase[i + 1 < N ? a + 1 : a] - phase[i > 0 ? a - 1 : a]) / (2.f * S);
+            const float dy = (phase[j + 1 < N ? a + N : a] - phase[j > 0 ? a - N : a]) / (2.f * S);
+            texels[4 * a + 0] = toHalf(bed.depths[a]);
+            texels[4 * a + 1] = toHalf(phase[a]);
+            texels[4 * a + 2] = toHalf(dx);
+            texels[4 * a + 3] = toHalf(dy);
+        }
+    }
+}
+
 void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[3], bool visible, RippleClock& clock)
 {
     const float cellX = std::floor(camera[0] / RIPPLE_CELL);
@@ -403,13 +538,9 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
         clock.cell[1] = cellY;
         clock.band = (clock.band + steps) & 3u;
         clock.fresh = false;
-        if (sky.rippleBed)
-        {
-            out.rippleBed = *sky.rippleBed;
-        }
     }
     clock.fresh |= !running;
-    out.rippleActive = clock.fresh ? 0u : (sky.rippleBed ? 2u : 1u);
+    out.rippleActive = clock.fresh ? 0u : (sky.waterBed ? 2u : 1u);
     out.rippleCells[0] = clock.cell[0];
     out.rippleCells[1] = clock.cell[1];
     // Wind ripples: a layer of the EEP normal map turned to the wind and scrolled with it,

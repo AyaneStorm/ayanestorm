@@ -2261,7 +2261,9 @@ private:
     {
         static_assert(WATER_SPECTRUM_SLOT == MAX_TEXTURES - 1, "the last slot");
         if (!createBufferObject(mSpectrumWork, WAVE_SPECTRUM_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                "wave spectrum", MemoryCategory::RenderTargets, true))
+                                "wave spectrum", MemoryCategory::RenderTargets, true) ||
+            !createBufferObject(mWaterBed, WATER_BED_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                "water bed", MemoryCategory::RenderTargets, true))
         {
             error = mError;
             return false;
@@ -2320,6 +2322,54 @@ private:
         }
         destroyBufferObject(mSpectrumWork, MemoryCategory::RenderTargets);
         mSpectrumReady = false;
+        destroyBufferObject(mWaterBed, MemoryCategory::RenderTargets);
+        mBakedBed.reset();
+        mWaterBedUpload = false;
+    }
+
+    // The water's bed (asratmosphere.h WaterBed): baked again for a new bed or a turned wind,
+    // then copied in by the first water pass to run (uploadWaterBed()).
+    void prepareWaterBed(GpuAtmosphere& atmosphere, uint64_t address)
+    {
+        const std::shared_ptr<const WaterBed>& bed = mRecordSky.waterBed;
+        atmosphere.waterBed = 0;
+        if (!mWaterVisible || !bed || !address)
+        {
+            return;
+        }
+        const float* wind = &atmosphere.windRipple[2];
+        if (bed != mBakedBed || wind[0] * mBakedWind[0] + wind[1] * mBakedWind[1] < 0.9994f) // 2 degrees
+        {
+            mWaterBedTexels.resize(WATER_BED_BYTES / 2);
+            bakeWaterBed(*bed, wind, mWaterBedTexels.data());
+            mBakedBed = bed;
+            mBakedWind[0] = wind[0];
+            mBakedWind[1] = wind[1];
+            mWaterBedUpload = true;
+        }
+        atmosphere.waterBed = address;
+        atmosphere.waterBedOrigin[0] = mBakedBed->origin[0];
+        atmosphere.waterBedOrigin[1] = mBakedBed->origin[1];
+        atmosphere.waterBedWind[0] = mBakedWind[0];
+        atmosphere.waterBedWind[1] = mBakedWind[1];
+    }
+
+    void uploadWaterBed(VkCommandBuffer commands)
+    {
+        if (!mWaterBedUpload)
+        {
+            return;
+        }
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(mWaterBedTexels.data());
+        for (uint64_t at = 0; at < WATER_BED_BYTES; at += 65536)
+        {
+            vkCmdUpdateBuffer(commands, mWaterBed.buffer, at, std::min<uint64_t>(65536, WATER_BED_BYTES - at), bytes + at);
+        }
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        mWaterBedUpload = false;
     }
 
     // The spectrum advanced to this frame and transformed into slopes, then copied into its
@@ -5184,6 +5234,7 @@ private:
         // Advanced before Mac OIT from the frame after its seeding,
         // whose texture array names its image.
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumReady ? mSpectrumWork.address : 0;
+        prepareWaterBed(atmosphere, mWaterBed.buffer ? mWaterBed.address : 0);
         atmosphere.waterFroth = mWaterFroth;
         mUpdateImpacts = advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
@@ -5568,6 +5619,7 @@ private:
     bool passWaterWake()
     {
         VkCommandBuffer commands = mRecordCommands;
+        uploadWaterBed(commands);
         if (mRipplesCleared)
         {
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -5600,6 +5652,7 @@ private:
     bool passWater()
     {
         VkCommandBuffer commands = mRecordCommands;
+        uploadWaterBed(commands);
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         if (mPlanarOn)
@@ -6766,6 +6819,11 @@ private:
     GpuBuffer mPlanarWork;        // its planes, copied for the water's light and shading (PlanarRef)
     bool mPlanarOn = false;       // drawn this frame
     GpuBuffer mSpectrumWork;      // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
+    GpuBuffer mWaterBed;          // the baked water bed (WATER_BED_BYTES, prepareWaterBed())
+    std::vector<uint16_t> mWaterBedTexels;
+    std::shared_ptr<const WaterBed> mBakedBed;
+    float mBakedWind[2]{};
+    bool mWaterBedUpload = false; // baked, not yet copied in
     TargetImage mSpectrumImage;   // its slopes with mips, the last bindless slot
     TargetImage mFocusImage;      // the light its short band focuses, with mips, the slot before
     std::vector<float> mSpectrumSeeds; // sent on its first frame

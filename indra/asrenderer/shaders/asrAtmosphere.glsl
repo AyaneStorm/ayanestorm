@@ -117,10 +117,11 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     uint64_t waterSpectrum;    // GpuAtmosphere::waterSpectrum
     float rippleLag;
     uint rippleActive;
-    vec2 rippleBedOrigin;
-    uint rippleDepths[256];
+    vec2 waterBedOrigin;       // GpuAtmosphere::waterBedOrigin
+    uint64_t waterBed;         // GpuAtmosphere::waterBed: WaterBedRef, 0 all deep
     uint waterFroth;
     uint impactLayer;
+    vec2 waterBedWind;         // GpuAtmosphere::waterBedWind
     vec4 impactCells;
 };
 

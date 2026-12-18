@@ -52,6 +52,47 @@ float waterHeightAt(AtmosphereRef a, vec2 xy)
     return a.waterHeights[i >> 2][i & 3u];
 }
 
+// The bed around the camera (asratmosphere.h WaterBed, baked by bakeWaterBed()): per cell
+// the depth, the long waves' delay (Sierra Water's shoal.js) and its x and y slopes.
+layout(buffer_reference, std430) readonly buffer WaterBedRef { uvec2 cells[]; };
+const int WATER_BED_SIZE = 128;
+const float WATER_BED_SPACING = 2.0;
+const float WATER_BED_DEEP = 64.0; // the depth off the bed: deeper than any wave feels
+
+// Bilinear: depth, delay, d delay / dx, d delay / dy; deep and unbent off the bed.
+vec4 waterBedAt(AtmosphereRef a, vec2 xy)
+{
+    const vec2 g = (xy - a.waterBedOrigin) / WATER_BED_SPACING;
+    const ivec2 i = ivec2(floor(g));
+    if (a.waterBed == 0ul || any(lessThan(i, ivec2(0))) || any(greaterThanEqual(i, ivec2(WATER_BED_SIZE - 1))))
+    {
+        return vec4(WATER_BED_DEEP, 0.0, 0.0, 0.0);
+    }
+    WaterBedRef bed = WaterBedRef(a.waterBed);
+    const int at = i.y * WATER_BED_SIZE + i.x;
+    const uvec2 c00 = bed.cells[at], c10 = bed.cells[at + 1];
+    const uvec2 c01 = bed.cells[at + WATER_BED_SIZE], c11 = bed.cells[at + WATER_BED_SIZE + 1];
+    const vec4 v00 = vec4(unpackHalf2x16(c00.x), unpackHalf2x16(c00.y));
+    const vec4 v10 = vec4(unpackHalf2x16(c10.x), unpackHalf2x16(c10.y));
+    const vec4 v01 = vec4(unpackHalf2x16(c01.x), unpackHalf2x16(c01.y));
+    const vec4 v11 = vec4(unpackHalf2x16(c11.x), unpackHalf2x16(c11.y));
+    const vec2 f = g - vec2(i);
+    vec4 v = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+    // The last 16 m of the bed fade to deep water, so its edge leaves no seam in the waves.
+    const vec2 edge = min(g, vec2(WATER_BED_SIZE - 1) - g) / 8.0;
+    v.x = mix(WATER_BED_DEEP, v.x, smoothstep(0.0, 1.0, min(edge.x, edge.y)));
+    return v;
+}
+
+// How much of a wave band's slope survives over a bed this deep: tanh(kh), the shallow-water
+// share of its speed squared, for the band's peak wavelength (spectrum.js: 4.6 m, 0.96 m).
+// Lost to the bed and broken: the waves near a beach were as tall as at sea (user, 18 Dec 2026).
+vec2 waveBandsOverBed(float depth)
+{
+    const vec2 k = 6.2831853 / vec2(4.6, 0.96);
+    return tanh(k * max(depth, 0.0));
+}
+
 // The waves' height at a world point: both spectrum bands, bilinear, as the shading scales them.
 float spectrumHeight(AtmosphereRef w, vec2 xy)
 {

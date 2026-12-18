@@ -4073,18 +4073,20 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         if (sSky.water)
         {
             addTestWaterNormals(device->textures(), sSky);
-            if (sLake && (sWake || sWader))
+            if (sLake)
             {
-                // Use the lake's actual shore for the shallow stencil.
-                auto bed = std::make_shared<asr::RippleBed>();
-                bed->origin[0] = 270.f;
-                bed->origin[1] = -30.f;
-                for (uint32_t i = 0; i < 32 * 32; ++i)
+                // The lake's bed, as the viewer samples its terrain (fillWaterBed()), around the shore.
+                constexpr uint32_t N = asr::WaterBed::SIZE;
+                auto bed = std::make_shared<asr::WaterBed>();
+                bed->origin[0] = 270.f - asr::WaterBed::SPACING * (N / 2);
+                bed->origin[1] = -30.f - asr::WaterBed::SPACING * (N / 2);
+                for (uint32_t i = 0; i < N * N; ++i)
                 {
-                    const float z = asrtest::TestCity::lakeHeight(270.f + 2.f * (i % 32), -30.f + 2.f * (i / 32));
-                    bed->setDepth(i, sSky.waterHeights[4] - z);
+                    const float z = asrtest::TestCity::lakeHeight(bed->origin[0] + asr::WaterBed::SPACING * (i % N),
+                                                                  bed->origin[1] + asr::WaterBed::SPACING * (i / N));
+                    bed->depths[i] = sSky.waterHeights[4] - z;
                 }
-                sSky.rippleBed = bed;
+                sSky.waterBed = bed;
             }
         }
         if (sClouds)

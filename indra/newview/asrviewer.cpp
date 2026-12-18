@@ -342,39 +342,51 @@ void fillClouds(asr::SkyInput& sky, const LLSettingsSky& current)
 
 // EEP water and the heights of the regions around the camera's (asrWaterC.glsl). As OpenGL
 // (LLDrawPoolWater): no water with the camera at 1024 m or higher, or with water hidden.
-// Sierra Water (MIT, wake-bed.js). Cache the terrain under the wake window, including
-// neighbouring regions. The renderer keeps an immutable snapshot across the thread handoff.
-void fillRippleBed(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& shift)
+// The water's bed around the camera (asr::WaterBed), from the regions' land heights: the
+// ripples (Sierra Water's wake-bed.js), the waves' fade and their shoaling read it. Sampled
+// again when the camera has moved 16 m or every 10 s (terraforming); none when no water is
+// shallower than the waves feel. The renderer keeps the immutable snapshot it was handed.
+void fillWaterBed(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& shift)
 {
-    static std::shared_ptr<const asr::RippleBed> bed;
-    static LLVector3 sampled;
+    constexpr U32 N = asr::WaterBed::SIZE;
+    constexpr F32 S = asr::WaterBed::SPACING;
+    static std::shared_ptr<const asr::WaterBed> bed;
+    static F32 snapped[2] = { 1e9f, 1e9f };
     static double updated = -1.0;
-    const LLVector3 world = camera + shift;
-    if (sky.rippleSourceCount && (updated < 0.0 || sky.waterTime - updated > 1.0 ||
-        std::abs(world.mV[VX] - sampled.mV[VX]) > 4.f || std::abs(world.mV[VY] - sampled.mV[VY]) > 4.f))
+    if (!sky.water)
     {
-        sampled = world;
+        sky.waterBed = nullptr;
+        return;
+    }
+    const LLVector3 world = camera + shift;
+    const F32 x = 16.f * std::floor(world.mV[VX] / 16.f);
+    const F32 y = 16.f * std::floor(world.mV[VY] / 16.f);
+    if (updated < 0.0 || sky.waterTime - updated > 10.0 || x != snapped[0] || y != snapped[1])
+    {
+        snapped[0] = x;
+        snapped[1] = y;
         updated = sky.waterTime;
-        auto patch = std::make_shared<asr::RippleBed>();
-        patch->origin[0] = 2.f * std::floor(world.mV[VX] * 0.5f) - 30.f;
-        patch->origin[1] = 2.f * std::floor(world.mV[VY] * 0.5f) - 30.f;
+        auto patch = std::make_shared<asr::WaterBed>();
+        patch->origin[0] = x - S * (N / 2);
+        patch->origin[1] = y - S * (N / 2);
         bool shallow = false;
         LLViewerRegion* region = nullptr;
-        for (U32 i = 0; i < 32 * 32; ++i)
+        for (U32 i = 0; i < N * N; ++i)
         {
-            const LLVector3 p(patch->origin[0] + 2.f * (i % 32) - shift.mV[VX],
-                              patch->origin[1] + 2.f * (i / 32) - shift.mV[VY], 0.f);
+            const LLVector3 p(patch->origin[0] + S * (i % N) - shift.mV[VX],
+                              patch->origin[1] + S * (i / N) - shift.mV[VY], 0.f);
             if (!region || !region->pointInRegionGlobal(gAgent.getPosGlobalFromAgent(p)))
             {
                 region = LLWorld::getInstance()->getRegionFromPosAgent(p);
             }
-            const F32 depth = region ? region->getWaterHeight() - region->getLandHeightRegion(region->getPosRegionFromAgent(p)) : 4.f;
-            shallow |= depth < 3.f;
-            patch->setDepth(i, depth);
+            // Void water is open sea.
+            const F32 depth = region ? region->getWaterHeight() - region->getLandHeightRegion(region->getPosRegionFromAgent(p)) : 64.f;
+            shallow |= depth < 16.f;
+            patch->depths[i] = depth;
         }
         bed = shallow ? patch : nullptr;
     }
-    sky.rippleBed = bed;
+    sky.waterBed = bed;
 }
 
 // Waterline sources, nearest moving bodies first. A shared seat contributes one hull.
@@ -452,7 +464,7 @@ void fillRippleSources(asr::SkyInput& sky, const LLVector3& camera, const LLVect
     {
         sky.rippleSources[i] = sources[i].ripple;
     }
-    fillRippleBed(sky, camera, shift);
+    fillWaterBed(sky, camera, shift);
 }
 
 void fillWater(asr::SkyInput& sky)
