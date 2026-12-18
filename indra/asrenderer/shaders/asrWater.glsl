@@ -1356,9 +1356,10 @@ void main()
         {
             const CloudShape shape = cloudShape(atmosphere, hit, vec2(0.0), vec2(0.0), false);
             // Gentler than the sky's disc rule ((1 - cover / fade)^7): thin clouds before a low
-            // sun took the whole path away (user, 16 Dec 2026). The cover as EEP fades it to
-            // the horizon, squared: only thick cloud hides the reflection.
-            const float clear = 1.0 - min(shape.cover, 1.0);
+            // sun took the whole path away (user, 16 Dec 2026). The cover before EEP's horizon
+            // fade, as the sky's disc uses: the faded cover tends to 0 at the horizon, and a
+            // setting sun hidden in the sky still shone on the sea (user, 18 Dec 2026). Squared.
+            const float clear = 1.0 - min(shape.cover / hit.fade, 1.0);
             sunShown *= clear * clear;
         }
     }
