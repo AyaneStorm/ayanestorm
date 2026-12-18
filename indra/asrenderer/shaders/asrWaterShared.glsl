@@ -8,6 +8,8 @@
  * underwaterMedium() is Sierra Water's underwater gather (dive.js, MIT, credited in
  * asrWater.glsl's header) for a clear lake: no silt, hull, wake, inlet or rapids.
  */
+#ifndef ASR_WATER_SHARED_GLSL
+#define ASR_WATER_SHARED_GLSL
 
 const int WAVE_FOCUS_SIZE = 256;
 const int SPECTRUM_N = 128;
@@ -141,3 +143,5 @@ WaterMedium underwaterMedium(AtmosphereRef w, ExposureRef e, vec3 eye, vec3 dire
     m.gain = 1.0 + (0.473 + 0.34 * skin) * adapt;
     return m;
 }
+
+#endif // ASR_WATER_SHARED_GLSL

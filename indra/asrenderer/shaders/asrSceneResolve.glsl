@@ -45,6 +45,7 @@ float contactShadow(ivec2 pixel)
 // stopped at the surface's normal) writes it, asrSunShadowBlurC.glsl blurs the disc's grain,
 // and the resolve reads it.
 #ifdef RESOLVE_SHADOW
+#include "asrWaterShared.glsl" // the water's height over a receiver
 layout(set = 1, binding = 21, rg8) uniform writeonly image2D sunShadowScreen;
 layout(set = 1, binding = 25, rg8) uniform writeonly image2D surfaceNormals;
 
@@ -54,8 +55,27 @@ void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 se
     gShadowPath = 0u;
     gShadowDisc = 0.0;
     const uint light = ShadowViewsRef(view.shadowViews).light;
+    gShadowBlocker = -1.0;
     const vec2 both = unlit ? vec2(1.0) : sunMoonShadow(relative, normal, seen);
     float reaching = light == SHADOW_LIGHT_MOON ? both.y : both.x;
+    AtmosphereRef water = AtmosphereRef(view.atmosphere);
+    const vec3 point = relative + view.camera.xyz;
+    const float surface = water.waterGrid.z > 0.0 ? waterHeightAt(water, point.xy) : -1e9;
+    if (!unlit && light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && point.z < surface)
+    {
+        // Under the water the light bends towards the vertical (after Sierra Water's
+        // hull-light.js, MIT): a caster above the water shades the bed where the bent ray
+        // meets the surface, found along the air ray from there. A caster under the water
+        // keeps the straight lookup (its short path bends little).
+        ExposureRef e = ExposureRef(view.exposure);
+        const vec3 toLight = light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;
+        const bool submergedCaster = gShadowBlocker >= 0.0 && point.z + gShadowBlocker * toLight.z < surface;
+        const vec2 across = toLight.xy / 1.333;
+        const vec3 bent = vec3(across, sqrt(max(1.0 - dot(across, across), 0.04)));
+        const vec3 entry = relative + bent * ((surface - point.z) / bent.z);
+        const float fromAbove = asr_shadow_sun(entry, vec3(0.0));
+        reaching = submergedCaster ? min(reaching, fromAbove) : (dot(normal, toLight) > 0.0 ? fromAbove : 0.0);
+    }
     // The contact shadow joins the maps' here, before the screen blur: applied after it, its
     // on/off mask showed as hard flat patches under a nose and a lip (user, 15 December 2026).
     if (!unlit && light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && reaching > 0.0 && view.debugView != DEBUG_VIEW_NO_CONTACT)

@@ -36,6 +36,7 @@ const float TWO_PI = 6.28318531;
 
 uint gShadowPath = 0u; // debug view 11: the last cascade read's path, 0 no blocker near, 1 the tent, 2 the disc
 float gShadowDisc = 0.0; // how much of the result came from the disc, across blended cascades
+float gShadowBlocker = -1.0; // the last cascade read's mean blocker distance towards the light, metres; -1 none
 float gShadowTexel = 0.0; // that cascade's metres per texel: the disc's grain, which the screen blur hides (asrSunShadowBlurC.glsl)
 
 vec4 shadowGather(vec2 corner, float layer, float resolution)
@@ -164,9 +165,11 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, float resolution)
     if (blockers == 0.0)
     {
         gShadowPath = 0u;
+        gShadowBlocker = -1.0;
         return 1.0;
     }
     const float height = (blockerDepth / blockers - depth) * shadow.depthRange; // metres above the receiver
+    gShadowBlocker = height;
     const float radius = clamp(height * SHADOW_LIGHT_RADIUS / texel, minRadius, search);
     const float tentEnd = tentRadius + 0.5 * SHADOW_DISC_BLEND; // the disc starts blending in here, from 0
     if (radius <= tentEnd && minRadius <= SHADOW_TENT_RADIUS)
