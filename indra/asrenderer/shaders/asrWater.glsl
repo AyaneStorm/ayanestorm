@@ -1244,15 +1244,43 @@ void main()
     const vec3 kept = vec3(pow(0.98, below * kd)); // classic EEP mode: waterFogF.glsl exactly
 #else
     vec3 kept = exp(-lakeLoss * (lakeShape * below + lakeAbsorbShape * bedDepth / sunDownCos));
-    // Caustics on a bed 5 cm to 8 m down, in the sun, fading out as the sun sets.
-    const float causticFade = causticDepthFade(bedDepth) * smoothstep(0.0, 0.15, e.sunDirection.z) * shadow.x;
+    // Caustics on a bed 5 cm to 8 m down, in the sun, fading out as the sun sets. Under a
+    // caster above the water the bed is shaded where the bent ray meets the surface
+    // (asrSceneResolve.glsl's storeSunShadow()), not under the surface point's own shadow.
+    const vec2 bentAcross = e.sunDirection.xy / 1.333;
+    const vec3 bentSun = vec3(bentAcross, sqrt(max(1.0 - dot(bentAcross, bentAcross), 0.04)));
+    float causticFade = causticDepthFade(bedDepth) * smoothstep(0.0, 0.15, e.sunDirection.z);
+    if (causticFade > 0.0 && below < 1e3)
+    {
+        const float rise = -direction.z * below;
+        causticFade *= asr_shadow_sun(relative + direction * below + bentSun * (rise / bentSun.z), vec3(0.0));
+    }
     if (causticFade > 0.0 && (w.waterNormalTexture != WATER_NO_TEXTURE || w.waterSpectrum != 0ul))
     {
         const vec3 sunDown = vec3(-e.sunDirection.xy / 1.333, -sunDownCos);
         kept *= mix(1.0, causticFocus(pixel, w, point.xy + direction.xy * below, bedDepth, -sunDown), causticFade);
     }
 #endif
-    const vec3 fogLight = w.waterFog.rgb * irradiance * (1.0 / ATMOSPHERE_PI);
+    // The water's body scatters the light of the column along the ray under the surface, each
+    // part lit by the bent sun: the surface point's own shadow laid a second copy of a
+    // caster's shadow where the straight ray meets the water, apart from the bed's (user,
+    // 18 December 2026). Three points down the first 8 m, each looked up where its bent ray
+    // meets the surface (as the bed's, storeSunShadow()).
+    vec3 fogIrradiance = irradiance;
+    if (e.sunDirection.z > 0.0 && below > 0.0)
+    {
+        const vec2 across = e.sunDirection.xy / 1.333;
+        const vec3 bent = vec3(across, sqrt(max(1.0 - dot(across, across), 0.04)));
+        const float reach = min(below, 8.0);
+        float column = 0.0;
+        for (int i = 0; i < 3; ++i)
+        {
+            const float t = reach * (float(i) + 0.5) / 3.0;
+            column += asr_shadow_sun(relative + direction * t + bent * (-direction.z * t / bent.z), vec3(0.0));
+        }
+        fogIrradiance = surfaceIrradiance(probeAmbient(up), up, vec2(column / 3.0, shadow.y));
+    }
+    const vec3 fogLight = w.waterFog.rgb * fogIrradiance * (1.0 / ATMOSPHERE_PI);
     // Light through the waves: a wave side tilted toward the eye is thin water lit through,
     // brighter in the fog's colour, and most against the sun; the troughs between stay dark.
     // Without it every wave had the same colour and the water looked flat (user, 16 Dec 2026).
