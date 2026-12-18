@@ -5300,6 +5300,17 @@ void ASRWorld::objectRemoved(LLDrawable* drawable)
     {
         sShifted = nullptr;
     }
+    // An avatar's body textures name its drawable as their user. Release them now, while it
+    // lives: avatarDetailDiscard() reads every user, and updateAvatars() comes too late.
+    LLViewerObject* object = drawable->getVObj().get();
+    if (object && object->isAvatar())
+    {
+        const auto skeleton = sSkeletons.find(static_cast<LLVOAvatar*>(object));
+        if (skeleton != sSkeletons.end() && skeleton->second.body)
+        {
+            ASRAvatarBody::release(skeleton->second.body);
+        }
+    }
     dropObject(drawable);
 }
 
