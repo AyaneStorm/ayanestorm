@@ -65,20 +65,24 @@ void storeSunShadow(ivec2 pixel, bool unlit, vec3 relative, vec3 normal, vec3 se
     {
         // Under the water the light bends towards the vertical (after Sierra Water's
         // hull-light.js, MIT): a caster above the water shades the bed where the bent ray
-        // meets the surface, found along the air ray from there. A caster under the water
-        // keeps the straight lookup (its short path bends little).
+        // meets the surface, found along the air ray from there. The straight lookup is not
+        // kept for casters under the water: with a low sun it skimmed the bed's own bumps,
+        // which the bent ray (41 degrees up at least) clears, and shaded the bed within the
+        // nearest cascade (user, 18 December 2026). It cannot tell those from a real caster.
         ExposureRef e = ExposureRef(view.exposure);
         const vec3 toLight = light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;
-        const bool submergedCaster = gShadowBlocker >= 0.0 && point.z + gShadowBlocker * toLight.z < surface;
         const vec2 across = toLight.xy / 1.333;
         const vec3 bent = vec3(across, sqrt(max(1.0 - dot(across, across), 0.04)));
         const vec3 entry = relative + bent * ((surface - point.z) / bent.z);
-        const float fromAbove = asr_shadow_sun(entry, vec3(0.0));
-        reaching = submergedCaster ? min(reaching, fromAbove) : (dot(normal, toLight) > 0.0 ? fromAbove : 0.0);
+        reaching = dot(normal, bent) > 0.0 ? asr_shadow_sun(entry, vec3(0.0)) : 0.0;
     }
     // The contact shadow joins the maps' here, before the screen blur: applied after it, its
     // on/off mask showed as hard flat patches under a nose and a lip (user, 15 December 2026).
-    if (!unlit && light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && reaching > 0.0 && view.debugView != DEBUG_VIEW_NO_CONTACT)
+    // Not under the water: the screen trace follows the straight air ray, which skims the
+    // bed when the sun is low and shaded it all within the trace's 12 m (user, 18 December
+    // 2026); the light there comes in bent and steeper, and the lookup above covers it.
+    if (!unlit && light != SHADOW_LIGHT_NONE && view.shadowCascades != 0u && reaching > 0.0 && point.z >= surface &&
+        view.debugView != DEBUG_VIEW_NO_CONTACT)
     {
         ExposureRef e = ExposureRef(view.exposure);
         const vec3 toLight = light == SHADOW_LIGHT_SUN ? e.sunDirection : e.moonDirection;

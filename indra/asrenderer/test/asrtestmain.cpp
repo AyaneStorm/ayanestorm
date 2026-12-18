@@ -1430,10 +1430,10 @@ void testTextureQueue()
     expect(queue.create(desc) == 3, "a slot is not reused before it is released");
     queue.releaseSlot(second);
     expect(queue.create(desc) == second, "a released slot is reused");
-    // The focus and spectrum slots above the queue belong to water.
-    expect(queue.freeSlots() == asr::WATER_FOCUS_SLOT - 4, "free slots exclude the water textures");
+    // The whitecap, focus and spectrum slots above the queue belong to water.
+    expect(queue.freeSlots() == asr::WATER_WHITECAP_SLOT - 4, "free slots exclude the water textures");
 
-    for (uint32_t i = 4; i < asr::WATER_FOCUS_SLOT; ++i)
+    for (uint32_t i = 4; i < asr::WATER_WHITECAP_SLOT; ++i)
     {
         queue.create(desc);
     }

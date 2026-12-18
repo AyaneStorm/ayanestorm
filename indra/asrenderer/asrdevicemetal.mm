@@ -2944,23 +2944,31 @@ private:
         focus.storageMode = MTLStorageModePrivate;
         focus.usage = MTLTextureUsageShaderRead;
         mFocusTexture = [mDevice newTextureWithDescriptor:focus];
-        if (!mSpectrumWork || !mWaterBed || !mSpectrumTexture || !mFocusTexture)
+        MTLTextureDescriptor* whitecaps = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:WAVE_SPECTRUM_SIZE
+                                                                                            height:WAVE_SPECTRUM_SIZE mipmapped:YES];
+        whitecaps.storageMode = MTLStorageModePrivate;
+        whitecaps.usage = MTLTextureUsageShaderRead;
+        mWhitecapTexture = [mDevice newTextureWithDescriptor:whitecaps];
+        if (!mSpectrumWork || !mWaterBed || !mSpectrumTexture || !mFocusTexture || !mWhitecapTexture)
         {
             error = "cannot create the wave spectrum";
             return false;
         }
         mMemoryBudget.reserveAnyway(MemoryCategory::RenderTargets,
-                                    uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 * 4 / 3 + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE * 4 / 3);
+                                    uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 9 * 4 / 3 + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE * 4 / 3);
         const std::vector<float> seeds = waveSpectrumSeeds();
         std::memcpy(mSpectrumWork.contents, seeds.data(), WAVE_SPECTRUM_SEEDS_BYTES);
+        std::memset(static_cast<uint8_t*>(mSpectrumWork.contents) + WAVE_WHITECAP_OFFSET, 0, WAVE_SPECTRUM_BYTES - WAVE_WHITECAP_OFFSET); // no foam, clocks at zero
         if (@available(macOS 15.0, *))
         {
             [(id<MTLResidencySet>)mResidency addAllocation:mSpectrumTexture]; // read through the texture array
             [(id<MTLResidencySet>)mResidency addAllocation:mFocusTexture];
+            [(id<MTLResidencySet>)mResidency addAllocation:mWhitecapTexture];
             [(id<MTLResidencySet>)mResidency commit];
         }
         mSlotCopies.changed(WATER_SPECTRUM_SLOT);
         mSlotCopies.changed(WATER_FOCUS_SLOT);
+        mSlotCopies.changed(WATER_WHITECAP_SLOT);
         return true;
     }
 
@@ -3014,6 +3022,10 @@ private:
              sourceBytesPerImage:uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8 sourceSize:MTLSizeMake(WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_SIZE, 1)
                        toTexture:mSpectrumTexture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
         [copy generateMipmapsForTexture:mSpectrumTexture];
+        [copy copyFromBuffer:mSpectrumWork sourceOffset:WAVE_WHITECAP_OFFSET sourceBytesPerRow:WAVE_SPECTRUM_SIZE
+             sourceBytesPerImage:uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE sourceSize:MTLSizeMake(WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_SIZE, 1)
+                       toTexture:mWhitecapTexture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [copy generateMipmapsForTexture:mWhitecapTexture];
         [copy updateFence:mSceneFence];
         [copy endEncoding];
 
@@ -4158,6 +4170,10 @@ private:
             {
                 return mSpectrumTexture; // the water's wave slopes (asratmosphere.h)
             }
+            if (slot == WATER_WHITECAP_SLOT && mWhitecapTexture)
+            {
+                return mWhitecapTexture; // the crests' lasting foam
+            }
             if (slot == WATER_FOCUS_SLOT && mFocusTexture)
             {
                 return mFocusTexture; // the light the waves focus
@@ -4782,6 +4798,7 @@ private:
     float mBakedWind[2]{};
     bool mWaterBedUpload = false;         // baked, not yet copied in
     id<MTLTexture> mSpectrumTexture = nil; // its slopes with mips, the last bindless slot
+    id<MTLTexture> mWhitecapTexture = nil; // the long band's whitecaps (R8), with mips, the slot before the focus
     id<MTLTexture> mFocusTexture = nil;    // the light its short band focuses, with mips, the slot before
     id<MTLTexture> mRefractionDummy = nil; // fills the unused refraction slot in each phase
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)

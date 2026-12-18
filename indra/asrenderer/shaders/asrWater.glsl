@@ -58,6 +58,7 @@ const float WATER_FOG_LIGHT_CLAMP = 0.3; // LLSettingsVOWater::WATER_FOG_LIGHT_C
 const uint WATER_NO_TEXTURE = 0xFFFFFFFFu; // NO_SKY_TEXTURE
 const uint WATER_SPECTRUM_SLOT = 65535u;   // asratmosphere.h: the wave spectrum's slopes, bindless
 const uint WATER_FOCUS_SLOT = 65534u;      // asratmosphere.h: the light its short band focuses
+const uint WATER_WHITECAP_SLOT = 65533u;   // asratmosphere.h: each band's lasting crest foam
 
 #include "asrWaterShared.glsl" // the water's height, waves and medium, shared with Mac OIT
 #include "asrScenePixelKind.glsl"
@@ -479,16 +480,18 @@ const uint WATER_PHASE_REFLECTION = 0x100u; // push.phase: the planar reflection
 // rows then columns (one workgroup of 64 a line, a 128-point FFT in shared memory), then its
 // slopes, which the device copies into the last bindless slot and filters into mips.
 const uint WATER_PHASE_SPECTRUM = 0x200u; // + 0 rows, + 1 columns, + 2 slopes
-shared vec2 spectrumLine[SPECTRUM_N];
+shared vec4 spectrumLine[SPECTRUM_N]; // the heights, then the crest compression
 
 // Both bands' heights at a mode and time packed in one complex value: each band's field is
 // H(k) = (A(k, t) + conj(A(-k, t))) / 2, real by symmetry, so one transform carries the two.
-vec2 spectrumAdvance(SpectrumRef s, ivec2 at, float clock)
+// Then |k| H(k), packed the same: its transform is the divergence of Tessendorf's choppy
+// displacement -i k/|k| H, which squeezes the surface where it is high (whitecaps).
+vec4 spectrumAdvance(SpectrumRef s, ivec2 at, float clock)
 {
     const vec2 modes = vec2((at + SPECTRUM_N / 2) % SPECTRUM_N - SPECTRUM_N / 2);
     if (dot(modes, modes) >= float(SPECTRUM_N * SPECTRUM_N) * 0.45 * 0.45)
     {
-        return vec2(0.0);
+        return vec4(0.0);
     }
     const vec2 k = (6.283185307 * length(modes)) / SPECTRUM_LENGTHS;
     const vec2 omega = sqrt(9.81 * k + 0.000074 * k * k * k);
@@ -498,7 +501,7 @@ vec2 spectrumAdvance(SpectrumRef s, ivec2 at, float clock)
     const vec2 c = cos(omega * clock), si = sin(omega * clock);
     const vec2 re = 0.5 * ((a.xz + b.xz) * c + (a.yw + b.yw) * si);
     const vec2 im = 0.5 * ((a.yw - b.yw) * c - (a.xz - b.xz) * si);
-    return vec2(re.x - im.y, im.x + re.y);
+    return vec4(re.x - im.y, im.x + re.y, k.x * re.x - k.y * im.y, k.x * im.x + k.y * re.y);
 }
 
 uint bitReverse7(uint i)
@@ -516,9 +519,9 @@ void spectrumTransform(uint thread)
         const uint i0 = (thread / half_) * m + j;
         const float angle = 6.283185307 * float(j) / float(m);
         const vec2 w = vec2(cos(angle), sin(angle));
-        const vec2 u = spectrumLine[i0];
-        const vec2 x = spectrumLine[i0 + half_];
-        const vec2 v = vec2(x.x * w.x - x.y * w.y, x.x * w.y + x.y * w.x);
+        const vec4 u = spectrumLine[i0];
+        const vec4 x = spectrumLine[i0 + half_];
+        const vec4 v = vec4(x.xz * w.x - x.yw * w.y, x.xz * w.y + x.yw * w.x).xzyw; // both lanes times w
         barrier();
         spectrumLine[i0] = u + v;
         spectrumLine[i0 + half_] = u - v;
@@ -573,13 +576,38 @@ void spectrumPhase(AtmosphereRef w, uint step)
         const vec2 dy = s.field[y0.y * SPECTRUM_N + y0.x] - s.field[y1.y * SPECTRUM_N + y1.x];
         const vec2 k = 1.1 * float(SPECTRUM_N) / SPECTRUM_LENGTHS;
         s.slopes[p.y * SPECTRUM_N + p.x] = uvec2(packHalf2x16(vec2(dx.x, dy.x) * k.x), packHalf2x16(vec2(dx.y, dy.y) * k.y));
+        if ((p.x & 3) == 0)
+        {
+            // Whitecaps (Tessendorf): the choppy surface folds where its Jacobian 1 - lambda
+            // sum|k|H falls toward zero. Foam is born there and lasts a few seconds; the tile
+            // repeats, so it stays on the crest that broke. Calm wind gives none. The long
+            // band only (the shading's gust patches hide its repeat), four texels a thread.
+            const float dt = clamp(s.whitecapClocks.y - s.whitecapClocks.x, 0.0, 0.1);
+            const float lambda = SPECTRUM_HEIGHT_SCALE * (0.55 + 0.75 * w.windStrength) * smoothstep(0.35, 0.7, w.windStrength);
+            const float keep = exp(-dt / 2.5);
+            const uint at = uint(p.y * SPECTRUM_N + p.x);
+            const uint old = s.whitecap[at >> 2];
+            uint packed = 0u;
+            for (uint e = 0u; e < 4u; ++e)
+            {
+                const float before = float((old >> (8u * e)) & 0xFFu) / 255.0;
+                const float cover = max(before * keep, smoothstep(0.25, 0.4, s.compression[at + e].x * lambda));
+                packed |= uint(round(cover * 255.0)) << (8u * e);
+            }
+            s.whitecap[at >> 2] = packed;
+        }
         return;
+    }
+    if (step == 0u && line == 0 && thread == 0u)
+    {
+        s.whitecapClocks = vec2(s.whitecapClocks.y, w.spectrumClock); // read by step 2 after its barrier
     }
     for (uint h = 0u; h < 2u; ++h)
     {
         const uint i = thread + h * 64u;
         const ivec2 at = step == 0u ? ivec2(i, line) : ivec2(line, i);
-        const vec2 value = step == 0u ? spectrumAdvance(s, at, w.spectrumClock) : s.field[at.y * SPECTRUM_N + at.x];
+        const int t = at.y * SPECTRUM_N + at.x;
+        const vec4 value = step == 0u ? spectrumAdvance(s, at, w.spectrumClock) : vec4(s.field[t], s.compression[t]);
         spectrumLine[bitReverse7(i)] = value;
     }
     barrier();
@@ -588,7 +616,8 @@ void spectrumPhase(AtmosphereRef w, uint step)
     {
         const uint i = thread + h * 64u;
         const ivec2 at = step == 0u ? ivec2(i, line) : ivec2(line, i);
-        s.field[at.y * SPECTRUM_N + at.x] = spectrumLine[i];
+        s.field[at.y * SPECTRUM_N + at.x] = spectrumLine[i].xy;
+        s.compression[at.y * SPECTRUM_N + at.x] = spectrumLine[i].zw;
     }
 }
 
@@ -1031,6 +1060,7 @@ void main()
     const bool spectral = w.waterSpectrum != 0ul;
 #endif
     float spectralVariance = 0.0;
+    float whitecap = 0.0; // the crests' lasting foam, joins the impact wash (wakeFoam)
     if (spectral)
     {
         // Sierra Water's waves (spectrum.js, optics.js) in the wind's frame, stronger with it.
@@ -1045,7 +1075,23 @@ void main()
         const vec4 bed = waterBedAt(w, point.xy);
         vec2 p = windFrame(w, point.xy);
         p.x += bed.y;
-        const vec2 s = surfaceWind(pixel, p, toWind * xyDx, toWind * xyDy, amount, waveBandsOverBed(bed.x), longSlope);
+        const vec2 bands = waveBandsOverBed(bed.x);
+        const vec2 s = surfaceWind(pixel, p, toWind * xyDx, toWind * xyDy, amount, bands, longSlope);
+        {
+            // Whitecaps where the long band's crests fold; the bed calms them as it calms the
+            // slopes. The short band's 5.82 m tile repeated as a visible grid, so it gives none,
+            // and gust patches (the froth at ~100 m, turned off the wind frame) break the
+            // long band's 26.4 m repeat, as real whitecaps gather where the wind gusts.
+            const vec2 dxw = toWind * xyDx, dyw = toWind * xyDy;
+            const float far = sampleBits(pixel, WATER_WHITECAP_SLOT | (1u << 28), p / 26.4, dxw / 26.4, dyw / 26.4).r;
+            float gust = 1.0;
+            if (w.waterFroth != WATER_NO_TEXTURE)
+            {
+                const mat2 turn = mat2(0.6, 0.8, -0.8, 0.6) / 97.0;
+                gust = smoothstep(0.42, 0.62, sampleBits(pixel, w.waterFroth, turn * p, turn * dxw, turn * dyw).r);
+            }
+            whitecap = far * bands.x * gust;
+        }
         wave1 = wave2 = wave3 = vec3(along * s.x + across * s.y + bed.zw * s.x, 1.0);
         // What the mips averaged away, as roughness: the bands' mean square slope (0.081 and
         // 0.051 RMS) as the footprint covers more of the short band's texels.
@@ -1243,7 +1289,7 @@ void main()
     filmCover = smoothstep(0.0, 0.055, shoreBedDepth);
     swash = shoreFoam(w, pixel, shoreBedDepth, point.xy, xyDx, xyDy);
 #endif
-    const float impact = impactFoam(w, point.xy + 0.14 * wavef.xy);
+    const float impact = max(impactFoam(w, point.xy + 0.14 * wavef.xy), whitecap);
     const vec4 froth = wakeFoam(w, pixel, wake, impact, point.xy, xyDx, xyDy, wavef.xy, direction,
                                 below, irradiance / ATMOSPHERE_PI, refracted);
     const float foam = froth.a;

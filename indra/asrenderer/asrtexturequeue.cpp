@@ -219,7 +219,7 @@ uint32_t TextureQueue::create(const TextureDesc& desc, uint32_t sourceSlot, uint
             command.slot = mFreeSlots.back();
             mFreeSlots.pop_back();
         }
-        else if (mNextSlot < WATER_FOCUS_SLOT) // the last two slots are the water's wave spectrum and focus (asratmosphere.h)
+        else if (mNextSlot < WATER_WHITECAP_SLOT) // the last three slots are the water's wave spectrum, focus and whitecaps (asratmosphere.h)
         {
             command.slot = mNextSlot++;
         }
@@ -454,7 +454,7 @@ void TextureQueue::finishUpload()
 uint32_t TextureQueue::freeSlots()
 {
     std::lock_guard<std::mutex> lock(mMutex);
-    return WATER_FOCUS_SLOT - mNextSlot + uint32_t(mFreeSlots.size());
+    return WATER_WHITECAP_SLOT - mNextSlot + uint32_t(mFreeSlots.size());
 }
 
 void TextureQueue::upload(uint32_t slot, uint32_t level, uint32_t x, uint32_t y, uint32_t width, uint32_t height,

@@ -24,6 +24,9 @@ layout(buffer_reference, std430) buffer SpectrumRef
     uvec2 slopes[SPECTRUM_N * SPECTRUM_N]; // half floats: band 0 xy, band 1 xy
     uint focus[WAVE_FOCUS_SIZE * WAVE_FOCUS_SIZE / 4]; // bytes: the focused light
     uint impacts[2 * 256 * 256]; // contact strength, then persistent foam
+    vec2 compression[SPECTRUM_N * SPECTRUM_N]; // sum |k| H: band 0 real, band 1 imaginary (Tessendorf's Jacobian)
+    uint whitecap[SPECTRUM_N * SPECTRUM_N / 4]; // R8 texels, four per uint: the long band's lasting crest foam
+    vec2 whitecapClocks; // the spectrum clock at the previous advance, then at this one
 };
 
 uint impactIndex(ivec2 cell, uint layer)

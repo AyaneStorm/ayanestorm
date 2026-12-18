@@ -418,8 +418,15 @@ constexpr uint64_t WAVE_FOCUS_OFFSET = WAVE_SPECTRUM_SLOPES_OFFSET + uint64_t(WA
 // Two world-space foam layers behind the focus map. On each tick the
 // destination doubles as the atomic triangle contact map before spreading.
 constexpr uint32_t IMPACT_SIZE = 256;
-constexpr uint64_t WAVE_SPECTRUM_BYTES = WAVE_FOCUS_OFFSET + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE
-                                     + 2 * IMPACT_SIZE * IMPACT_SIZE * sizeof(uint32_t);
+// Then the crest compression transform (a vec2 per texel, as the heights) and the whitecaps
+// it leaves (R8 per texel: the long band's foam, fading over seconds), copied with mips into the
+// slot before the focus map's (Tessendorf, Simulating Ocean Water: the choppy Jacobian).
+constexpr uint32_t WATER_WHITECAP_SLOT = 65533; // never given to a texture either (asrtexturequeue.cpp)
+constexpr uint64_t WAVE_COMPRESSION_OFFSET = WAVE_FOCUS_OFFSET + uint64_t(WAVE_FOCUS_SIZE) * WAVE_FOCUS_SIZE
+                                           + 2 * IMPACT_SIZE * IMPACT_SIZE * sizeof(uint32_t);
+constexpr uint64_t WAVE_WHITECAP_OFFSET = WAVE_COMPRESSION_OFFSET + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE * 8;
+constexpr uint64_t WAVE_SPECTRUM_BYTES = WAVE_WHITECAP_OFFSET + uint64_t(WAVE_SPECTRUM_SIZE) * WAVE_SPECTRUM_SIZE
+                                     + 8; // the whitecaps' two clocks
 constexpr uint32_t WATER_PHASE_UNDER = 0x300; // asrWater.glsl's push.phase: the view below the water, after phase 1
 constexpr uint32_t WATER_PHASE_SPECTRUM = 0x200; // asrWater.glsl's push.phase: + 0 rows, + 1 columns, + 2 slopes, + 3 focus
 

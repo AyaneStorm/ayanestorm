@@ -2296,7 +2296,8 @@ private:
             return check(vkCreateImageView(mDevice, &view, nullptr, &target.view), what);
         };
         if (!make(mSpectrumImage, VK_FORMAT_R16G16B16A16_SFLOAT, WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_LEVELS, 8, "wave spectrum") ||
-            !make(mFocusImage, VK_FORMAT_R8_UNORM, WAVE_FOCUS_SIZE, WAVE_FOCUS_LEVELS, 1, "wave focus"))
+            !make(mFocusImage, VK_FORMAT_R8_UNORM, WAVE_FOCUS_SIZE, WAVE_FOCUS_LEVELS, 1, "wave focus") ||
+            !make(mWhitecapImage, VK_FORMAT_R8_UNORM, WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_LEVELS, 1, "whitecaps"))
         {
             error = mError;
             return false;
@@ -2307,7 +2308,7 @@ private:
 
     void destroyWaterSpectrum()
     {
-        for (TargetImage* target : { &mSpectrumImage, &mFocusImage })
+        for (TargetImage* target : { &mSpectrumImage, &mFocusImage, &mWhitecapImage })
         {
             if (target->view != VK_NULL_HANDLE)
             {
@@ -2404,16 +2405,21 @@ private:
             {
                 vkCmdUpdateBuffer(commands, mSpectrumWork.buffer, at, std::min<uint64_t>(65536, WAVE_SPECTRUM_SEEDS_BYTES - at), bytes + at);
             }
+            vkCmdFillBuffer(commands, mSpectrumWork.buffer, WAVE_WHITECAP_OFFSET, WAVE_SPECTRUM_BYTES - WAVE_WHITECAP_OFFSET, 0); // no foam, clocks at zero
             memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
             imageBarrier(0, WAVE_SPECTRUM_LEVELS, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             target = mFocusImage.image;
             imageBarrier(0, WAVE_FOCUS_LEVELS, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            target = mWhitecapImage.image;
+            imageBarrier(0, WAVE_SPECTRUM_LEVELS, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             target = mSpectrumImage.image;
             mSpectrumReady = true;
             mSlotCopies.changed(WATER_SPECTRUM_SLOT); // the next frames' arrays name them
             mSlotCopies.changed(WATER_FOCUS_SLOT);
+            mSlotCopies.changed(WATER_WHITECAP_SLOT);
         }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
         for (uint32_t step = 0; step < 3; ++step)
@@ -2469,6 +2475,7 @@ private:
                          VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         };
         copyWithMips(mSpectrumImage, WAVE_SPECTRUM_SLOPES_OFFSET, WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_LEVELS);
+        copyWithMips(mWhitecapImage, WAVE_WHITECAP_OFFSET, WAVE_SPECTRUM_SIZE, WAVE_SPECTRUM_LEVELS);
         // The light the short band focuses, from the slopes just filtered (four texels a thread).
         mScenePush.phase = WATER_PHASE_SPECTRUM + 3;
         pushScene(commands);
@@ -3909,6 +3916,10 @@ private:
             if (slot == WATER_FOCUS_SLOT && mSpectrumReady)
             {
                 view = mFocusImage.view; // the light the waves focus
+            }
+            if (slot == WATER_WHITECAP_SLOT && mSpectrumReady)
+            {
+                view = mWhitecapImage.view; // the crests' lasting foam
             }
             return VkDescriptorImageInfo{ VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         };
@@ -6825,6 +6836,7 @@ private:
     float mBakedWind[2]{};
     bool mWaterBedUpload = false; // baked, not yet copied in
     TargetImage mSpectrumImage;   // its slopes with mips, the last bindless slot
+    TargetImage mWhitecapImage;   // the long band's whitecaps (R8), with mips, the slot before the focus
     TargetImage mFocusImage;      // the light its short band focuses, with mips, the slot before
     std::vector<float> mSpectrumSeeds; // sent on its first frame
     bool mSpectrumReady = false;  // seeded and its image laid out
