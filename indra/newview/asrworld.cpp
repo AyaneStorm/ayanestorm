@@ -27,6 +27,7 @@
 
 #include "asrworld.h"
 #include "asravatarbody.h"
+#include "asrclusterreuse.h"
 #include "aslightrigrenderer.h"
 #include "asravatarresidency.h"
 #include "asrskinweights.h"
@@ -4911,6 +4912,12 @@ void logShapes(LogLines& out)
                  << " (none: small " << sShadowLodsSmall.load() << ", no gain " << sShadowLodsNoGain.load() << "), " << sChanged.size()
                  << " objects left to apply, geometry memory " << budget.used(asr::MemoryCategory::Geometry) / (1024 * 1024) << " of "
                  << budget.limit(asr::MemoryCategory::Geometry) / (1024 * 1024) << " MB" << (memoryPressure() ? ", memory short" : "");
+    const asr::ClusterReuse reuse = asr::clusterReuse();
+    if (reuse.clusters > 0)
+    {
+        LogLine(out) << "cluster vertex reuse since start: " << reuse.clusters << " clusters, " << double(reuse.corners) / double(reuse.vertices)
+                     << " corners per vertex, " << double(reuse.vertices) / double(reuse.clusters) << " vertices per cluster, most " << reuse.mostVertices;
+    }
 
     size_t terrainPatches = 0;
     U32 terrainDrawn = 0;

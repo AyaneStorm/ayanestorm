@@ -775,9 +775,9 @@ void main()
         return;
     }
 
-    const uint i0 =clusterIndex(cluster.indices, triangle * 3u);
-    const uint i1 = clusterIndex(cluster.indices, triangle * 3u + 1u);
-    const uint i2 = clusterIndex(cluster.indices, triangle * 3u + 2u);
+    const uint i0 = clusterVertex(cluster.indices, cluster.triangles, triangle * 3u);
+    const uint i1 = clusterVertex(cluster.indices, cluster.triangles, triangle * 3u + 1u);
+    const uint i2 = clusterVertex(cluster.indices, cluster.triangles, triangle * 3u + 2u);
     // Terrain morphed as the raster drew it (terrainMorphed()).
     const vec3 q0 = terrainMorphed(cluster.positions, i0, packedPosition(cluster.positions, i0), view, instance);
     const vec3 q1 = terrainMorphed(cluster.positions, i1, packedPosition(cluster.positions, i1), view, instance);

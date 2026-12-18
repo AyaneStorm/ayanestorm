@@ -1459,6 +1459,20 @@ void testTextureQueue()
     expect(destroyed.size() == 1 && destroyed[0] == 5 && retired.size() == 0, "then it goes, once");
 }
 
+// A cluster's index data as clusterVertex() in asrSceneCommon.glsl reads it: a byte per
+// corner into the cluster's vertex list, padded to 16 bits, the list's length, the list.
+const uint16_t* clusterList(const asr::GeometryData& geometry, const asr::ClusterData& cluster)
+{
+    const uint16_t* data = reinterpret_cast<const uint16_t*>(geometry.blob.data() + cluster.indexOffset);
+    return data + (cluster.triangles * 3 + 1) / 2;
+}
+
+uint32_t clusterVertex(const asr::GeometryData& geometry, const asr::ClusterData& cluster, uint32_t corner)
+{
+    const uint8_t local = geometry.blob[cluster.indexOffset + corner];
+    return clusterList(geometry, cluster)[1 + local];
+}
+
 void testSceneGeometry()
 {
     const asrtest::Mesh mesh = asrtest::makeSphere(40, 80);
@@ -1471,17 +1485,20 @@ void testSceneGeometry()
     uint32_t largest = 0;
     bool insideSphere = true;
     std::vector<uint8_t> seen(mesh.vertices.size(), 0);
-    const uint16_t* indices = reinterpret_cast<const uint16_t*>(geometry.blob.data());
     const asr::PackedPosition* positions = reinterpret_cast<const asr::PackedPosition*>(geometry.blob.data() + geometry.positionsOffset);
+    bool listsFit = true;
     for (const asr::ClusterData& cluster : geometry.clusters)
     {
         total += cluster.triangles;
         largest = std::max(largest, cluster.triangles);
-        const uint16_t* first = indices + cluster.indexOffset / 2;
+        const uint32_t listed = clusterList(geometry, cluster)[0];
+        listsFit = listsFit && listed >= 3 && listed <= 64;
         for (uint32_t i = 0; i < cluster.triangles * 3; ++i)
         {
-            seen[first[i]] = 1;
-            const asr::PackedPosition& p = positions[first[i]];
+            listsFit = listsFit && geometry.blob[cluster.indexOffset + i] < listed;
+            const uint32_t vertex = clusterVertex(geometry, cluster, i);
+            seen[vertex] = 1;
+            const asr::PackedPosition& p = positions[vertex];
             const float dx = p.xyz[0] / 32767.f - cluster.center[0];
             const float dy = p.xyz[1] / 32767.f - cluster.center[1];
             const float dz = p.xyz[2] / 32767.f - cluster.center[2];
@@ -1493,6 +1510,7 @@ void testSceneGeometry()
     expect(geometry.clusters.size() < size_t(triangles / asr::CLUSTER_MAX_TRIANGLES) * 3 / 2, "clusters are nearly full");
     expect(std::find(seen.begin(), seen.end(), uint8_t(0)) == seen.end(), "every vertex is used");
     expect(insideSphere, "bounding spheres hold their vertices");
+    expect(listsFit, "each cluster lists at most 64 vertices and its corners stay inside its list");
 
     const asr::GeometryData small = asrtest::build(asrtest::makeSphere(3, 4));
     expect(small.clusters.size() <= asr::CLUSTERS_WITHOUT_GROUPS && small.groups.empty(), "a small face has no groups");
@@ -1638,7 +1656,6 @@ void testClusterGroups()
             ++dropped;
             for (uint32_t i = group.firstCluster; i < group.firstCluster + group.clusterCount; ++i)
             {
-                const uint16_t* first = indices + geometry.clusters[i].indexOffset / 2;
                 for (uint32_t t = 0; t < geometry.clusters[i].triangles; ++t)
                 {
                     float p[3][3];
@@ -1646,7 +1663,7 @@ void testClusterGroups()
                     {
                         for (int axis = 0; axis < 3; ++axis)
                         {
-                            p[corner][axis] = positions[first[t * 3 + corner]].xyz[axis] / 32767.f;
+                            p[corner][axis] = positions[clusterVertex(geometry, geometry.clusters[i], t * 3 + corner)].xyz[axis] / 32767.f;
                         }
                     }
                     const float e1[3] = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };

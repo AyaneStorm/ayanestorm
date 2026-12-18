@@ -25,8 +25,10 @@
  * $/LicenseInfo$
  */
 #include "asrscene.h"
+#include "asrclusterreuse.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
@@ -35,6 +37,19 @@
 
 namespace asr
 {
+
+// A cluster's own vertex list holds at most this many: CLUSTER_MAX_VERTICES in the shaders.
+constexpr uint32_t CLUSTER_MAX_VERTICES = 64;
+
+// Vertex reuse inside clusters, counted over every geometry built: how many triangle corners
+// each listed vertex serves. Read by clusterReuse() (asrclusterreuse.h).
+static std::atomic<uint64_t> sReuseCorners{ 0 }, sReuseVertices{ 0 }, sReuseClusters{ 0 };
+static std::atomic<uint32_t> sReuseMostVertices{ 0 };
+
+ClusterReuse clusterReuse()
+{
+    return { sReuseCorners.load(), sReuseVertices.load(), sReuseClusters.load(), sReuseMostVertices.load() };
+}
 
 namespace
 {
@@ -138,6 +153,7 @@ public:
         : mVertices(vertices), mIndices(indices), mTriangleCount(triangleCount)
     {
         mFirst.assign(size_t(vertexCount) + 1, 0);
+        mVertexStamp.assign(vertexCount, 0);
         for (uint32_t i = 0; i < triangleCount * 3; ++i)
         {
             ++mFirst[size_t(indices[i]) + 1];
@@ -177,10 +193,16 @@ public:
         Vec3 center{ 0.f, 0.f, 0.f };
         Vec3 facing{ 0.f, 0.f, 0.f };
         uint32_t chosen = mSeed;
+        mVertexCount = 0;
         while (true)
         {
             mUsed[chosen] = 1;
             cluster.push_back(chosen);
+            mVertexCount += newVertices(chosen);
+            for (uint32_t corner = 0; corner < 3; ++corner)
+            {
+                mVertexStamp[mIndices[chosen * 3 + corner]] = mStamp;
+            }
             const Vec3 centre = centroid(chosen);
             center = center + (centre - center) * (1.f / float(cluster.size()));
             facing = facing + normal(chosen);
@@ -208,6 +230,10 @@ public:
             for (size_t i = 0; i < mFrontier.size(); ++i)
             {
                 const uint32_t candidate = mFrontier[i];
+                if (mVertexCount + newVertices(candidate) > CLUSTER_MAX_VERTICES)
+                {
+                    continue; // a mesh-shader workgroup holds at most this many vertices
+                }
                 const Vec3 offset = centroid(candidate) - center;
                 const float turn = 1.5f - dot(normal(candidate), facingAxis);
                 const float score = dot(offset, offset) * turn;
@@ -228,6 +254,19 @@ public:
     }
 
 private:
+    // Corners of a triangle the growing cluster does not hold yet, each vertex counted once.
+    uint32_t newVertices(uint32_t triangle) const
+    {
+        const uint16_t* v = mIndices + triangle * 3;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            const bool repeat = (i > 0 && v[i] == v[0]) || (i > 1 && v[i] == v[1]);
+            count += !repeat && mVertexStamp[v[i]] != mStamp ? 1u : 0u;
+        }
+        return count;
+    }
+
     Vec3 corner(uint32_t triangle, uint32_t index) const
     {
         return positionOf(mVertices[mIndices[triangle * 3 + index]]);
@@ -252,6 +291,8 @@ private:
     std::vector<uint8_t> mUsed;
     std::vector<uint32_t> mQueued;    // the stamp of the cluster that queued it
     std::vector<uint32_t> mFrontier;
+    std::vector<uint32_t> mVertexStamp; // the stamp of the cluster that holds it
+    uint32_t mVertexCount = 0;          // in the cluster being grown
     uint32_t mSeed = 0;
     uint32_t mStamp = 0;
 };
@@ -317,7 +358,14 @@ GeometryData buildGeometry(const SceneVertex* vertices, uint32_t vertexCount, co
         ClusterData cluster{};
         cluster.triangles = uint32_t(triangles.size());
         cluster.indexOffset = uint32_t(ordered.size() * sizeof(uint16_t));
-
+        // A cluster's index data (see clusterVertex() in asrSceneCommon.glsl): one byte per
+        // corner into the cluster's own vertex list, padded to two bytes; the list's length;
+        // the list, geometry vertices in first-use order. A mesh-shader workgroup transforms
+        // each listed vertex once.
+        uint16_t list[CLUSTER_MAX_VERTICES];
+        uint8_t corners[CLUSTER_MAX_TRIANGLES * 3 + 1] = {};
+        uint32_t listed = 0;
+        uint32_t cornerCount = 0;
         Vec3 boundLow{ 2.f, 2.f, 2.f };
         Vec3 boundHigh{ -2.f, -2.f, -2.f };
         for (uint32_t triangle : triangles)
@@ -325,11 +373,34 @@ GeometryData buildGeometry(const SceneVertex* vertices, uint32_t vertexCount, co
             for (uint32_t corner = 0; corner < 3; ++corner)
             {
                 const uint16_t vertex = indices[triangle * 3 + corner];
-                ordered.push_back(vertex);
-                const Vec3 p = packed(vertex);
-                boundLow = { std::min(boundLow.x, p.x), std::min(boundLow.y, p.y), std::min(boundLow.z, p.z) };
-                boundHigh = { std::max(boundHigh.x, p.x), std::max(boundHigh.y, p.y), std::max(boundHigh.z, p.z) };
+                uint32_t local = 0;
+                while (local < listed && list[local] != vertex)
+                {
+                    ++local;
+                }
+                if (local == listed)
+                {
+                    list[listed++] = vertex;
+                    const Vec3 p = packed(vertex);
+                    boundLow = { std::min(boundLow.x, p.x), std::min(boundLow.y, p.y), std::min(boundLow.z, p.z) };
+                    boundHigh = { std::max(boundHigh.x, p.x), std::max(boundHigh.y, p.y), std::max(boundHigh.z, p.z) };
+                }
+                corners[cornerCount++] = uint8_t(local);
             }
+        }
+        for (uint32_t i = 0; i < cornerCount; i += 2)
+        {
+            ordered.push_back(uint16_t(corners[i] | (corners[i + 1] << 8)));
+        }
+        ordered.push_back(uint16_t(listed));
+        ordered.insert(ordered.end(), list, list + listed);
+
+        sReuseCorners += cornerCount;
+        sReuseVertices += listed;
+        ++sReuseClusters;
+        uint32_t most = sReuseMostVertices.load();
+        while (listed > most && !sReuseMostVertices.compare_exchange_weak(most, listed))
+        {
         }
         if (weights)
         {

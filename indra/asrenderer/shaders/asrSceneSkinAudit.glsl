@@ -16,7 +16,7 @@ void auditSkinCluster(ViewRef view, Binding binding, Cluster source, uint64_t po
     if (view.skinAudit == 0u || source.triangles == 0u) return;
     // One vertex per cluster keeps validation affordable; all clusters, including
     // hidden ones, are checked after the vertex pass's compute barrier.
-    const uint vertex = clusterIndex(source.indices, 0u);
+    const uint vertex = clusterListed(source.indices, source.triangles, 0u);
     const vec3 expected = skinnedPoint(view, binding, vertex);
     const vec3 stored = packedPosition(positions, vertex);
     float error = length(stored - expected);

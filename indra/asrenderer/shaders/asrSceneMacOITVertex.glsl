@@ -57,7 +57,7 @@ void main()
     {
         corner = 3u - corner;
     }
-    const uint vertex = clusterIndex(cluster.indices, triangle * 3u + corner);
+    const uint vertex = clusterVertex(cluster.indices, cluster.triangles, triangle * 3u + corner);
     const vec3 packed = packedPosition(cluster.positions, vertex);
     // The same position and rank as the visibility pass, so coplanar surfaces order the same way.
     gl_Position = scenePosition(view, instance, packed);

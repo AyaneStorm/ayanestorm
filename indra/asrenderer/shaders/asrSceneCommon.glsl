@@ -674,11 +674,45 @@ layout(push_constant) uniform ScenePush
     uint phase;
 } push;
 
-// One vertex index of a cluster: indices are 16 bits, read through 32-bit words.
+// One 16-bit value of a cluster's index data, read through 32-bit words.
 uint clusterIndex(uint64_t indices, uint index)
 {
     const uint word = WordsRef(indices).words[index >> 1];
     return (word >> ((index & 1u) * 16u)) & 0xFFFFu;
+}
+
+// A cluster's index data (buildGeometry() in asrscene.cpp): a byte per corner into the
+// cluster's own vertex list, padded to 16 bits; the list's length; the list of geometry
+// vertices (at most CLUSTER_MAX_VERTICES); for a skinned source, its joint list after that.
+const uint CLUSTER_MAX_VERTICES = 64u;
+
+// Where the list's length sits, in 16-bit values.
+uint clusterListAt(uint triangles)
+{
+    return (triangles * 3u + 1u) >> 1;
+}
+
+// The cluster-local vertex of a corner (triangle * 3 + corner).
+uint clusterLocal(uint64_t indices, uint corner)
+{
+    return (WordsRef(indices).words[corner >> 2] >> ((corner & 3u) * 8u)) & 0xFFu;
+}
+
+uint clusterVertexCount(uint64_t indices, uint triangles)
+{
+    return clusterIndex(indices, clusterListAt(triangles));
+}
+
+// The geometry vertex of a cluster-local one.
+uint clusterListed(uint64_t indices, uint triangles, uint local)
+{
+    return clusterIndex(indices, clusterListAt(triangles) + 1u + local);
+}
+
+// The geometry vertex of a corner (triangle * 3 + corner).
+uint clusterVertex(uint64_t indices, uint triangles, uint corner)
+{
+    return clusterListed(indices, triangles, clusterLocal(indices, corner));
 }
 
 // A cluster's geometry's vertices: the positions run up to the attributes.

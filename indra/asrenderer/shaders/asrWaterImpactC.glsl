@@ -16,7 +16,7 @@ const float CELL = 0.25;
 
 vec3 impactVertex(Instance inst, Cluster cluster, uint corner)
 {
-    const uint vertex = clusterIndex(cluster.indices, corner);
+    const uint vertex = clusterVertex(cluster.indices, cluster.triangles, corner);
     return transformPoint(inst.rows, packedPosition(cluster.positions, vertex));
 }
 

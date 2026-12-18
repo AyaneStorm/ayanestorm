@@ -40,7 +40,7 @@ void main()
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
-    const uint vertex = clusterIndex(cluster.indices, uint(gl_VertexIndex));
+    const uint vertex = clusterVertex(cluster.indices, cluster.triangles, uint(gl_VertexIndex));
     const vec3 packed = packedPosition(cluster.positions, vertex);
     const bool planar = push.phase == PROBE_CULL_PLANAR;
     const float height = probes.gridOrigin.w;
@@ -56,7 +56,7 @@ void main()
         vec3 corners[3];
         for (uint i = 0u; i < 3u; ++i)
         {
-            const uint corner = clusterIndex(cluster.indices, triangle * 3u + i);
+            const uint corner = clusterVertex(cluster.indices, cluster.triangles, triangle * 3u + i);
             corners[i] = transformPoint(instance.rows, packedPosition(cluster.positions, corner)) - eye;
         }
         const float turned = (instance.flags & INSTANCE_FLIPPED) != 0u ? -1.0 : 1.0; // a mirrored instance

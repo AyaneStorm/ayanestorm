@@ -609,7 +609,8 @@ void skinCluster(ViewRef view)
     if (local >= lod.clusterCount) return;
     const Cluster source = ClustersRef(push.clusters).items[lod.firstCluster + local];
 
-    const uint list = source.triangles * 3u;
+    // The joint list follows the cluster's vertex list.
+    const uint list = clusterListAt(source.triangles) + 1u + clusterVertexCount(source.indices, source.triangles);
     const uint jointCount = clusterIndex(source.indices, list);
     const float stray = float(clusterIndex(source.indices, list + 1u)) * (4.0 / 65535.0);
     const float bound = binding.morph != 0u ? MorphsRef(view.skinTables[SKIN_TABLE_MORPHS]).items[binding.morph].bound : 0.0;
