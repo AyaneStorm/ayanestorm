@@ -583,7 +583,7 @@ void spectrumPhase(AtmosphereRef w, uint step)
             // repeats, so it stays on the crest that broke. Calm wind gives none. The long
             // band only (the shading's gust patches hide its repeat), four texels a thread.
             const float dt = clamp(s.whitecapClocks.y - s.whitecapClocks.x, 0.0, 0.1);
-            const float lambda = SPECTRUM_HEIGHT_SCALE * (0.55 + 0.75 * w.windStrength) * smoothstep(0.35, 0.7, w.windStrength);
+            const float lambda = SPECTRUM_HEIGHT_SCALE * (0.55 + 0.75 * w.windStrength) * smoothstep(0.3, 0.6, w.windStrength); // Beaufort 3 (~3.5 m/s) starts scattered whitecaps
             const float keep = exp(-dt / 2.5);
             const uint at = uint(p.y * SPECTRUM_N + p.x);
             const uint old = s.whitecap[at >> 2];
@@ -591,7 +591,7 @@ void spectrumPhase(AtmosphereRef w, uint step)
             for (uint e = 0u; e < 4u; ++e)
             {
                 const float before = float((old >> (8u * e)) & 0xFFu) / 255.0;
-                const float cover = max(before * keep, smoothstep(0.25, 0.4, s.compression[at + e].x * lambda));
+                const float cover = max(before * keep, smoothstep(0.15, 0.35, s.compression[at + e].x * lambda));
                 packed |= uint(round(cover * 255.0)) << (8u * e);
             }
             s.whitecap[at >> 2] = packed;
