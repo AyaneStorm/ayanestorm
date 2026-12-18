@@ -84,13 +84,16 @@ vec4 waterBedAt(AtmosphereRef a, vec2 xy)
     return v;
 }
 
-// How much of a wave band's slope survives over a bed this deep: tanh(kh), the shallow-water
-// share of its speed squared, for the band's peak wavelength (spectrum.js: 4.6 m, 0.96 m).
-// Lost to the bed and broken: the waves near a beach were as tall as at sea (user, 18 Dec 2026).
+// How much of a wave band's slope survives over a bed this deep. tanh(kh), the shallow-water
+// share of its speed squared for the band's peak wavelength (spectrum.js: 4.6 m, 0.96 m),
+// only bites in the last half metre; SL's long wading shelves still rolled like open water
+// (user, 18 Dec 2026). Sheltered shallows: half at 1.5 m, a quarter at 0.5 m, open water by 6 m.
 vec2 waveBandsOverBed(float depth)
 {
+    const float h = max(depth, 0.0);
     const vec2 k = 6.2831853 / vec2(4.6, 0.96);
-    return tanh(k * max(depth, 0.0));
+    const float sheltered = mix(h / (h + 1.5), 1.0, smoothstep(2.0, 6.0, h));
+    return min(tanh(k * h), vec2(sheltered));
 }
 
 // The waves' height at a world point: both spectrum bands, bilinear, as the shading scales them.

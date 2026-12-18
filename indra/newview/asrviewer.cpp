@@ -370,6 +370,7 @@ void fillWaterBed(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& 
         patch->origin[0] = x - S * (N / 2);
         patch->origin[1] = y - S * (N / 2);
         bool shallow = false;
+        F32 shallowest = 1e9f;
         LLViewerRegion* region = nullptr;
         for (U32 i = 0; i < N * N; ++i)
         {
@@ -382,7 +383,17 @@ void fillWaterBed(asr::SkyInput& sky, const LLVector3& camera, const LLVector3& 
             // Void water is open sea.
             const F32 depth = region ? region->getWaterHeight() - region->getLandHeightRegion(region->getPosRegionFromAgent(p)) : 64.f;
             shallow |= depth < 16.f;
+            if (depth > 0.f)
+            {
+                shallowest = llmin(shallowest, depth);
+            }
             patch->depths[i] = depth;
+        }
+        // Logged when the bed comes or goes, to show it reaches the renderer.
+        if (shallow != (bed != nullptr))
+        {
+            LL_INFOS("ASRenderer") << "Water bed " << (shallow ? "on" : "off") << " at " << patch->origin[0] << ", " << patch->origin[1]
+                                   << ", shallowest water " << shallowest << " m" << LL_ENDL;
         }
         bed = shallow ? patch : nullptr;
     }

@@ -146,6 +146,7 @@ uint32_t sLightCrowd = 0;  // --light-crowd N: N local lights around the start (
 std::vector<float> sProjectors; // --projector X Y Z, repeatable: downward projectors there
 float sProjectorAspect = 1.f;   // --projector-aspect K: their image K times as wide as tall (projector audit)
 bool sLake = false;      // --lake: a sloping sand bed with rocks at x 250-410, for --water 0
+bool sNoWaterBed = false; // --no-water-bed: the lake without its WaterBed (all water deep), to compare
 bool sPbrGrid = false;        // --pbr-grid: material spheres under a point light and a projector (PBR audit)
 bool sContactTest = false; // --contact-test: small things on a platform 200 m up (TestCity)
 bool sCloseup = false;     // --closeup BODY: a human body close-up on that platform (TestCity::addCloseup), its camera unless --camera
@@ -4073,7 +4074,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         if (sSky.water)
         {
             addTestWaterNormals(device->textures(), sSky);
-            if (sLake)
+            if (sLake && !sNoWaterBed)
             {
                 // The lake's bed, as the viewer samples its terrain (fillWaterBed()), around the shore.
                 constexpr uint32_t N = asr::WaterBed::SIZE;
@@ -4483,6 +4484,10 @@ int main(int argc, char** argv)
         else if (arg == "--lake")
         {
             sLake = true;
+        }
+        else if (arg == "--no-water-bed")
+        {
+            sNoWaterBed = true;
         }
         else if (arg == "--street")
         {
