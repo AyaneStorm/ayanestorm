@@ -135,6 +135,11 @@ public:
             error = "this GPU is older than Apple family 7";
             return false;
         }
+        // Apple family 7 has mesh shaders: the visibility and shadow draws transform each
+        // cluster vertex once (asrSceneVisibilityMesh.glsl). ASR_MESH_SHADERS=0 keeps the vertex
+        // path, for A/B tests.
+        const char* meshSwitch = getenv("ASR_MESH_SHADERS");
+        mMeshShaders = !meshSwitch || strcmp(meshSwitch, "0") != 0;
         if (!@available(macOS 15.0, *))
         {
             error = NEEDS_MACOS_15;
@@ -717,6 +722,30 @@ private:
         return pipeline;
     }
 
+    // A visibility or shadow draw through a mesh shader (asrSceneVisibilityMesh.glsl): a colour
+    // format of Invalid means none, a nil fragment depth only.
+    id<MTLRenderPipelineState> createMeshPipeline(id<MTLFunction> mesh, id<MTLFunction> fragment, MTLPixelFormat color, MTLPixelFormat depth, std::string& error)
+    {
+        MTLMeshRenderPipelineDescriptor* descriptor = [MTLMeshRenderPipelineDescriptor new];
+        descriptor.meshFunction = mesh;
+        descriptor.fragmentFunction = fragment;
+        descriptor.maxTotalThreadsPerMeshThreadgroup = 64; // a thread per cluster vertex and triangle
+        descriptor.colorAttachments[0].pixelFormat = color;
+        descriptor.depthAttachmentPixelFormat = depth;
+        NSError* failure = nil;
+        id<MTLRenderPipelineState> pipeline = [mDevice newRenderPipelineStateWithMeshDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&failure];
+        if (!pipeline)
+        {
+            error = std::string("mesh pipeline: ") + failure.localizedDescription.UTF8String;
+        }
+        else if (pipeline.maxTotalThreadsPerMeshThreadgroup < 64)
+        {
+            error = "mesh pipeline: " + std::to_string(pipeline.maxTotalThreadsPerMeshThreadgroup) + " threads per threadgroup, 64 needed";
+            pipeline = nil;
+        }
+        return pipeline;
+    }
+
     // Sun and moon shadows (see asrscene.h): the views the fit pass writes, kept between
     // frames, the dirty spheres per slot, and the pipelines. The maps: ensureSunShadow().
     bool createShadows(const std::string& shaderDir, std::string& error)
@@ -739,8 +768,22 @@ private:
         {
             return false;
         }
-        mShadowPipeline = createShadowPipeline(vertex, nil, error);
-        mShadowMaskedPipeline = createShadowPipeline(maskedVertex, maskedFragment, error);
+        if (mMeshShaders)
+        {
+            id<MTLFunction> mesh = loadFunction(shaderDir, "asrShadowM", error);
+            id<MTLFunction> maskedMesh = mesh ? loadFunction(shaderDir, "asrShadowMaskedM", error) : nil;
+            if (!maskedMesh)
+            {
+                return false;
+            }
+            mShadowPipeline = createMeshPipeline(mesh, nil, MTLPixelFormatInvalid, MTLPixelFormatDepth16Unorm, error);
+            mShadowMaskedPipeline = createMeshPipeline(maskedMesh, maskedFragment, MTLPixelFormatInvalid, MTLPixelFormatDepth16Unorm, error);
+        }
+        else
+        {
+            mShadowPipeline = createShadowPipeline(vertex, nil, error);
+            mShadowMaskedPipeline = createShadowPipeline(maskedVertex, maskedFragment, error);
+        }
         mShadowShiftPipeline = createShadowPipeline(shiftVertex, shiftFragment, error);
         MTLDepthStencilDescriptor* depth = [MTLDepthStencilDescriptor new];
         depth.depthCompareFunction = MTLCompareFunctionGreater; // depth 1 lies towards the light
@@ -1095,8 +1138,25 @@ private:
             return false;
         }
 
-        mVisibilityPipeline = createVisibilityPipeline(visibilityVertex, visibilityFragment, error);
-        mMaskedPipeline = createVisibilityPipeline(maskedVertex, maskedFragment, error);
+        if (mMeshShaders)
+        {
+            id<MTLFunction> mesh = loadFunction(shaderDir, "asrSceneVisibilityM", error);
+            id<MTLFunction> meshFragment = mesh ? loadFunction(shaderDir, "asrSceneVisibilityMeshF", error) : nil;
+            id<MTLFunction> maskedMesh = meshFragment ? loadFunction(shaderDir, "asrSceneMaskedM", error) : nil;
+            id<MTLFunction> maskedMeshFragment = maskedMesh ? loadFunction(shaderDir, "asrSceneMaskedMeshF", error) : nil;
+            mMeshArgumentsPipeline = maskedMeshFragment ? createComputePipeline(shaderDir, "asrMeshArgumentsC", error) : nil;
+            if (!mMeshArgumentsPipeline)
+            {
+                return false;
+            }
+            mVisibilityPipeline = createMeshPipeline(mesh, meshFragment, MTLPixelFormatR32Uint, MTLPixelFormatDepth32Float, error);
+            mMaskedPipeline = createMeshPipeline(maskedMesh, maskedMeshFragment, MTLPixelFormatR32Uint, MTLPixelFormatDepth32Float, error);
+        }
+        else
+        {
+            mVisibilityPipeline = createVisibilityPipeline(visibilityVertex, visibilityFragment, error);
+            mMaskedPipeline = createVisibilityPipeline(maskedVertex, maskedFragment, error);
+        }
         if (!mVisibilityPipeline || !mMaskedPipeline || !createMacOITPipelines(shaderDir, error) || !createSky(shaderDir, error) ||
             !createShadows(shaderDir, error) || !createProbes(shaderDir, error) || !createWaterSpectrum(error))
         {
@@ -2630,8 +2690,55 @@ private:
         return 3ull * std::max<uint64_t>(mSceneStore.skinThreads(SKIN_VERTICES) / SKIN_BLOCK, 1) * sizeof(uint32_t);
     }
 
+    // Mesh-shader draws: their grid dimensions from the culls' counts
+    // (asrMeshArgumentsC.glsl), in a compute encoder before the draw's. The draw's encoder
+    // takes the pass's timer samples.
+    void prepareMeshDraws()
+    {
+        id<MTLComputeCommandEncoder> arguments = beginCompute(false, false);
+        [arguments setComputePipelineState:mMeshArgumentsPipeline];
+        [arguments setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+        [arguments dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [arguments updateFence:mSceneFence];
+        [arguments endEncoding];
+    }
+
+    // What a visibility or shadow draw waits for: its vertices', or its mesh threadgroups', reads.
+    MTLRenderStages drawStages() const
+    {
+        return mMeshShaders ? MTLRenderStageVertex | MTLRenderStageObject | MTLRenderStageMesh : MTLRenderStageVertex;
+    }
+
+    // One list's draw (mScenePush.list): a mesh-shader draw of meshDraws[meshPhase][list], or
+    // the vertex path's.
+    void drawList(id<MTLRenderCommandEncoder> draw, uint64_t arguments, uint32_t meshPhase)
+    {
+        const uint32_t list = mScenePush.list;
+        if (mMeshShaders)
+        {
+            [draw setMeshBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [draw drawMeshThreadgroupsWithIndirectBuffer:mSceneCounts
+                                    indirectBufferOffset:offsetof(GpuSceneCounts, meshDraws) + (meshPhase * SCENE_LISTS + list) * sizeof(GpuWorkCount)
+                             threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
+                               threadsPerMeshThreadgroup:MTLSizeMake(64, 1, 1)];
+        }
+        else
+        {
+            [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mSceneCounts indirectBufferOffset:arguments + list * sizeof(GpuDrawArguments)];
+        }
+    }
+
     bool passDraw(id<MTLTexture> color, uint64_t argumentsOffset, bool loadColor, bool loadDepth)
     {
+        // The mesh shader finds a late list's start itself (phase 1): see asrSceneVisibilityMesh.glsl.
+        const uint32_t meshPhase = argumentsOffset == offsetof(GpuSceneCounts, late) ? MESH_DRAWS_LATE : MESH_DRAWS_EARLY;
+        const uint32_t phaseBefore = mScenePush.phase; // restored for the passes after
+        if (mMeshShaders)
+        {
+            prepareMeshDraws();
+            mScenePush.phase = meshPhase;
+        }
         MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = color;
         pass.colorAttachments[0].loadAction = loadColor ? MTLLoadActionLoad : MTLLoadActionClear;
@@ -2645,7 +2752,7 @@ private:
 
         id<MTLRenderCommandEncoder> draw = [mRecordCommands renderCommandEncoderWithDescriptor:pass];
         draw.label = passLabel();
-        [draw waitForFence:mSceneFence beforeStages:MTLRenderStageVertex];
+        [draw waitForFence:mSceneFence beforeStages:drawStages()];
         [draw setDepthStencilState:mDepthState];
         [draw setFrontFacingWinding:MTLWindingCounterClockwise];
         [draw setFragmentBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
@@ -2656,11 +2763,10 @@ private:
             for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
             {
                 mScenePush.list = sceneList(kind, bucket);
-                [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-                [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mSceneCounts
-                  indirectBufferOffset:argumentsOffset + mScenePush.list * sizeof(GpuDrawArguments)];
+                drawList(draw, argumentsOffset, meshPhase);
             }
         }
+        mScenePush.phase = phaseBefore;
         [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
         [draw endEncoding];
         return true;
@@ -2688,7 +2794,7 @@ private:
         attachPassSamples(pass);
         id<MTLRenderCommandEncoder> draw = [mRecordCommands renderCommandEncoderWithDescriptor:pass];
         draw.label = passLabel();
-        [draw waitForFence:mSceneFence beforeStages:MTLRenderStageVertex];
+        [draw waitForFence:mSceneFence beforeStages:drawStages()];
         [draw setDepthClipMode:MTLDepthClipModeClamp];
         [draw setCullMode:MTLCullModeNone]; // OpenGL's shadows cast from both sides
         [draw setFragmentBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
@@ -2724,12 +2830,17 @@ private:
         {
             return true; // no cascade due: every map stays as drawn, moving casters included
         }
+        if (mMeshShaders)
+        {
+            prepareMeshDraws();
+        }
         id<MTLRenderCommandEncoder> draw = beginShadowPass(true);
         [draw setDepthStencilState:mShadowDepthState];
         // Casters move away from the light (depth 1) by their slope (asrShadow.glsl's bias).
         [draw setDepthBias:0.f slopeScale:-SHADOW_SLOPE_BIAS clamp:0.f];
         mScenePush.phase = phase;
         const uint64_t arguments = phase == SHADOW_DRAW_MOVING ? offsetof(GpuSceneCounts, shadowMoving) : offsetof(GpuSceneCounts, shadow);
+        const uint32_t meshPhase = phase == SHADOW_DRAW_MOVING ? MESH_DRAWS_SHADOW_MOVING : MESH_DRAWS_SHADOW;
         // Kinds with holes, masked and blended, are alpha tested (asrShadowAlpha.glsl).
         for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
         {
@@ -2739,10 +2850,8 @@ private:
             {
                 mScenePush.list = sceneList(kind, bucket);
                 // The fragment stages read it too: texture demand.
-                [draw setVertexBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
                 [draw setFragmentBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-                [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mSceneCounts
-                  indirectBufferOffset:arguments + mScenePush.list * sizeof(GpuDrawArguments)];
+                drawList(draw, arguments, meshPhase);
             }
         }
         [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
@@ -4879,6 +4988,8 @@ private:
     id<MTLComputePipelineState> mSkinPipeline = nil;
     id<MTLRenderPipelineState> mVisibilityPipeline = nil;
     id<MTLRenderPipelineState> mMaskedPipeline = nil;
+    bool mMeshShaders = false; // the four pipelines above and the shadow ones are mesh pipelines
+    id<MTLComputePipelineState> mMeshArgumentsPipeline = nil; // asrMeshArgumentsC, with mesh shaders only
     id<MTLRenderPipelineState> mCompositePipeline = nil;
     id<MTLRenderPipelineState> mDepthCopyPipeline = nil;   // asrOverlayDepthF: phase 0 copies, 1 clears
     id<MTLDepthStencilState> mDepthState = nil;

@@ -74,9 +74,20 @@ if(APPLE)
 endif()
 
 # Adds the build rules for one GLSL file. The stage comes from the file name:
-# ...V.glsl is vertex, ...F.glsl fragment, ...C.glsl compute.
+# ...V.glsl is vertex, ...F.glsl fragment, ...C.glsl compute, ...M.glsl mesh. An optional
+# third argument names a variant built from the same file under another name (its last letter
+# still gives the stage), and any further ones are its defines.
 function(asr_add_shader source outputs_var)
     get_filename_component(stem ${source} NAME_WE)
+    set(defines)
+    if(ARGC GREATER 2)
+        set(stem ${ARGV2})
+        foreach(define IN LISTS ARGN)
+            if(NOT define STREQUAL ARGV2)
+                list(APPEND defines -D${define})
+            endif()
+        endforeach()
+    endif()
     string(REGEX MATCH ".$" suffix ${stem})
     if(suffix STREQUAL "V")
         set(stage vert)
@@ -84,16 +95,20 @@ function(asr_add_shader source outputs_var)
         set(stage frag)
     elseif(suffix STREQUAL "C")
         set(stage comp)
+    elseif(suffix STREQUAL "M")
+        set(stage mesh)
     else()
-        message(FATAL_ERROR "asrenderer: ${source} must end in V, F or C")
+        message(FATAL_ERROR "asrenderer: ${source} must end in V, F, C or M")
     endif()
 
     set(spv ${ASR_SHADER_OUTPUT_DIR}/${stem}.spv)
     add_custom_command(OUTPUT ${spv}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${ASR_SHADER_OUTPUT_DIR}
-        COMMAND ${ASR_GLSLANG} -V -g --target-env vulkan1.3 -S ${stage} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${spv} ${source}
+        COMMAND ${ASR_GLSLANG} -V -g --target-env vulkan1.3 -S ${stage} ${defines} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${spv} ${source}
         DEPENDS ${source} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCommon.glsl
-            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneVisibilityVertex.glsl VERBATIM)
+            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCounts.glsl
+            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneVisibilityVertex.glsl
+            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneVisibilityMesh.glsl VERBATIM)
     set(result ${spv})
 
     if(APPLE)
@@ -124,6 +139,20 @@ foreach(shader asrTestTriangleV asrTestTriangleF asrUIV asrUIF asrSceneCullC asr
         asrContactSetupC asrContactShadowsC asrSunShadowBlurC asrAmbientOcclusionC asrWaterC
         asrProbeCullC asrProbeV asrProbeF asrProbeLightC asrLightTilesC)
     asr_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl ASR_SHADER_OUTPUTS)
+endforeach()
+# Mesh-shader visibility (asrSceneVisibilityMesh.glsl): one workgroup per cluster, each listed
+# vertex transformed once. The camera fragments read the triangle per primitive there.
+set(ASR_MESH_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneVisibilityMesh.glsl)
+asr_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrMeshArgumentsC.glsl ASR_SHADER_OUTPUTS)
+asr_add_shader(${ASR_MESH_SOURCE} ASR_SHADER_OUTPUTS asrSceneVisibilityM)
+asr_add_shader(${ASR_MESH_SOURCE} ASR_SHADER_OUTPUTS asrSceneMaskedM MASKED)
+asr_add_shader(${ASR_MESH_SOURCE} ASR_SHADER_OUTPUTS asrShadowM SHADOW)
+asr_add_shader(${ASR_MESH_SOURCE} ASR_SHADER_OUTPUTS asrShadowMaskedM SHADOW MASKED)
+asr_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneVisibilityF.glsl ASR_SHADER_OUTPUTS asrSceneVisibilityMeshF MESH)
+asr_add_shader(${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneMaskedF.glsl ASR_SHADER_OUTPUTS asrSceneMaskedMeshF MESH)
+foreach(shader asrMeshArgumentsC asrSceneVisibilityM asrSceneMaskedM asrShadowM asrShadowMaskedM)
+    add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCounts.glsl)
 endforeach()
 # The contact shadow pass's two programs share its work list; the resolve, its range.
 foreach(shader asrContactSetupC asrContactShadowsC asrWaterC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC)

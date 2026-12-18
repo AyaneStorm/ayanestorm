@@ -81,7 +81,7 @@ int main(int argc, char** argv)
         // target images are bound directly, by binding number, and push constants have
         // a fixed place, so the device code needs no per-shader table.
         compiler.add_discrete_descriptor_set(1);
-        for (spv::ExecutionModel stage : { spv::ExecutionModelVertex, spv::ExecutionModelFragment, spv::ExecutionModelGLCompute })
+        for (spv::ExecutionModel stage : { spv::ExecutionModelVertex, spv::ExecutionModelFragment, spv::ExecutionModelGLCompute, spv::ExecutionModelMeshEXT })
         {
             // Every image binding of Vulkan's scene set, including Mac OIT and scene colour.
             for (uint32_t binding = 0; binding < SCENE_SET_IMAGES; ++binding)
@@ -128,6 +128,21 @@ int main(int argc, char** argv)
         spirv_cross::CompilerGLSL::Options common = compiler.get_common_options();
         common.vertex.flip_vert_y = true;
         compiler.set_common_options(common);
+
+        // glslang gives mesh shaders their workgroup size as LocalSizeId (constants), which
+        // SPIRV-Cross reads as 0: the mesh output loops step by gl_WorkGroupSize and never end
+        // (a GPU hang). Restated as the literal size.
+        const spirv_cross::Bitset& modes = compiler.get_execution_mode_bitset();
+        if (modes.get(spv::ExecutionModeLocalSizeId))
+        {
+            uint32_t size[3];
+            for (uint32_t i = 0; i < 3; ++i)
+            {
+                size[i] = compiler.get_constant(compiler.get_execution_mode_argument(spv::ExecutionModeLocalSizeId, i)).scalar();
+            }
+            compiler.unset_execution_mode(spv::ExecutionModeLocalSizeId);
+            compiler.set_execution_mode(spv::ExecutionModeLocalSize, size[0], size[1], size[2]);
+        }
 
         // Fast math stays, SPIRV-Cross's fast:: functions included: precise:: cost 0.17 ms on
         // the M4's test scene and -fno-fast-math 2 ms more, for nothing seen. Shaders keep

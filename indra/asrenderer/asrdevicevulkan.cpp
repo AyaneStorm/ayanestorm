@@ -534,6 +534,13 @@ private:
     std::map<uint64_t, BufferRecord> mLiveBuffers;     // by device address
     std::deque<std::pair<uint64_t, BufferRecord>> mFreedBuffers; // the latest few, oldest first
     bool mHasDeviceFault = false;
+    bool mMeshShaders = false; // the visibility and shadow draws use asrSceneVisibilityMesh.glsl
+
+    // The scene push constants reach the mesh stage only where the device has one.
+    VkShaderStageFlags scenePushStages() const
+    {
+        return SCENE_PUSH_STAGES | (mMeshShaders ? VK_SHADER_STAGE_MESH_BIT_EXT : 0);
+    }
 
     std::string nameAddress(uint64_t address) const
     {
@@ -790,6 +797,7 @@ private:
         v13.dynamicRendering = VK_TRUE;
         v13.synchronization2 = VK_TRUE;
         v13.shaderDemoteToHelperInvocation = VK_TRUE;
+        v13.maintenance4 = VK_TRUE; // required by 1.3; glslang sizes mesh workgroups with LocalSizeId
         VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v13 };
         v12.timelineSemaphore = VK_TRUE;
         v12.descriptorIndexing = VK_TRUE;
@@ -850,6 +858,26 @@ private:
                 extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
                 fault.pNext = features.pNext;
                 features.pNext = &fault;
+            }
+        }
+
+        // Mesh shaders: the visibility and shadow draws transform each cluster vertex once
+        // (asrSceneVisibilityMesh.glsl). Without them, or with ASR_MESH_SHADERS=0 (A/B tests),
+        // the vertex path draws.
+        VkPhysicalDeviceMeshShaderFeaturesEXT mesh{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
+        const char* meshSwitch = getenv("ASR_MESH_SHADERS");
+        if ((!meshSwitch || strcmp(meshSwitch, "0") != 0) && hasDeviceExtension(VK_EXT_MESH_SHADER_EXTENSION_NAME))
+        {
+            VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &mesh };
+            vkGetPhysicalDeviceFeatures2(mGpu, &supported);
+            mMeshShaders = mesh.meshShader == VK_TRUE;
+            if (mMeshShaders)
+            {
+                extensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+                mesh = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
+                mesh.meshShader = VK_TRUE;
+                mesh.pNext = features.pNext;
+                features.pNext = &mesh;
             }
         }
 
@@ -1418,7 +1446,9 @@ private:
         {
             VkPipelineShaderStageCreateInfo stages[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO },
                                                           { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
-            stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+            // A name ending in M is a mesh shader (asrSceneVisibilityMesh.glsl): no vertex input.
+            const bool meshStage = vertexName[strlen(vertexName) - 1] == 'M';
+            stages[0].stage = meshStage ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT;
             stages[0].module = vertex;
             stages[0].pName = "main";
             stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1498,8 +1528,8 @@ private:
             VkGraphicsPipelineCreateInfo create{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering };
             create.stageCount = fragment ? 2 : 1;
             create.pStages = stages;
-            create.pVertexInputState = &vertexInput;
-            create.pInputAssemblyState = &assembly;
+            create.pVertexInputState = meshStage ? nullptr : &vertexInput;
+            create.pInputAssemblyState = meshStage ? nullptr : &assembly;
             create.pViewportState = &viewport;
             create.pRasterizationState = &raster;
             create.pMultisampleState = &multisample;
@@ -1563,7 +1593,7 @@ private:
         set.descriptorSetCount = 1;
         set.pSetLayouts = &mSceneSetLayout;
         const VkDescriptorSetLayout sets[2] = { mUISetLayout, mSceneSetLayout };
-        const VkPushConstantRange push{ SCENE_PUSH_STAGES, 0, sizeof(ScenePush) };
+        const VkPushConstantRange push{ scenePushStages(),0, sizeof(ScenePush) };
         VkPipelineLayoutCreateInfo pipelineLayout{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
         pipelineLayout.setLayoutCount = 2;
         pipelineLayout.pSetLayouts = sets;
@@ -1607,8 +1637,14 @@ private:
             mWaterExclusionPipeline = createSceneRasterPipeline("asrWaterExclusionV", "asrWaterExclusionF", exclusion, error);
             mWaterPipeline = mWaterExclusionPipeline ? mWaterPipeline : VK_NULL_HANDLE;
         }
-        mVisibilityPipeline = mWaterPipeline ?createSceneRasterPipeline("asrSceneVisibilityV", "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
-        mMaskedPipeline = mVisibilityPipeline ? createSceneRasterPipeline("asrSceneMaskedV", "asrSceneMaskedF", VISIBILITY_FORMAT, true, error) : VK_NULL_HANDLE;
+        mVisibilityPipeline = mWaterPipeline ? createSceneRasterPipeline(mMeshShaders ? "asrSceneVisibilityM" : "asrSceneVisibilityV",
+                                                                         mMeshShaders ? "asrSceneVisibilityMeshF" : "asrSceneVisibilityF", VISIBILITY_FORMAT, true, error)
+                                             : VK_NULL_HANDLE;
+        mMaskedPipeline = mVisibilityPipeline ? createSceneRasterPipeline(mMeshShaders ? "asrSceneMaskedM" : "asrSceneMaskedV",
+                                                                          mMeshShaders ? "asrSceneMaskedMeshF" : "asrSceneMaskedF", VISIBILITY_FORMAT, true, error)
+                                              : VK_NULL_HANDLE;
+        mMeshArgumentsPipeline = mMaskedPipeline && mMeshShaders ? createComputePipeline("asrMeshArgumentsC", error) : VK_NULL_HANDLE;
+        mMaskedPipeline = !mMeshShaders || mMeshArgumentsPipeline ? mMaskedPipeline : VK_NULL_HANDLE;
         mCompositePipeline = mMaskedPipeline ? createSceneRasterPipeline("asrSceneCompositeV", "asrSceneCompositeF", mSurfaceFormat.format, false, error) : VK_NULL_HANDLE;
         mBloomPipeline = mCompositePipeline ? createComputePipeline("asrSceneBloomC", error) : VK_NULL_HANDLE;
         mSkinPipeline = mBloomPipeline ? createComputePipeline("asrSceneSkinC", error) : VK_NULL_HANDLE;
@@ -1733,8 +1769,8 @@ private:
         setup.shadow = true;
         setup.slopeBias = -SHADOW_SLOPE_BIAS;
         mShadowFitPipeline = createComputePipeline("asrShadowFitC", error);
-        mShadowPipeline = mShadowFitPipeline ? createSceneRasterPipeline("asrShadowV", nullptr, setup, error) : VK_NULL_HANDLE;
-        mShadowMaskedPipeline = mShadowPipeline ? createSceneRasterPipeline("asrShadowMaskedV", "asrShadowMaskedF", setup, error) : VK_NULL_HANDLE;
+        mShadowPipeline = mShadowFitPipeline ? createSceneRasterPipeline(mMeshShaders ? "asrShadowM" : "asrShadowV", nullptr, setup, error) : VK_NULL_HANDLE;
+        mShadowMaskedPipeline = mShadowPipeline ? createSceneRasterPipeline(mMeshShaders ? "asrShadowMaskedM" : "asrShadowMaskedV", "asrShadowMaskedF", setup, error) : VK_NULL_HANDLE;
         RasterSetup shift;
         shift.depthTest = true;
         shift.depthWrite = true;
@@ -3350,7 +3386,7 @@ private:
             for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
             {
                 const uint32_t list = sceneList(kind, bucket);
-                vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, offsetof(ScenePush, list), sizeof(list), &list);
+                vkCmdPushConstants(commands, mScenePipelineLayout, scenePushStages(),offsetof(ScenePush, list), sizeof(list), &list);
                 for (uint32_t late = 0; late < 2; ++late)
                 {
                     const uint64_t at = gated ? offsetof(GpuSceneCounts, macoitTail) +
@@ -3654,7 +3690,7 @@ private:
         destroyWaterSpectrum();
         destroySky();
         destroyOverlay();
-        for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
+        for (VkPipeline pipeline : { mCullPipeline, mPyramidPipeline, mMeshArgumentsPipeline, mVisibilityPipeline, mMaskedPipeline, mClassifyPipeline, mLightTilesPipeline, mResolvePipelines[0],
                                      mResolvePipelines[1], mResolvePipelines[2], mSunShadowPipelines[0], mSunShadowPipelines[1],
                                      mSunShadowBlurPipeline, mAmbientOcclusionPipeline, mWakePipeline, mImpactPipeline, mWaterPipeline, mWaterExclusionPipeline, mCompositePipeline, mBloomPipeline, mSkinPipeline,
                                      mTextureMipPipeline, mEncodeBC1Pipeline, mEncodeBC45Pipeline, mEncodeBC7Pipeline })
@@ -4383,7 +4419,7 @@ private:
             push.view = texture.encodeTexels.address + textureMipOffset(texels, level - 1, false);
             push.instances = texture.encodeTexels.address + textureMipOffset(texels, level, false);
             push.list = sizeOf(level - 1);
-            vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, 0, sizeof(push), &push);
+            vkCmdPushConstants(commands, mScenePipelineLayout, scenePushStages(),0, sizeof(push), &push);
             const uint32_t width = std::max(texture.width >> level, 1u);
             const uint32_t height = std::max(texture.height >> level, 1u);
             vkCmdDispatch(commands, (width + 7) / 8, (height + 7) / 8, 1);
@@ -4400,7 +4436,7 @@ private:
             push.view = texture.encodeTexels.address + textureMipOffset(texels, level, false);
             push.instances = texture.encodeBlocks.address + textureMipOffset(texture.desc, level, true);
             push.list = sizeOf(level);
-            vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, 0, sizeof(push), &push);
+            vkCmdPushConstants(commands, mScenePipelineLayout, scenePushStages(),0, sizeof(push), &push);
             const uint32_t blocks = ((std::max(texture.width >> level, 1u) + 3) / 4) * ((std::max(texture.height >> level, 1u) + 3) / 4);
             vkCmdDispatch(commands, (blocks + ENCODE_GROUP_SIZE - 1) / ENCODE_GROUP_SIZE, 1, 1);
         }
@@ -5301,7 +5337,7 @@ private:
 
     void pushScene(VkCommandBuffer commands)
     {
-        vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, 0, sizeof(mScenePush), &mScenePush);
+        vkCmdPushConstants(commands, mScenePipelineLayout, scenePushStages(),0, sizeof(mScenePush), &mScenePush);
     }
 
     bool passCull(uint32_t phase)
@@ -5392,6 +5428,14 @@ private:
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
         rendering.pDepthAttachment = &depth;
+        // The mesh shader finds a late list's start itself (phase 1): see asrSceneVisibilityMesh.glsl.
+        const uint32_t meshPhase = argumentsOffset == offsetof(GpuSceneCounts, late) ? MESH_DRAWS_LATE : MESH_DRAWS_EARLY;
+        const uint32_t phaseBefore = mScenePush.phase; // restored for the passes after
+        if (mMeshShaders)
+        {
+            prepareMeshDraws(commands);
+            mScenePush.phase = meshPhase;
+        }
         vkCmdBeginRendering(commands, &rendering);
 
         const VkViewport viewport{ 0.f, 0.f, float(mSceneExtent.width), float(mSceneExtent.height), 0.f, 1.f };
@@ -5407,10 +5451,11 @@ private:
             for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
             {
                 const uint32_t list = sceneList(kind, bucket);
-                vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, offsetof(ScenePush, list), sizeof(list), &list);
-                vkCmdDrawIndirect(commands, mSceneCounts.buffer, argumentsOffset + list * sizeof(GpuDrawArguments), 1, sizeof(GpuDrawArguments));
+                vkCmdPushConstants(commands, mScenePipelineLayout, scenePushStages(),offsetof(ScenePush, list), sizeof(list), &list);
+                drawList(commands, list, argumentsOffset, meshPhase);
             }
         }
+        mScenePush.phase = phaseBefore;
         vkCmdEndRendering(commands);
         return true;
     }
@@ -5511,6 +5556,47 @@ private:
 
     // Every shadow view in one draw per list: the vertex shader picks each entry's layer.
     // Static casters into dirty tiles, or moving ones on top (SHADOW_DRAW_*).
+    // Mesh-shader draws: their grid dimensions from the culls' counts
+    // (asrMeshArgumentsC.glsl), outside a render pass. The barriers also carry every earlier
+    // compute write (culls, skinning) to the mesh stage, which the vertex path's barriers name
+    // as the vertex stage.
+    void prepareMeshDraws(VkCommandBuffer commands)
+    {
+        VkMemoryBarrier2 before{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        before.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        before.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+        before.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        before.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+        VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        dependency.memoryBarrierCount = 1;
+        dependency.pMemoryBarriers = &before;
+        vkCmdPipelineBarrier2(commands, &dependency);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mMeshArgumentsPipeline);
+        pushScene(commands);
+        vkCmdDispatch(commands, 1, 1, 1);
+        VkMemoryBarrier2 after{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        after.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        after.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+        after.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        after.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT;
+        dependency.pMemoryBarriers = &after;
+        vkCmdPipelineBarrier2(commands, &dependency);
+    }
+
+    // One list's draw: a mesh-shader draw of meshDraws[meshPhase][list], or the vertex path's.
+    void drawList(VkCommandBuffer commands, uint32_t list, uint64_t arguments, uint32_t meshPhase)
+    {
+        if (mMeshShaders)
+        {
+            vkCmdDrawMeshTasksIndirectEXT(commands, mSceneCounts.buffer,
+                                          offsetof(GpuSceneCounts, meshDraws) + (meshPhase * SCENE_LISTS + list) * sizeof(GpuWorkCount), 1, sizeof(GpuWorkCount));
+        }
+        else
+        {
+            vkCmdDrawIndirect(commands, mSceneCounts.buffer, arguments + list * sizeof(GpuDrawArguments), 1, sizeof(GpuDrawArguments));
+        }
+    }
+
     bool passShadowDraw(uint32_t phase)
     {
         if (!mShadowUpdate)
@@ -5518,10 +5604,15 @@ private:
             return true; // no cascade due: every map stays as drawn, moving casters included
         }
         VkCommandBuffer commands = mRecordCommands;
+        if (mMeshShaders)
+        {
+            prepareMeshDraws(commands);
+        }
         beginShadowRendering(commands, true);
         mScenePush.phase = phase;
         pushScene(commands);
         const uint64_t arguments = phase == SHADOW_DRAW_MOVING ? offsetof(GpuSceneCounts, shadowMoving) : offsetof(GpuSceneCounts, shadow);
+        const uint32_t meshPhase = phase == SHADOW_DRAW_MOVING ? MESH_DRAWS_SHADOW_MOVING : MESH_DRAWS_SHADOW;
         // Kinds with holes, masked and blended, are alpha tested (asrShadowAlpha.glsl).
         for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
         {
@@ -5530,8 +5621,8 @@ private:
             for (uint32_t bucket = 0; bucket < CLUSTER_BUCKETS; ++bucket)
             {
                 const uint32_t list = sceneList(kind, bucket);
-                vkCmdPushConstants(commands, mScenePipelineLayout, SCENE_PUSH_STAGES, offsetof(ScenePush, list), sizeof(list), &list);
-                vkCmdDrawIndirect(commands, mSceneCounts.buffer, arguments + list * sizeof(GpuDrawArguments), 1, sizeof(GpuDrawArguments));
+                vkCmdPushConstants(commands, mScenePipelineLayout, scenePushStages(),offsetof(ScenePush, list), sizeof(list), &list);
+                drawList(commands, list, arguments, meshPhase);
             }
         }
         vkCmdEndRendering(commands);
@@ -6773,6 +6864,7 @@ private:
     VkPipelineLayout mScenePipelineLayout = VK_NULL_HANDLE;
     VkPipeline mCullPipeline = VK_NULL_HANDLE;
     VkPipeline mPyramidPipeline = VK_NULL_HANDLE;
+    VkPipeline mMeshArgumentsPipeline = VK_NULL_HANDLE; // asrMeshArgumentsC, with mesh shaders only
     VkPipeline mVisibilityPipeline = VK_NULL_HANDLE;
     VkPipeline mMaskedPipeline = VK_NULL_HANDLE;
     VkPipeline mClassifyPipeline = VK_NULL_HANDLE;

@@ -652,8 +652,17 @@ struct GpuSceneCounts
     // Vertex blocks to deform, early, late and shadow: the binding's first claim lists its
     // chosen LOD's blocks (requestSkinAs()), the skin vertex passes dispatch over them only.
     GpuWorkCount skinWork[3];
+    // Mesh-shader draws (asrSceneVisibilityMesh.glsl): each list's instanceCount as groups
+    // in rows of up to MESH_ROW, written by asrMeshArgumentsC.glsl just before the draws,
+    // for early, late, shadow and shadowMoving (MESH_DRAWS_*). A VkDrawMeshTasksIndirectCommandEXT
+    // and a MTLDispatchThreadgroupsIndirectArguments. entries excludes padding in the last row.
+    GpuWorkCount meshDraws[4][SCENE_LISTS];
 };
-static_assert(sizeof(GpuSceneCounts) == 2820 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2820 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16, "shaders read this layout");
+constexpr uint32_t MESH_DRAWS_EARLY = 0;
+constexpr uint32_t MESH_DRAWS_LATE = 1;
+constexpr uint32_t MESH_DRAWS_SHADOW = 2;
+constexpr uint32_t MESH_DRAWS_SHADOW_MOVING = 3;
 
 // One shadow view, written by the shadow fit pass. Positions are relative to the camera, as
 // scenePosition() places vertices, so a far region keeps its precision.

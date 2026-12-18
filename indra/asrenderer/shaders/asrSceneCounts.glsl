@@ -12,6 +12,10 @@ struct DrawArguments
     uint firstInstance;
 };
 
+// Large single-row mesh draws lose geometry on Metal (M4 crowd sweep).
+// 4096 columns keep even the 26-bit visibility range within 16384 rows.
+const uint MESH_ROW = 4096u;
+
 struct WorkCount
 {
     uint groups[3]; // an indirect dispatch
@@ -42,6 +46,7 @@ layout(buffer_reference, std430) buffer CountsRef
     uint shadowDrawn[2];
     uint shadowPlaced[2];
     WorkCount skinWork[3]; // early, late, shadow: see requestSkinAs()
+    WorkCount meshDraws[4 * LISTS]; // [phase * LISTS + list]: see asrMeshArgumentsC.glsl
 };
 
 // The camera in packed space. Which side of a triangle faces the camera survives any
