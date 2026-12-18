@@ -3758,7 +3758,9 @@ private:
             {
                 releaseSceneBuffer(mAuditReadback[slot], MemoryCategory::Staging);
             }
-            mAuditReadback[slot] = createSceneBuffer(bytes, MemoryCategory::Staging, "audit readback");
+            // Asked for on purpose: counted past the budget like Vulkan's growBuffer(), or a
+            // full staging budget skipped it.
+            mAuditReadback[slot] = createSceneBuffer(bytes, MemoryCategory::Staging, "audit readback", true);
         }
         return mAuditTarget && mAuditReadback[slot];
     }
