@@ -1,21 +1,19 @@
 # AyaneStorm Agent Instructions
 
-These instructions apply to the entire repository.
+These instructions apply to the entire repository. Their aim: no tokens wasted on useless tasks, no mess.
 
 ## Language and Working Style
 
 - Use English unless the user requests another language.
-- Be concise and precise. Minimize token use without sacrificing correctness or efficiency.
-- Ask the user when requirements or intent are unclear.
-- Never guess when a fact can be checked.
+- Minimal wording that carries the meaning: short, direct answers, no decoration.
+- Check facts instead of guessing; ask the user when intent is unclear.
+- Keep command output out of context unless needed: filter it to the wanted lines (`grep`, `tail`, `head`, counts) instead of printing whole builds, logs, test runs or files. Read files in ranges, not whole, unless the user asks for a whole read.
 - Do not spawn multiple agents. THIS IS REQUIRED. No getting around it.
-- Work with token efficiency in mind. Short and direct to the point answers. No language decorations. No words that are not needed. The absolute minimal wording that carries the meaning and the intent.
 
 ## Editing Rules
 
-- Make the smallest practical edits.
 - Preserve compatibility with frequent merges from the Second Life upstream repository.
-- Any edit to Firestorm-owned files (`fs*.cpp`, `fs*.h`, and `fs*.xml`) or Second-Life-owned files (`ll*.cpp`, `ll*.h`, and `ll*.xml`) MUST be kept as minimal as possible and only if strictly needed and MUST be enclosed in ownership-tag comments using this form:
+- Edits to Firestorm-owned files (`fs*.cpp`, `fs*.h`, `fs*.xml`) or Second-Life-owned files (`ll*.cpp`, `ll*.h`, `ll*.xml`) MUST be as small as possible, only when strictly needed, and enclosed in ownership-tag comments:
 
 ```cpp
 // <AS:Chanayane> explanatory comment
@@ -24,35 +22,31 @@ new code here;
 // </AS:Chanayane>
 ```
 
-- Files that we created ourselves need no tag comments. But they do need comments
 - Keep the original code commented inside the ownership tags when replacing existing code.
-- Substantial functionality must be placed in a new module instead of enlarging an existing upstream or shared module. For example, `fsexactoit` offloads functionality to avoid polluting `llpoolalpha` and `llpipeline`.
+- Files we created need no tag comments, but they do need comments. In them, do the work properly: no half measures or interim versions to be replaced later.
+- Substantial functionality goes in a new module instead of enlarging an upstream or shared module. For example, `fsexactoit` offloads functionality to avoid polluting `llpoolalpha` and `llpipeline`.
 - Author should be "chanayane@firestorm"
-- Use LF, not CRLF, for line endings.
+- Use LF, not CRLF, for line endings. Do not run line-ending or whitespace checks (`file`, `git diff --check`).
 
 ## Documentation and Research
 
 - Project documentation belongs in `/doc`.
-- When searching for documentation or researching a technical question, record the findings in a clearly named Markdown (`.md`) file under `/doc`.
-- Structure research notes with descriptive headings and searchable terms so another AI agent can find and reuse them easily.
+- When researching a technical question, record the findings in a clearly named Markdown (`.md`) file under `/doc`, with descriptive headings and searchable terms so another agent can reuse them.
 
 ## Git Safety
 
-- Destructive or mutating Git commands are absolutely FORBIDDEN. Eg: git reset, git rebase, git merge, git mv, git checkout, git commit, git stash, git push, git pull... Just use read-only Git commands.
-- Only read-only Git commands are allowed.
-
-## Git usage guidelines
-
-- Do not run routine Git validation commands such as `git status`, `git diff`, `git diff --check`, or `git log` unless their output is directly needed for the task or explicitly requested. Do not print large diffs for self-review. Use targeted file checks instead. If appropriate, run `git diff --check` only once at final handoff and only report failures.
+- Only read-only Git commands (status, diff, log, show). Anything that mutates is FORBIDDEN: reset, rebase, merge, mv, checkout, commit, stash, push, pull...
+- Run `git status`/`git log` when the task needs them (for example before suggesting a commit message). Do not print large diffs for self-review.
 
 ## Building and Testing
 
-- Do not attempt to build the project. The user performs all builds.
-- `bok` means "build OK" but NOT tested at runtime".
-- `bokt` means "build OK and tested at runtime."
+- The user builds the viewer. Never start a viewer build.
+- Standalone test programs (e.g. `asrenderer_test`) may be built and run by the agent.
+- `bok` means "build OK but NOT tested at runtime".
+- `bokt` means "build OK and tested at runtime".
 - The build script DELETES the shader cache. Do NOT ever challenge that. A stale cache is NEVER the cause of issues.
-- Do NOT edit files when I say I am building the project. Just don't. For any reason.
-- Avoid asking for a rebuild for every minimal change. Building the project takes a lot of time. The developer's time is valuable. Make it count.
+- Do NOT edit files when I say I am building the project. For any reason.
+- Batch changes per viewer build; do not ask for a rebuild for every minimal change. Builds take a long time.
 - No bumping shader version during development. It forces a build that triggers Link Time Optimization which takes a lot of time.
 
 ## Windows and WSL Paths
@@ -66,13 +60,13 @@ new code here;
 Logs can be checked at %APPDATA%\AyaneStorm_x64\logs and in particular AyaneStorm.log
 
 ## Plan mode
-When asked to make a plan, as soon as plan is approved, the agent should copy the raw plan file to the /doc folder with a meaningful name that mimic the other AyaneStorm documents. I said copy: the agent should not generate again the same plan in a new file for any reason. Generating the plan again is a waste of token. Use copy commands! DO NOT USE apply_patch! Use copy or cp whichever is available!
+
+Once a plan is approved, copy the raw plan file to `/doc` with a name matching the other AyaneStorm documents, using `cp` or `Copy-Item`. Never regenerate or re-type it (no apply_patch, no Write).
 
 ## Shaders
-Be very careful not to use reserved keywords as variable names as they will prevent compilation of the shader.
 
 Validate every shader you create or edit before handing off, with the Khronos validator at `.glslang/bin/glslang.exe`:
 - The viewer prepends the `#version` line, so validate a temporary copy (in your scratchpad, never in the repo) with `#version 410 core` prepended.
 - The copy's extension selects the stage: `.frag` for `*F.glsl`, `.vert` for `*V.glsl`.
 - Example (Git Bash): `{ echo "#version 410 core"; cat asFooF.glsl; } > "$SCRATCH/check.frag" && .glslang/bin/glslang.exe "$SCRATCH/check.frag"`
-- Fix every reported error. This checks GLSL 4.10 syntax and semantics only; driver-specific issues and link-time limits still need the user's runtime test.
+- Fix every reported error (including reserved keywords used as names). This checks GLSL 4.10 syntax and semantics only; driver-specific issues and link-time limits still need the user's runtime test.
