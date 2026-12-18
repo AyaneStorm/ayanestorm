@@ -3774,6 +3774,12 @@ private:
             return false;
         }
         const bool readFeedback = mFeedbackCollector.frame(std::chrono::steady_clock::now(), mFeedbackValue, mFeedbackEnding);
+        // A diagnostic never stops the renderer: without room for its readback, the frame goes without it.
+        if (audit && !ensureAuditTargets(slot))
+        {
+            audit = false;
+            mError.clear();
+        }
         mGraph.setSink(ResultAuditPixels, GraphAccess::CopyRead, audit);
         mGraph.setSink(ResultFeedbackReadback, GraphAccess::CopyRead, readFeedback);
         const uint64_t linearBytes = uint64_t(mSceneWidth) * mSceneHeight * 8;
@@ -3790,7 +3796,7 @@ private:
         mGraph.setSink(ResultSelectionMask, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
         mGraph.setSink(ResultSelectionTiles, GraphAccess::FragmentRead, (overlay.outlines || overlay.faceHighlights) && mSceneStore.hasSelection());
         mRecordOverlay = &overlay;
-        if (!mGraph.compile(mError) || (audit && !ensureAuditTargets(slot)))
+        if (!mGraph.compile(mError))
         {
             return false;
         }

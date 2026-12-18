@@ -6234,6 +6234,12 @@ private:
         readSceneResults(slot);
         mFrameParts.readResults = std::chrono::duration<double>(std::chrono::steady_clock::now() - readStart).count();
         const bool readFeedback = mFeedbackCollector.frame(std::chrono::steady_clock::now(), mFeedbackValue, mFeedbackEnding);
+        // A diagnostic never stops the renderer: without room for its readback, the frame goes without it.
+        if (audit && !ensureAuditTargets(slot))
+        {
+            audit = false;
+            mError.clear();
+        }
         mGraph.setSink(ResultAuditPixels, GraphAccess::CopyRead, audit);
         mGraph.setSink(ResultFeedbackReadback, GraphAccess::CopyRead, readFeedback);
         const bool readLinear = mLinearWanted &&
@@ -6247,7 +6253,7 @@ private:
         mGraph.setSink(ResultUIDepth, GraphAccess::DepthTarget, uiWorldDepth);
         mOverlay.depthCopied = uiWorldDepth;
         mRecordOverlay = &overlay;
-        if (!mGraph.compile(mError) || (audit && !ensureAuditTargets(slot)))
+        if (!mGraph.compile(mError))
         {
             return false;
         }
