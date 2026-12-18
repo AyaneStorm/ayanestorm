@@ -4585,6 +4585,18 @@ int main(int argc, char** argv)
         {
             asrtest::TestCity::sGlassAlpha = std::stof(argv[++i]);
         }
+        else if (arg == "--glass-gap" && i + 1 < argc)
+        {
+            asrtest::TestCity::sGlassGap = std::stof(argv[++i]);
+        }
+        else if (arg == "--glass-view" && i + 1 < argc)
+        {
+            asrtest::TestCity::sGlassView = std::stof(argv[++i]);
+        }
+        else if (arg == "--glass-wall-alpha" && i + 1 < argc)
+        {
+            asrtest::TestCity::sGlassWallAlpha = std::stof(argv[++i]);
+        }
         else if (arg == "--look-horizon")
         {
             sLookHorizon = true;

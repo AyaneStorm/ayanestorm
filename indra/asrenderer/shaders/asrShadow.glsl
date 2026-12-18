@@ -129,8 +129,12 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, float resolution)
             const vec2 corner = base + vec2(float(2 * x), float(2 * y));
             const vec4 stored = shadowGather(corner, layer, resolution);
             // Gather order: (low x, high y), (high x, high y), (high x, low y), (low x, low y).
-            const vec2 low = max(vec2(tentRadius) - abs(corner - 0.5 - at), vec2(0.0));
-            const vec2 high = max(vec2(tentRadius) - abs(corner + 0.5 - at), vec2(0.0));
+            // A 4-texel box with 1-texel linear edges, not a tent: at any offset it weighs each of
+            // the blended casters' 4x4 dither residues alike, so the dither averages to its alpha
+            // exactly. A tent left it as a grid of dots on walls past the screen blur's reach
+            // (glass shadows, user, 18 Dec 2026).
+            const vec2 low = clamp(vec2(2.5) - abs(corner - 0.5 - at), vec2(0.0), vec2(1.0));
+            const vec2 high = clamp(vec2(2.5) - abs(corner + 0.5 - at), vec2(0.0), vec2(1.0));
             const vec4 w = vec4(low.x * high.y, high.x * high.y, high.x * low.y, low.x * low.y);
             tent += dot(step(stored, vec4(depth)), w);
             tentTotal += dot(w, vec4(1.0));
@@ -172,16 +176,21 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, float resolution)
     }
     gShadowPath = 2u;
 
-    // The disc: 16 bilinear taps on a Vogel spiral of the edge's radius.
+    // The disc: 16 taps on a Vogel spiral of the edge's radius.
     float disc = 0.0;
     vec2 direction = vec2(cos(angle), sin(angle));
     const vec2 golden = vec2(cos(GOLDEN_ANGLE), sin(GOLDEN_ANGLE));
     for (int k = 0; k < 16; ++k)
     {
         const vec2 q = at + direction * (radius * sqrt((float(k) + 0.5) / 16.0)) - 0.5;
-        const vec2 f = q - floor(q);
-        const vec4 stored = shadowGather(floor(q) + 1.0, layer, resolution);
-        disc += dot(step(stored, vec4(depth)), vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y)));
+        // Each tap nudged, by under 2 texels, onto its own one of the 4x4 dither's 16 world
+        // residues: the 16 taps hold each once, so blended casters average to their alpha.
+        const ivec2 texelAt = ivec2(floor(q + 0.5));
+        const ivec2 want = ivec2(k & 3, k >> 2);
+        const ivec2 delta = ((want - ((texelAt + shadow.origin) & 3)) + 5) % 4 - 1; // in -1..2
+        // That texel alone: bilinear mixed residues again and brought the grain back (tested).
+        const vec4 stored = shadowGather(vec2(texelAt + delta) + 1.0, layer, resolution);
+        disc += step(stored.w, depth); // the gather's (low x, low y)
         direction = vec2(direction.x * golden.x - direction.y * golden.y, direction.x * golden.y + direction.y * golden.x);
     }
     disc *= 1.0 / 16.0;

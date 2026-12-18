@@ -718,6 +718,9 @@ public:
     float fixedTarget[3]{};
     float fixedTurn = 0.f; // --camera-turn DEGREES: the swing's half width, one swing a second
     static inline float sGlassAlpha = 0.4f; // --glass-alpha A: the --glass-test pane's colour alpha
+    static inline float sGlassGap = 1.5f;   // --glass-gap M: the --glass-test wall's distance behind the pane
+    static inline float sGlassView = 0.f;   // --glass-view M: the --glass-test camera M in front of the wall, facing it (0: beside it)
+    static inline float sGlassWallAlpha = 0.f; // --glass-wall-alpha A: the wall glass too, of this alpha (0 opaque wall)
 
     asr::SceneCamera3D camera(float seconds, uint32_t width, uint32_t height) const
     {
@@ -1429,14 +1432,30 @@ public:
         glass.texture = filled(textures, 64, [](uint32_t, uint32_t) { return 0xFFE8F0F4u; });
         glass.color[3] = sGlassAlpha;
         upright(mScene.addMaterial(glass), 0.f, 2.f, 2.f, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_BLENDED);
-        upright(mMaterials[0], -1.5f, 4.f, 3.f, 0u); // the wall behind, lit through the pane
+        if (sGlassWallAlpha > 0.f) // a glass wall: the pane's shadow on a Mac OIT receiver
+        {
+            asr::MaterialDesc wall = glass;
+            wall.color[3] = sGlassWallAlpha;
+            upright(mScene.addMaterial(wall), -sGlassGap, 4.f, 3.f, asr::INSTANCE_DOUBLE_SIDED | asr::INSTANCE_BLENDED);
+        }
+        else if (sGlassView > 0.f) // plain, so a pattern in its light shows
+        {
+            asr::MaterialDesc plain;
+            plain.texture = glass.texture;
+            upright(mScene.addMaterial(plain), -sGlassGap, 4.f, 3.f, 0u);
+        }
+        else
+            upright(mMaterials[0], -sGlassGap, 4.f, 3.f, 0u); // the wall behind, lit through the pane
 
         // Down-sun of the pane, beside the wall's edge, looking along the wall at its lit part.
-        camera[0] = base[0] - f[0] * 0.6f + s[0] * 2.6f;
-        camera[1] = base[1] - f[1] * 0.6f + s[1] * 2.6f;
+        // --glass-view M: instead, M in front of the wall's lit face, beside the pane.
+        const float front = sGlassView > 0.f ? sGlassView - sGlassGap : 0.9f - sGlassGap;
+        const float side = sGlassView > 0.f ? 0.4f * sGlassView : 2.6f;
+        camera[0] = base[0] + f[0] * front + s[0] * side;
+        camera[1] = base[1] + f[1] * front + s[1] * side;
         camera[2] = top + 1.2f;
-        camera[3] = base[0] - f[0] * 1.5f;
-        camera[4] = base[1] - f[1] * 1.5f;
+        camera[3] = base[0] - f[0] * sGlassGap;
+        camera[4] = base[1] - f[1] * sGlassGap;
         camera[5] = top + 1.f;
     }
 
