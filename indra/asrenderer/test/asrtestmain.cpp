@@ -4299,6 +4299,13 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
     if (city)
     {
         const asr::SceneStats stats = device->sceneStats();
+        // Whether the last frame ran the water pass: off when no water was seen (SCENE_SEEN_WATER).
+        bool waterRan = false;
+        for (uint32_t i = 0; i < stats.passCount; ++i)
+        {
+            waterRan = waterRan || std::strcmp(stats.passes[i].name, "water") == 0;
+        }
+        printf("water pass: %s\n", waterRan ? "ran" : "skipped");
         printf("scene: %u instances, %.1f M triangles, %llu clusters drawn early, %llu late, shadows %llu static + %llu moving, %llu retested, %llu groups, %u chunks, %llu geometries waiting\n",
                stats.instances, stats.triangles / 1e6, (unsigned long long)stats.earlyClusters, (unsigned long long)stats.lateClusters,
                (unsigned long long)stats.shadowClusters, (unsigned long long)stats.shadowMovingClusters,

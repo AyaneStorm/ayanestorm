@@ -662,8 +662,15 @@ struct GpuSceneCounts
     // for early, late, shadow and shadowMoving (MESH_DRAWS_*). A VkDrawMeshTasksIndirectCommandEXT
     // and a MTLDispatchThreadgroupsIndirectArguments. entries excludes padding in the last row.
     GpuWorkCount meshDraws[4][SCENE_LISTS];
+    // SCENE_SEEN_* bits: what the frame showed, set by the resolve (markSeen() in
+    // asrSceneResolve.glsl). The CPU reads them a frame later and skips work nothing showed.
+    uint32_t seen;
 };
-static_assert(sizeof(GpuSceneCounts) == 2820 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2824 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16, "shaders read this layout");
+static_assert(offsetof(GpuSceneCounts, seen) == 9732, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
+constexpr uint32_t SCENE_SEEN_SKY = 1u << 0;   // a pixel showed the sky
+constexpr uint32_t SCENE_SEEN_WATER = 1u << 1; // a pixel showed water: the camera above it, a surface or the horizon below it
+constexpr uint32_t SCENE_SEEN_ALL = ~0u;       // before any readback: everything runs
 constexpr uint32_t MESH_DRAWS_EARLY = 0;
 constexpr uint32_t MESH_DRAWS_LATE = 1;
 constexpr uint32_t MESH_DRAWS_SHADOW = 2;

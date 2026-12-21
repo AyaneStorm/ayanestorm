@@ -325,7 +325,8 @@ public:
             }
             mRecordSky = input.sky ? *input.sky : earthSky();
             const bool heights = input.camera && input.camera->debugView == DEBUG_VIEW_WAKE_HEIGHTS;
-            mWaterVisible = input.camera && !heights && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal);
+            mWaterVisible = input.camera && !heights && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal,
+                                                                            (mSceneSeen & SCENE_SEEN_WATER) != 0);
             setWaterVisible(mGraph, mWaterVisible, heights);
             if (!mWaterVisible)
             {
@@ -3759,7 +3760,7 @@ private:
                         mSceneFrameStats.wakeSteps = mWakeSteps[slot];
                         mSceneFrameStats.wakeMilliseconds = milliseconds;
                     }
-                    recordPassTime(mSceneFrameStats.passes[i], mTimedNames[slot][i], milliseconds, vertices);
+                    recordPassTime(mSceneFrameStats.passes, i, mTimedNames[slot][i], milliseconds, vertices);
                     ASR_PROFILE_GPU_MS(mTimedNames[slot][i], milliseconds);
                 }
             }
@@ -3805,6 +3806,7 @@ private:
             mSceneFrameStats.guardBits |= counts->guardBits;
             mSceneFrameStats.guardPixels += counts->guardPixels;
             mSceneFrameStats.guardValue = std::max(mSceneFrameStats.guardValue, counts->guardValue);
+            mSceneSeen = counts->seen;
             if (counts->dropped != 0 && mSceneFrameStats.droppedEntries == 0)
             {
                 std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
@@ -5024,6 +5026,7 @@ private:
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;
     bool mWaterVisible = false; // waterInView() this frame
+    uint32_t mSceneSeen = SCENE_SEEN_ALL; // GpuSceneCounts::seen, from the latest readback
     uint32_t mWaterFroth = NO_SKY_TEXTURE;
     uint32_t mRippleSteps = 0; // this frame's, from advanceRipples()
     uint32_t mAOLayout = 0; // SkyInput::aoLayout() its targets were made for

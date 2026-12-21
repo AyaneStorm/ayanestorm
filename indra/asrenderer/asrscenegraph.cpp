@@ -49,9 +49,19 @@ void invalidateAtmosphereTables(FrameGraph& graph, const GpuAtmosphere& atmosphe
     put(&atmosphere.mieG, 1);
     put(&atmosphere.multipleScattering, 1);
     put(&atmosphere.profiles[0][0][0], 3 * 3 * 4);
-    if (kept.made && std::memcmp(now.values, kept.values, sizeof(now.values)) == 0)
+    // A day cycle moves these a little every frame; the tables are made again only when a
+    // value has moved by more than 1/256 of itself, too little to see, not 60 times a second.
+    if (kept.made)
     {
-        return;
+        bool same = true;
+        for (size_t i = 0; same && i < std::size(now.values); ++i)
+        {
+            same = std::fabs(now.values[i] - kept.values[i]) <= std::fabs(kept.values[i]) * (1.f / 256.f);
+        }
+        if (same)
+        {
+            return;
+        }
     }
     std::memcpy(kept.values, now.values, sizeof(now.values));
     kept.made = true;

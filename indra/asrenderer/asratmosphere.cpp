@@ -303,7 +303,7 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     std::fill(std::begin(out.windRipple), std::end(out.windRipple), 0.f);
 }
 
-bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2])
+bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2], bool seen)
 {
     if (!sky.water)
     {
@@ -324,7 +324,9 @@ bool waterInView(const SkyInput& sky, const float position[3], const float viewR
     // A ray (x / focal x, y / focal y, -1) in camera space has world z r0z x / fx + r1z y / fy - r2z;
     // over the corners (x, y = +-1) its least is below.
     const float lowestRayZ = -std::abs(viewRows[0][2]) / focal[0] - std::abs(viewRows[1][2]) / focal[1] - viewRows[2][2];
-    return position[2] > lowest && lowestRayZ < 0.f;
+    // Looking down is not enough: indoors the floor hides it. The resolve tells whether last
+    // frame showed water (SCENE_SEEN_WATER); coming into view costs one frame without it.
+    return seen && position[2] > lowest && lowestRayZ < 0.f;
 }
 
 // Persistent foam only needs 20 Hz. A missed window starts with an empty

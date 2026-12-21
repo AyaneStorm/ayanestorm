@@ -473,8 +473,9 @@ void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[
 bool advanceImpacts(GpuAtmosphere& out, double time, const float camera[3], RippleClock& clock);
 
 // Whether any of the view's rays can meet water from above: the camera above the lowest
-// water and its lowest frustum ray pointing down. Else the water pass is skipped entirely.
+// water and its lowest frustum ray pointing down, and seen: an earlier frame showed water
+// (SCENE_SEEN_WATER). Else the water pass is skipped entirely.
 // viewRows, focal: SceneCamera3D's (world to camera, looking down -Z; projection scales).
-bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2]);
+bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2], bool seen);
 
 } // namespace asr

@@ -415,11 +415,24 @@ protected:
         mMemoryBudget.setBudget(workingVRAMBudget(bytes, driverUsageBytes.load(), resident, mMemoryCapBytes));
     }
 
-    // Passes vary from frame to frame, so one frame's time says little. A pass that
-    // comes or goes when the graph changes starts again from its own figure.
-    static void recordPassTime(PassTime& pass, const char* name, double milliseconds, double vertexMilliseconds)
+    // Passes vary from frame to frame, so one frame's time says little. Each figure follows
+    // its pass by name: a pass that comes and goes (sky tables) moves the others' places,
+    // and a figure keyed by place would start again from one frame each time.
+    static void recordPassTime(PassTime* passes, uint32_t index, const char* name, double milliseconds, double vertexMilliseconds)
     {
         constexpr double NEW_WEIGHT = 1.0 / 64.0;
+        if (passes[index].name != name)
+        {
+            for (uint32_t other = 0; other < MAX_TIMED_PASSES; ++other)
+            {
+                if (other != index && passes[other].name == name)
+                {
+                    std::swap(passes[index], passes[other]);
+                    break;
+                }
+            }
+        }
+        PassTime& pass = passes[index];
         if (pass.name != name)
         {
             pass.name = name;

@@ -47,6 +47,7 @@ layout(buffer_reference, std430) buffer CountsRef
     uint shadowPlaced[2];
     WorkCount skinWork[3]; // early, late, shadow: see requestSkinAs()
     WorkCount meshDraws[4 * LISTS]; // [phase * LISTS + list]: see asrMeshArgumentsC.glsl
+    uint seen; // SCENE_SEEN_* (asrscene.h): set by the resolve's markSeen()
 };
 
 // The camera in packed space. Which side of a triangle faces the camera survives any
