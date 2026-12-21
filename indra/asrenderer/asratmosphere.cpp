@@ -183,6 +183,7 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     out.aerialDistance = (drawDistance > 0.f ? drawDistance : AERIAL_DEFAULT_DISTANCE) * 0.001f;
 
     out.starBrightness = std::max(sky.starBrightness, 0.f);
+    out.starsByDay[0] = std::clamp(sky.starsByDay, 0.f, 1.f);
     out.starTwinkle = std::clamp(sky.starTwinkle, 0.f, 1.f);
     const float rotationW[3] = { sky.starTwinklePhase, std::max(sky.milkyWayIntensity, 0.f), std::max(sky.deepSkyIntensity, 0.f) };
     for (int column = 0; column < 3; ++column)

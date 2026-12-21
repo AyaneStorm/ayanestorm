@@ -123,6 +123,7 @@ layout(buffer_reference, std430) readonly buffer AtmosphereRef
     uint impactLayer;
     vec2 waterBedWind;         // GpuAtmosphere::waterBedWind
     vec4 impactCells;
+    vec4 starsByDay;           // x: the EEP's share of the stars, kept in a sunlit sky
 };
 
 // SkyStar in asratmosphere.h.

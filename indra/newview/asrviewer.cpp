@@ -269,6 +269,8 @@ void fillStars(asr::SkyInput& sky, const LLSettingsSky& current)
     const F32 sunElevation = asinf(llclamp(current.getSunDirection().mV[VZ], -1.f, 1.f)) * RAD_TO_DEG;
     const F32 night = llclamp((-6.f - sunElevation) / 6.f, 0.f, 1.f);
     sky.starBrightness = llmax(eepStars, night * night * (3.f - 2.f * night) * 32.f * ASStars::brightness());
+    // The EEP's own stars stay in a sunlit sky (a stars-by-day EEP, as in OpenGL); ours fade at dawn.
+    sky.starsByDay = sky.starBrightness > 0.f ? eepStars / sky.starBrightness : 0.f;
     sky.starTwinkle = ASStars::twinkleAmount();
     // starsV.glsl: the dome position times mod(time, 1.25), time being seconds / 2.
     sky.starTwinklePhase = radius * F32(fmod(LLFrameTimer::getElapsedSeconds() * 0.5, 1.25));

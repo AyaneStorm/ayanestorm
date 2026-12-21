@@ -229,6 +229,9 @@ struct SkyInput
     // What a star of brightness 1 shows at before tone mapping, against the frame's exposure
     // as the moon's disc: OpenGL's chain (EEP star brightness, x32, ASStarsBrightness).
     float starBrightness = 0.f;
+    // The share of starBrightness the EEP itself asks for (0 to 1): kept in a sunlit sky, as
+    // OpenGL draws an EEP's stars by day. The rest, our own night stars, fade out at dawn.
+    float starsByDay = 0.f;
     float starTwinkle = 0.f;      // 0 steady, 1 OpenGL's
     float starTwinklePhase = 0.f; // OpenGL's: the sky dome's radius times mod(seconds / 2, 1.25)
     uint32_t starTexture = NO_SKY_TEXTURE; // the sprite: EEP's bloom image
@@ -392,8 +395,9 @@ struct GpuAtmosphere
     uint32_t impactLayer; // 0 off, 1 or 2 for the latest obstacle foam grid
     float waterBedWind[2];    // the wind (cos, sin) the bed's delay was baked for
     float impactCells[4]; // current and previous grid centres in world cells
+    float starsByDay[4];  // x: SkyInput::starsByDay; yzw unused, for std430's 16 bytes
 };
-static_assert(sizeof(GpuAtmosphere) == 1632,"asrAtmosphere.glsl reads this layout");
+static_assert(sizeof(GpuAtmosphere) == 1648,"asrAtmosphere.glsl reads this layout");
 static_assert(offsetof(GpuAtmosphere, waterBedOrigin) == 1584 && offsetof(GpuAtmosphere, waterBed) == 1592 &&
               offsetof(GpuAtmosphere, impactCells) == 1616); // std430: impactCells on 16 bytes
 

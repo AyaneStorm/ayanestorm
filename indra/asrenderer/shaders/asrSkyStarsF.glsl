@@ -46,6 +46,8 @@ void main()
     const float SKY_CANDELAS = 120000.0; // a radiance of 1 in the sky's units, in cd/m2
     const vec3 behind = twilightSunSky(a, ExposureRef(view.exposure).twilightBand, vary_direction);
     const float candelas = max(dot(behind, vec3(0.2126, 0.7152, 0.0722)) * SKY_CANDELAS, 1e-9);
-    const float shown = 1.0 - smoothstep(log(STARS_LOST_FROM), log(STARS_LOST_BY), log(candelas));
+    // The EEP's own share stays whatever the sky (stars by day, as OpenGL draws them).
+    const float lost = 1.0 - smoothstep(log(STARS_LOST_FROM), log(STARS_LOST_BY), log(candelas));
+    const float shown = max(lost, AtmosphereRef(view.atmosphere).starsByDay.x);
     frag_color = vec4(min(image.rgb * image.a * vary_light * air * shown, vec3(60000.0)), 0.0);
 }

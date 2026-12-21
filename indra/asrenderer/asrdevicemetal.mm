@@ -1481,7 +1481,9 @@ private:
     uint64_t prepareStars(uint32_t slot)
     {
         const std::shared_ptr<const std::vector<SkyStar>>& stars = mRecordSky.stars;
-        mSky.starCount = stars && mRecordSky.starBrightness > 0.f ? uint32_t(stars->size()) : 0;
+        // No sky shown last frame (indoors, no window): nothing for the stars to fall on.
+        const bool skySeen = (mSceneSeen & SCENE_SEEN_SKY) != 0;
+        mSky.starCount = stars && mRecordSky.starBrightness > 0.f && skySeen ? uint32_t(stars->size()) : 0;
         if (mSky.starCount == 0)
         {
             return 0;
