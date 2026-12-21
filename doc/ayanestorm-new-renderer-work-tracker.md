@@ -4,7 +4,22 @@ One list of what is done and what is open across the December audit and handover
 
 Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H), [crowd performance](ayanestorm-new-renderer-crowd-performance.md) (C), [PBR](ayanestorm-new-renderer-pbr-correctness-and-cost.md) (P), [projector](ayanestorm-new-renderer-projector-audit.md) (J), [Mac OIT](ayanestorm-new-renderer-macoit-audit.md) (M), [work and residency](ayanestorm-new-renderer-work-and-residency.md) (W).
 
-## Sharper image, 21 Dec 2026 (items 1 to 3 written, viewer build pending)
+## Frame flags and indoor FPS, 22 Dec 2026
+
+Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-tested.
+
+- Done: log pass timings keyed by name (a pass that comes and goes reset the others).
+- Done: sky tables remade only on a visible change (1/256 of a value).
+- Done: GpuSceneCounts::seen, SCENE_SEEN_SKY and SCENE_SEEN_WATER set by the resolve, read back a frame later. Water pass (with its planar reflection) skipped when no water showed; stars skipped when no sky showed. asrenderer_test prints both passes.
+- Done: an EEP's own stars kept by day (SkyInput::starsByDay); Starley viewer-tested.
+- Open, frame flags (user list): CPU-known ones (isDay/isNight, hasSun/hasMoon true while any of the disc shows: its radius plus the horizon dip for the camera height, not elevation 0; hasClouds, hasDayCycle, isAboveWater, hasCrowd...), GPU-seen ones (hasGlow, hasPBR, isSunOccluded, isLookingAtWindow...). isIndoors gates only what a window cannot show.
+- Rule for every seen flag: a reader that can show the thing off screen (water reflection, probes, future mirrors) must mark it seen itself or the skip is off. Today probes and the water reflection draw no stars and probes no water.
+- Open, bug: the water's planar reflection reads the sun cascades at off-screen points but marks no receivers, so a moving caster's shadow (avatar on a dock seen only in the water) can be missing there. Fix: all tiles count while the planar reflection is on, or the reflection marks its own receivers.
+- Open: AO quality 3 and 4 run at full resolution (aoHalf = quality < 3, 0.95 ms). Compare full and half in asrenderer_test (hair, avatar against a far wall, grass, moving camera) before changing.
+- Open: thin dark line at the water's horizon in asrenderer_test --scene --water 2; not yet compared with a build without these changes.
+- Not done, on purpose: hiding water under terrain (only an underground camera sees it, no FPS gain).
+
+## Sharper image, 21 Dec 2026 (items 1 to 3 committed, viewer-tested, snapshots fine)
 
 - Written, uncommitted: `asrAntialias.glsl` (tone mapping, SMAA), `asrDisplay.glsl`, `asrantialias.h`, CAS in the composite, normal-map roughness (`mapVariance()`). It follows `RenderFSAAType` (FXAA also gives SMAA), `RenderFSAASamples` and `RenderCASSharpness`; `ASRendererEdgeAA` is removed. The SMAA tables are used unflipped.
 - Normal maps are never BC5 (`chooseTextureFormat()` gives it to two-channel images only), so the sampled length is usable. It counts only when the map is shrunk on screen.

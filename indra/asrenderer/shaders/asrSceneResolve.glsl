@@ -515,6 +515,25 @@ vec3 background(ivec2 pixel, Atmosphere a, vec3 direction, float pixelAngle)
     return shown; // kept inside half floats once exposed, where the lit image is written
 }
 
+// The EEP clouds over a sky seen in a reflection (the water's): background()'s cloud layer
+// without the discs and stars beyond it, which the reflection treats itself (the sun's glint).
+vec3 cloudedSky(Atmosphere a, vec3 direction, vec3 sky, float pixelAngle)
+{
+    if (a.cloudScale <= 0.0)
+    {
+        return sky;
+    }
+    const CloudHit hit = cloudHit(a, direction);
+    if (hit.fade <= 0.0)
+    {
+        return sky;
+    }
+    vec2 uvDx, uvDy;
+    cloudSteps(a, direction, pixelAngle, hit, uvDx, uvDy);
+    const CloudShape shape = cloudShape(a, hit, uvDx, uvDy, true);
+    return shape.cover > 0.0 ? cloudOver(a, direction, hit, shape, sky, sky, ExposureRef(ViewRef(push.view).exposure).skyIrradiance) : sky;
+}
+
 vec4 shadeSurface(vec3 albedo, vec3 normal, vec2 shadow)
 {
     return vec4(lightSurface(albedo, normal, shadow), 0.0);

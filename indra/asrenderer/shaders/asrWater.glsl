@@ -1329,7 +1329,8 @@ void main()
     vec3 reflected = reflect(direction, waveIbl);
     reflected.z = abs(reflected.z);
     const vec3 ambient = ambientIrradiance(reflected) * (1.0 / ATMOSPHERE_PI);
-    const vec3 sky = environmentSky(atmosphere, reflected);
+    // With the EEP clouds: a calm sea under a cloud bank showed a clear sky's gradient (user, 22 Dec 2026).
+    const vec3 sky = cloudedSky(atmosphere, reflected, environmentSky(atmosphere, reflected), 2.0 / (view.pixelSize.x * view.projection.x));
     // The probes hold no water: round their horizon they blur the sky into their dark ground,
     // which grazing water reflected as a grey band along the horizon (user, 16 Dec 2026). Near
     // the horizon the reflection is the sky's own.
