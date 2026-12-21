@@ -820,6 +820,7 @@ void main()
     vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0); // a flat normal map, glossiness kept
     vec4 specularSample = vec4(1.0);            // no specular map: white
     vec3 emission = material.emissive.rgb;
+    float textureAlpha = 1.0;                   // before the tint: legacy glow's mask
 #ifdef RESOLVE_SHADOW
     color = vec4(1.0); // the shadow pass reads no texture
 #elif RESOLVE_KIND == 2 // RESOLVE_KIND_TERRAIN
@@ -849,8 +850,9 @@ void main()
         const vec2 faceDy = uvs * bary.ddy;
         const vec2 uvDx = vec2(dot(material.uvRow0.xy, faceDx), dot(material.uvRow1.xy, faceDx));
         const vec2 uvDy = vec2(dot(material.uvRow0.xy, faceDy), dot(material.uvRow1.xy, faceDy));
-        color = tintBaseColor(sampleBits(pixel, material.texture, uv, uvDx, uvDy), material.color,
-                              (material.flags & MATERIAL_FLAG_LINEAR_COLOR) != 0u);
+        const vec4 texel = sampleBits(pixel, material.texture, uv, uvDx, uvDy);
+        textureAlpha = texel.a;
+        color = tintBaseColor(texel, material.color, (material.flags & MATERIAL_FLAG_LINEAR_COLOR) != 0u);
         if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
         {
             normalSample = sampleMap(pixel, material.maps[MATERIAL_MAP_NORMAL], faceUV, faceDx, faceDy);
@@ -961,7 +963,10 @@ void main()
         surface.glossiness = 0.0;
         surface.envIntensity = 0.0;
     }
-    vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint), emission), material.glow);
+    // As OpenGL's glow passes: emissiveF.glsl masks a legacy face's glow by its texture's alpha,
+    // pbrglowF.glsl scales a glTF face's by its brightest emission.
+    const float glow = material.glow * (surface.pbr ? max(max(emission.r, emission.g), emission.b) : textureAlpha);
+    vec4 shown = vec4(shadeLegacy(atmosphere, surface, normalize(view.camera.xyz - surfacePoint), emission), glow);
 #endif
     shown.rgb = applyAerial(atmosphere, shown.rgb, (vec2(pixel) + 0.5) * view.pixelSize.zw, distance(surfacePoint, view.camera.xyz));
     if (view.debugView == DEBUG_VIEW_NORMALS)

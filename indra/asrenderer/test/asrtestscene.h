@@ -532,6 +532,7 @@ public:
                     // dielectric with a normal map, in turn.
                     material.pbr = true;
                     material.linearColor = true;
+                    material.glow = 1.f; // with no emission it must not glow, as pbrglowF.glsl
                     switch ((i / 4) % 3)
                     {
                     case 1:

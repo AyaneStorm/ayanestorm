@@ -294,6 +294,7 @@ void main()
     // the shading below is skipped. Read only for a real fragment inside the view.
     float front = 1.0;
     bool beyond = false;
+    float pbrGlow = 0.0; // brightest emission, set where the layer is shaded
     const bool inView = !gl_HelperInvocation && all(greaterThanEqual(gl_FragCoord.xy, vec2(0.0)))
                         && all(lessThan(gl_FragCoord.xy, ViewRef(push.view).pixelSize.xy));
     if (inView && color.a > 0.0)
@@ -395,6 +396,7 @@ void main()
         {
             emission *= srgbToLinear(sampleMap(material.maps[MATERIAL_MAP_EMISSIVE], faceDx, faceDy).rgb);
         }
+        pbrGlow = max(max(emission.r, emission.g), emission.b);
         color.rgb = shadeLegacy(loadAtmosphere(ViewRef(push.view).atmosphere), surface, normalize(vary_toCamera), emission);
         if (ViewRef(push.view).debugView == DEBUG_VIEW_ALPHA_MODE)
         {
@@ -480,8 +482,9 @@ void main()
     float weight = alpha * transmission;
     // Legacy emissive vertices carry glow instead of the face tint's opacity
     // (LLFace and asMacOITEmissiveF). Texture holes and foreground layers still mask it.
-    float glowAlpha = (material.flags & MATERIAL_FLAG_PBR) != 0u ? alpha : textureAlpha;
-    macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, material.glow * glowAlpha * transmission);
+    // A glTF face's glow is scaled by its brightest emission instead (asMacOITPbrGlowF).
+    float glowScale = (material.flags & MATERIAL_FLAG_PBR) != 0u ? pbrGlow : textureAlpha;
+    macoit_target0 = vec4(max(color.rgb, vec3(0.0)) * weight, material.glow * glowScale * transmission);
     macoit_target1 = vec4(weight, macoitOpticalDepth(alpha), 0.0, 0.0);
 #ifdef MACOIT_WATER
     macoit_farColor = acrossWater ? macoit_target0 : vec4(0.0);

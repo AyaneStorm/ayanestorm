@@ -4712,6 +4712,10 @@ int main(int argc, char** argv)
         {
             sTone.edgeAA = true;
         }
+        else if (arg == "--glow" && i + 1 < argc)
+        {
+            sTone.glow = std::stof(argv[++i]); // RenderGlowStrength: the viewer's default is 0.325
+        }
         else if (arg == "--exposure" && i + 1 < argc)
         {
             sTone.exposure = std::stof(argv[++i]); // RenderExposure: lifts faint skies into view
