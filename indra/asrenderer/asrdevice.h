@@ -109,7 +109,8 @@ struct ToneInput
     uint32_t glowIterations = 2;          // pairs of horizontal and vertical passes
     bool glowHDR = false;                 // allow values above one in the blur
     float adaptation = 0.7f;              // ASRendererExposureAdaptation
-    bool edgeAA = false;                 // ASRendererEdgeAA
+    uint32_t smaa = 0;                    // 0 off, else its quality plus one (RenderFSAAType, RenderFSAASamples)
+    float sharpness = 0.f;                // RenderCASSharpness, 0 off to 1
 };
 
 // Both backends finish linear bloom before reusing its smaller levels for display-space glow.
@@ -190,7 +191,7 @@ struct FrameInput
     FrameCapture* capture = nullptr; // set: the presented image is read back; waits for the GPU
 };
 
-constexpr uint32_t MAX_TIMED_PASSES = 64; // every scene pass, audit and feedback included
+constexpr uint32_t MAX_TIMED_PASSES = 72; // every scene pass, audit and feedback included
 
 // One pass of the frame graph. On Vulkan it runs from the end of the last pass to its
 // own end, so barriers count too and the passes add up to the frame's GPU time. On Metal

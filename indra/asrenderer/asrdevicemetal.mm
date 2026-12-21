@@ -29,6 +29,7 @@
  * $/LicenseInfo$
  */
 #include "asrdevice.h"
+#include "asrantialias.h"
 #include "asrwaterfoam.h"
 #include "asrprofile.h"
 #include "asrscenegraph.h"
@@ -378,7 +379,7 @@ public:
                 // for exposure and tone mapping.
                 ScenePush offset = mScenePush;
                 offset.list = setWorldViewport(encoder);
-                offset.phase = input.tone.edgeAA ? 1u : 0u; // native composite's edge filter
+                offset.phase = compositePhase(input.tone, mAntialias.runs);
                 [encoder setFragmentBytes:&offset length:sizeof(offset) atIndex:PUSH_CONSTANT_BUFFER];
                 [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 if (mOverlay.sceneMask)
@@ -1078,6 +1079,15 @@ private:
     bool createScene(const std::string& shaderDir, std::string& error)
     {
         mWaterFroth = loadWaterFroth(mTextures, shaderDir);
+        mAntialias.tables = loadAntialiasTables(mTextures, shaderDir);
+        for (uint32_t i = 0; i < AntialiasProgramCount; ++i)
+        {
+            mAntialias.pipelines[i] = createComputePipeline(shaderDir, ANTIALIAS_SHADERS[i], error);
+            if (!mAntialias.pipelines[i])
+            {
+                return false;
+            }
+        }
         mCullPipeline = createComputePipeline(shaderDir, "asrSceneCullC", error);
         mPyramidPipeline = createComputePipeline(shaderDir, "asrScenePyramidC", error);
         mClassifyPipeline = createComputePipeline(shaderDir, "asrSceneClassifyC", error);
@@ -1836,6 +1846,97 @@ private:
         return true;
     }
 
+    // Tone mapping, SMAA and what they need (asrAntialias.glsl), as on Vulkan.
+    struct Antialias
+    {
+        id<MTLComputePipelineState> pipelines[AntialiasProgramCount]{};
+        id<MTLTexture> copy = nil; // 8-bit display values
+        id<MTLTexture> weights = nil;
+        id<MTLTexture> edges = nil;
+        uint64_t bytes = 0;
+        uint32_t tables = 0; // both lookup tables' texture slots
+        uint32_t smaa = 0;   // this frame's quality plus one, 0 off
+        bool runs = false;   // this frame's scene colour ends as display values
+    };
+    Antialias mAntialias;
+
+    void releaseAntialias()
+    {
+        // In-flight command buffers retain their textures until completion.
+        mMemoryBudget.release(MemoryCategory::RenderTargets, mAntialias.bytes);
+        mSceneTargetBytes -= mAntialias.bytes;
+        mAntialias.bytes = 0;
+        mAntialias.copy = mAntialias.weights = mAntialias.edges = nil;
+    }
+
+    // SMAA's images, while it is on.
+    bool updateAntialias(uint32_t debugView)
+    {
+        Antialias& aa = mAntialias;
+        aa.smaa = antialiasSmaa(mRecordTone, debugView, aa.tables);
+        aa.runs = antialiasRuns(mRecordTone, debugView, aa.tables);
+        if (aa.smaa == 0)
+        {
+            if (aa.copy)
+            {
+                releaseAntialias();
+            }
+            return true;
+        }
+        if (aa.copy)
+        {
+            return true;
+        }
+        constexpr MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        const uint64_t before = mSceneTargetBytes;
+        aa.copy = createTarget(MTLPixelFormatRGBA8Unorm, usage, mSceneWidth, mSceneHeight, 4, "antialiasing copy");
+        aa.weights = createTarget(MTLPixelFormatRGBA8Unorm, usage, mSceneWidth, mSceneHeight, 4, "antialiasing weights");
+        aa.edges = createTarget(MTLPixelFormatRG8Unorm, usage, mSceneWidth, mSceneHeight, 2, "antialiasing edges");
+        aa.bytes = mSceneTargetBytes - before;
+        if (!aa.copy || !aa.weights || !aa.edges)
+        {
+            releaseAntialias();
+            return false;
+        }
+        return true;
+    }
+
+    bool passAntialias()
+    {
+        const Antialias& aa = mAntialias;
+        if (!aa.runs)
+        {
+            return true;
+        }
+        id<MTLComputeCommandEncoder> encoder = beginCompute();
+        [encoder setBuffer:mArguments[mRecordSlot] offset:0 atIndex:0];
+        [encoder setTexture:mSceneColorTarget atIndex:9];
+        [encoder setTexture:mBloomTarget atIndex:19];
+        if (aa.smaa != 0)
+        {
+            [encoder setTexture:aa.copy atIndex:ANTIALIAS_BINDING_COPY];
+            [encoder setTexture:aa.weights atIndex:ANTIALIAS_BINDING_WEIGHTS];
+            [encoder setTexture:aa.edges atIndex:ANTIALIAS_BINDING_EDGES];
+            [encoder setTexture:aa.edges atIndex:ANTIALIAS_BINDING_EDGES_SAMPLED];
+        }
+        ScenePush push = mScenePush;
+        dispatchAntialias(aa.smaa, aa.tables, [&](AntialiasProgram program, uint32_t list, uint32_t phase)
+        {
+            if (program != AntialiasTone && program != AntialiasToneCopy)
+            {
+                [encoder memoryBarrierWithScope:MTLBarrierScopeTextures];
+            }
+            push.list = list;
+            push.phase = phase;
+            [encoder setComputePipelineState:aa.pipelines[program]];
+            [encoder setBytes:&push length:sizeof(push) atIndex:PUSH_CONSTANT_BUFFER];
+            [encoder dispatchThreadgroups:MTLSizeMake((mSceneWidth + 7) / 8, (mSceneHeight + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        });
+        [encoder updateFence:mSceneFence];
+        [encoder endEncoding];
+        return true;
+    }
+
     bool passMacOITResolve(bool farLayers = false)
     {
         id<MTLComputeCommandEncoder> resolve = beginCompute();
@@ -2219,6 +2320,7 @@ private:
         }
         mAOBytes = 0; // released below with the rest
         releaseMacOITWater();
+        releaseAntialias();
         mMemoryBudget.release(MemoryCategory::RenderTargets, mSceneTargetBytes);
         mSceneTargetBytes = 0;
         mSceneWidth = width;
@@ -3605,6 +3707,7 @@ private:
         });
         mGraph.setBody(PassWater, [this]() { return passWater(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
+        mGraph.setBody(PassAntialias, [this]() { return passAntialias(); });
         setSkyBodies();
         mGraph.setBody(PassReadCounts, [this]() { return passReadCounts(); });
         mGraph.setBody(PassAuditReset, [this]() { return passAuditReset(); });
@@ -3771,7 +3874,7 @@ private:
                      const OverlayInput& overlay)
     {
         readSceneResults(slot);
-        if (!ensureSceneTargets(width, height) || !ensureMacOITWater() || !ensureSunShadow())
+        if (!ensureSceneTargets(width, height) || !ensureMacOITWater() || !ensureSunShadow() || !updateAntialias(camera.debugView))
         {
             return false;
         }

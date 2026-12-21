@@ -161,6 +161,8 @@ enum ScenePass : PassId
     PassWater,         // refracts the opaque scene and the far Mac OIT layers
     PassMacOITResolve,
     PassBloom,
+    PassReadLinear,    // only when a capture asks for linear scene colour
+    PassAntialias,     // the scene colour is display values after it, with SMAA or sharpening on
     PassSelectionMask, // only while something is selected: the mask's sink is off otherwise
     PassUIDepth,       // only while the UI's world part tests depth: see asruilist.h
     PassReadCounts,
@@ -170,7 +172,6 @@ enum ScenePass : PassId
     PassAuditDraw,
     PassAuditRead,
     PassReadFeedback,
-    PassReadLinear,    // only when a capture asks for linear scene colour
     PassCount
 };
 

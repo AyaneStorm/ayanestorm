@@ -818,6 +818,7 @@ void main()
 
     vec4 color;
     vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0); // a flat normal map, glossiness kept
+    float normalVariance = 0.0;                 // what the map's filtering averaged away
     vec4 specularSample = vec4(1.0);            // no specular map: white
     vec3 emission = material.emissive.rgb;
     float textureAlpha = 1.0;                   // before the tint: legacy glow's mask
@@ -856,6 +857,7 @@ void main()
         if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
         {
             normalSample = sampleMap(pixel, material.maps[MATERIAL_MAP_NORMAL], faceUV, faceDx, faceDy);
+            normalVariance = mapVariance(material.maps[MATERIAL_MAP_NORMAL], faceDx, faceDy, normalSample.xyz * 2.0 - 1.0);
             // A built-in bump image's alpha is its height, not glossiness (bumpF.glsl ignores it).
             normalSample.a = (material.flags & MATERIAL_FLAG_BUMP_IMAGE) != 0u ? 1.0 : normalSample.a;
         }
@@ -955,7 +957,8 @@ void main()
     surface.shadow = shadow;
     surface.pbr = (material.flags & MATERIAL_FLAG_PBR) != 0u;
     surface.metallic = clamp(material.metallic * specularSample.b, 0.0, 1.0);
-    surface.roughness = clamp(material.roughness * specularSample.g, 0.0, 1.0);
+    surface.roughness = widenedRoughness(clamp(material.roughness * specularSample.g, 0.0, 1.0), normalVariance);
+    surface.normalVariance = normalVariance;
     if (surface.pbr)
     {
         gAmbientOcclusion *= specularSample.r; // ORM's authored occlusion, on the ambient only

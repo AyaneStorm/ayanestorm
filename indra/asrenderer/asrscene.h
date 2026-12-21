@@ -133,6 +133,11 @@ constexpr uint32_t GLOW_HORIZONTAL = 0x400;
 constexpr uint32_t GLOW_VERTICAL = 0x800;
 constexpr uint32_t GLOW_HDR = 0x1000;
 
+// asrSceneCompositeF.glsl's ScenePush::phase: the scene colour holds display values already
+// (asrAntialias.glsl), to sharpen by the 8 bits from COMPOSITE_SHARPNESS_SHIFT.
+constexpr uint32_t COMPOSITE_DISPLAYED = 1;
+constexpr uint32_t COMPOSITE_SHARPNESS_SHIFT = 8;
+
 constexpr uint32_t bloomLevelSize(uint32_t scene, uint32_t level)
 {
     const uint32_t divisor = 2u << level;

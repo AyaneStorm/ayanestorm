@@ -4708,9 +4708,13 @@ int main(int argc, char** argv)
             sSky.aoSlices = quality <= 0 ? 0 : quality == 1 ? 3 : quality == 9 ? 9 : 4;
             sSky.aoHalf = quality < 3;
         }
-        else if (arg == "--edge-aa")
+        else if (arg == "--smaa" && i + 1 < argc)
         {
-            sTone.edgeAA = true;
+            sTone.smaa = uint32_t(std::stoi(argv[++i])) + 1; // RenderFSAASamples: 0 low to 3 ultra
+        }
+        else if (arg == "--sharpness" && i + 1 < argc)
+        {
+            sTone.sharpness = std::stof(argv[++i]); // RenderCASSharpness: the viewer's default is 0.4
         }
         else if (arg == "--glow" && i + 1 < argc)
         {

@@ -352,6 +352,7 @@ void main()
             findLocalLights(gl_FragCoord.xy, ViewRef(push.view).camera.xyz - vary_toCamera);
         }
         vec4 normalSample = vec4(0.5, 0.5, 1.0, 1.0);
+        float normalVariance = 0.0; // what the map's filtering averaged away
         vec4 specularSample = vec4(1.0);
         if (lightless)
         {
@@ -360,6 +361,7 @@ void main()
         else if ((material.flags & MATERIAL_FLAG_NORMAL_MAP) != 0u)
         {
             normalSample = sampleMap(material.maps[MATERIAL_MAP_NORMAL], faceDx, faceDy);
+            normalVariance = mapVariance(material.maps[MATERIAL_MAP_NORMAL], faceDx, faceDy, normalSample.xyz * 2.0 - 1.0);
             normalSample.a = (material.flags & MATERIAL_FLAG_BUMP_IMAGE) != 0u ? 1.0 : normalSample.a; // a bump image's alpha is height
             normal = applyNormalMap(normal, vary_tangent.xyz, vary_tangent.w, normalSample.xyz * 2.0 - 1.0);
         }
@@ -382,7 +384,8 @@ void main()
         surface.shadow = shadow;
         surface.pbr = (material.flags & MATERIAL_FLAG_PBR) != 0u;
         surface.metallic = clamp(material.metallic * specularSample.b, 0.0, 1.0);
-        surface.roughness = clamp(material.roughness * specularSample.g, 0.0, 1.0);
+        surface.roughness = widenedRoughness(clamp(material.roughness * specularSample.g, 0.0, 1.0), normalVariance);
+        surface.normalVariance = normalVariance;
         if (surface.pbr)
         {
             gAmbientOcclusion *= specularSample.r; // ORM's authored occlusion, on the ambient only

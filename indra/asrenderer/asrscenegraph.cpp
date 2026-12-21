@@ -388,6 +388,10 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addPass("bloom", { { ResultSceneColor, ComputeRead },
                              { ResultExposure, ComputeRead },
                              { ResultBloom, ComputeWrite } });
+    // Only for a linear capture (asrenderer_test --capture-linear), while the image is still light.
+    graph.addPass("read linear", { { ResultSceneColor, CopyRead }, { ResultLinearCapture, CopyWrite } });
+    // Tone mapping and SMAA (asrAntialias.glsl). Nothing below reads the scene colour as light.
+    graph.addPass("antialias", { { ResultSceneColor, ComputeRead | ComputeWrite | Keep }, { ResultBloom, ComputeRead } });
     // The scene's selections against the final opaque depth, read as a texture, and the
     // HUD's selected entries in the HUD view. The composite pass draws outlines from it.
     graph.addPass("selection mask", { { ResultSceneData, VertexRead | FragmentRead },
@@ -422,9 +426,6 @@ void declareSceneGraph(FrameGraph& graph)
 
     // Only on the last frame of a feedback window, when its sink is on.
     graph.addPass("read feedback", { { ResultTextureFeedback, CopyRead }, { ResultFeedbackReadback, CopyWrite } });
-
-    // Only for a linear capture (asrenderer_test --capture-linear).
-    graph.addPass("read linear", { { ResultSceneColor, CopyRead }, { ResultLinearCapture, CopyWrite } });
 
     graph.setSink(ResultSceneColor, FragmentRead, true);
     graph.setSink(ResultExposure, FragmentRead, true); // the composite exposes scene colour by it

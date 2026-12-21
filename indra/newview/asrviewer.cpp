@@ -603,8 +603,12 @@ void fillSky(asr::SkyInput& sky, asr::ToneInput& tone)
     tone.glowHDR = glowHDR();
     static LLCachedControl<F32> adaptation(gSavedSettings, "ASRendererExposureAdaptation", 0.7f);
     tone.adaptation = llclamp(F32(adaptation()), 0.f, 1.f);
-    static LLCachedControl<bool> edgeAA(gSavedSettings, "ASRendererEdgeAA", false);
-    tone.edgeAA = edgeAA();
+    // OpenGL's antialiasing preferences. Its FXAA (type 1) is SMAA here too, at the same quality.
+    static LLCachedControl<U32> antialiasing(gSavedSettings, "RenderFSAAType", 0U);
+    static LLCachedControl<U32> antialiasingQuality(gSavedSettings, "RenderFSAASamples", 0U);
+    static LLCachedControl<F32> sharpness(gSavedSettings, "RenderCASSharpness", 0.4f);
+    tone.smaa = antialiasing() > 0 ? llmin(U32(antialiasingQuality()), 3U) + 1 : 0;
+    tone.sharpness = llclamp(F32(sharpness()), 0.f, 1.f);
 
     const LLSettingsSky::ptr_t current = LLEnvironment::instance().getCurrentSky(); // inside worldReady()
     if (!current)

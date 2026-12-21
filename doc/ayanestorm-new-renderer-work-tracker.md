@@ -4,6 +4,34 @@ One list of what is done and what is open across the December audit and handover
 
 Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H), [crowd performance](ayanestorm-new-renderer-crowd-performance.md) (C), [PBR](ayanestorm-new-renderer-pbr-correctness-and-cost.md) (P), [projector](ayanestorm-new-renderer-projector-audit.md) (J), [Mac OIT](ayanestorm-new-renderer-macoit-audit.md) (M), [work and residency](ayanestorm-new-renderer-work-and-residency.md) (W).
 
+## Sharper image, 21 Dec 2026 (items 1 to 3 written, viewer build pending)
+
+- Written, uncommitted: `asrAntialias.glsl` (tone mapping, SMAA), `asrDisplay.glsl`, `asrantialias.h`, CAS in the composite, normal-map roughness (`mapVariance()`). It follows `RenderFSAAType` (FXAA also gives SMAA), `RenderFSAASamples` and `RenderCASSharpness`; `ASRendererEdgeAA` is removed. The SMAA tables are used unflipped.
+- Normal maps are never BC5 (`chooseTextureFormat()` gives it to two-channel images only), so the sampled length is usable. It counts only when the map is shrunk on screen.
+- `asrenderer_test --smaa 0..3 --sharpness 0..1`, 1280x720, Windows and Mac: self-test passed, no validation errors. Antialias pass: 3080 Ti 0.09 ms with SMAA high, 0.02 ms with CAS only; M4 0.56 ms and 0.13 ms. The composite's own CAS cost is not in that timer.
+- Not tested: snapshot tile seams, the roughness change on its own before and after, the viewer.
+- `shaders/asrEdgeAA.glsl` is unused: the user deletes it.
+- Upscaling (user asked 21 Dec): neither FSR nor MetalFX is used. With the Mac render scale, consider MetalFX's spatial scaler; its input would be this pass's output.
+
+The agreed plan:
+
+User: the new renderer looks softer than OpenGL. Read in the code, not measured: OpenGL ends with CAS (`RenderCASSharpness`, user 0.4) and the user has SMAA on (`RenderFSAAType` 2, `RenderFSAASamples` 2); we have neither. `ASRendererEdgeAA` is off by default and made no visible difference. Source study: [RaySynapse](ayanestorm-new-renderer-raysynapse-study.md).
+
+One viewer build, Vulkan and Metal together, in this order:
+
+1. **Antialiasing pass** after `PassBloom`, compute, its own GPU timer. Phases: tone map (what `asrSceneCompositeF.glsl` does now: bloom, `displayColor()`, glow) into an rgba8 image; SMAA edges (rg8); SMAA weights (rgba8); neighbourhood blend back into the scene colour image, now display values. With SMAA off but CAS on, tone map in place. With both off, the composite works as today and the pass does nothing. The three images (10 bytes a pixel) exist only while SMAA is on.
+2. **CAS in the composite fragment**, reading the scene colour image. Port of `CASF.glsl` (`CAS_BETTER_DIAGONALS`, `CAS_SLOW`, sharpen only). CAS works in linear light and encodes after, so decode what it reads.
+3. **Roughness from lost normal-map detail** in the resolve and Mac OIT: Toksvig from the sampled normal's length, as `asrWater.glsl` does, for legacy glossiness and PBR roughness. Check BC5 maps first: a rebuilt z always has length 1, so the lost length must come from elsewhere (RaySynapse averages 4 samples).
+
+Pointers:
+- SMAA source: `class1/deferred/SMAA.glsl`; OpenGL's 4 presets follow `RenderFSAASamples`. Tables `newview/SMAAAreaTex.h` (160x560 RG8) and `SMAASearchTex.h` (64x16 R8). OpenGL flips their rows because its y goes up: check ours. Load them like `asrwaterfoam.h` loads the froth (bindless slot, linear clamp sampler, no mips).
+- New set 1 bindings start at 31: raise `SCENE_IMAGE_BINDINGS` (asrdevicevulkan.cpp:83) and `SCENE_SET_IMAGES` (tools/asrspirv2msl.cpp:39) together; views in `writeSceneDescriptors()`; targets in `recreateScreenTargets()` and Metal's equivalent.
+- Graph: `declareSceneGraph()` in asrscenegraph.cpp, sinks near line 429. `PassReadLinear` must copy the scene colour before the antialiasing pass overwrites it. Check nothing later or next frame reads it as light.
+- Inputs: `ToneInput` (asrdevice.h), filled in `fillSky()` (asrviewer.cpp:575). Replace `edgeAA` and remove `asrEdgeAA.glsl`. Debug colour views skip all of it.
+- Test: `asrenderer_test` options for SMAA preset and sharpness; screenshots on/off, `--validate`, GPU ms on Windows and Mac; snapshot tile seams.
+
+Then: PBR energy (sun, probes) and coloured AO; test the shadow receiver plane before changing it. Four-sample geometry AA only if SMAA is not enough. Temporal upscaling: optional, off by default, mainly for the Mac, only if the simple render scale is not good enough. Frame generation and skipped effects stay banned.
+
 ## Glow much too strong at VIBE, 21 Dec 2026
 
 - Report: white and cyan clipped blobs over floor and rocks. The log has no shader or GPU error; glow settings are the defaults.

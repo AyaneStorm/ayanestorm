@@ -29,6 +29,7 @@
  * $/LicenseInfo$
  */
 #include "asrdevice.h"
+#include "asrantialias.h"
 #include "asrwaterfoam.h"
 #include "asrprofile.h"
 #include "asrscenegraph.h"
@@ -80,19 +81,19 @@ constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 31; // set 1, see createScene(); 30: the ripple grid
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 35; // set 1, see createScene(); 30: the ripple grid, 31 to 34: SMAA's (asrantialias.h)
 constexpr uint32_t SCENE_BINDING_REFRACTION = 29; // asrWater.glsl's refractionImage; 28 writes it
 constexpr uint32_t SCENE_BINDING_PROBES = 24; // asrProbeLighting.glsl's probeAtlas; 23 writes it
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 8; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
 constexpr uint32_t SKY_FIRST_SAMPLED_BINDING = 15; // the sky's tables read through samplers: 15 to 18
-constexpr uint32_t SCENE_SAMPLED_BINDINGS = 9; // the depth, the sky's four tables, the sun's shadow and its cache, the probes, the refraction
+constexpr uint32_t SCENE_SAMPLED_BINDINGS = 10; // the depth, the sky's four tables, the sun's shadow and its cache, the probes, the refraction, SMAA's edges
 
 // Set 1's sampled images: the depth, the sky's tables, the sun's shadow and its cache. The rest are storage images.
 bool sceneBindingSampled(uint32_t binding)
 {
     return binding == 3 || binding == SCENE_BINDING_SHADOW_CACHE || binding == SCENE_BINDING_SUN_SHADOW || binding == SCENE_BINDING_PROBES ||
-           binding == SCENE_BINDING_REFRACTION ||
+           binding == SCENE_BINDING_REFRACTION || binding == ANTIALIAS_BINDING_EDGES_SAMPLED ||
            (binding >= SKY_FIRST_SAMPLED_BINDING && binding < SKY_FIRST_SAMPLED_BINDING + 4);
 }
 
@@ -1556,6 +1557,7 @@ private:
     bool createScene(std::string& error)
     {
         mWaterFroth = loadWaterFroth(mTextures, mOptions.shaderDir);
+        mAntialias.tables = loadAntialiasTables(mTextures, mOptions.shaderDir);
         // Visibility, the contact mask, the selection tiles (2), then depth, which the pyramid reads, then Mac OIT's
         // moments, tail depth, colour and weights, the lit image and the scene colour, the
         // selection mask, then the sky's tables written (11 to 14) and read (15 to 18), then
@@ -1573,7 +1575,8 @@ private:
         layout.pBindings = bindings;
 
         // Far resolves reuse bindings 6, 7 and 9. Update only a completed slot's set.
-        constexpr uint32_t setsNeeded = 1 + FRAMES_IN_FLIGHT;
+        // SMAA's sets are a slot's own too: its images come and go with the setting.
+        constexpr uint32_t setsNeeded = 1 + 2 * FRAMES_IN_FLIGHT;
         const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, setsNeeded * (SCENE_IMAGE_BINDINGS - SCENE_SAMPLED_BINDINGS) },
                                                 { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, setsNeeded * SCENE_SAMPLED_BINDINGS } };
         VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
@@ -1611,6 +1614,22 @@ private:
             if (vkAllocateDescriptorSets(mDevice, &set, &farSet) != VK_SUCCESS)
             {
                 error = "cannot allocate Mac OIT far descriptors";
+                return false;
+            }
+        }
+        for (auto& smaaSet : mAntialias.sets)
+        {
+            if (vkAllocateDescriptorSets(mDevice, &set, &smaaSet) != VK_SUCCESS)
+            {
+                error = "cannot allocate antialiasing descriptors";
+                return false;
+            }
+        }
+        for (uint32_t i = 0; i < AntialiasProgramCount; ++i)
+        {
+            mAntialias.pipelines[i] = createComputePipeline(ANTIALIAS_SHADERS[i], error);
+            if (mAntialias.pipelines[i] == VK_NULL_HANDLE)
+            {
                 return false;
             }
         }
@@ -2242,6 +2261,7 @@ private:
         }
         destroyBufferObject(mPlanarWork, MemoryCategory::RenderTargets);
         destroyTarget(mBloomImage);
+        destroyAntialiasTargets();
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
         destroyMacOITTargets();
@@ -2643,6 +2663,10 @@ private:
         uint32_t count = 0;
         for (uint32_t i = 0; i < SCENE_IMAGE_BINDINGS; ++i)
         {
+            if (i >= ANTIALIAS_BINDING_COPY)
+            {
+                continue; // in SMAA's own sets: updateAntialias()
+            }
             if (farSet && i != 6 && i != 7 && i != 9)
             {
                 continue; // only the three storage images of asrSceneMacOITResolveC
@@ -3606,6 +3630,133 @@ private:
         return true;
     }
 
+    // Tone mapping, SMAA and what they need (asrAntialias.glsl).
+    struct Antialias
+    {
+        VkPipeline pipelines[AntialiasProgramCount]{};
+        VkDescriptorSet sets[FRAMES_IN_FLIGHT]{};
+        bool bound[FRAMES_IN_FLIGHT]{};
+        TargetImage copy;    // 8-bit display values
+        TargetImage weights;
+        TargetImage edges;
+        uint64_t lastFrame = 0; // that used them
+        uint32_t tables = 0;    // both lookup tables' texture slots
+        uint32_t smaa = 0;      // this frame's quality plus one, 0 off
+        bool runs = false;      // this frame's scene colour ends as display values
+    };
+    Antialias mAntialias;
+
+    void destroyAntialiasTargets()
+    {
+        destroyTarget(mAntialias.copy);
+        destroyTarget(mAntialias.weights);
+        destroyTarget(mAntialias.edges);
+    }
+
+    // Before the frame is recorded: SMAA's images while it is on, and this slot's set.
+    bool updateAntialias(uint32_t slot, uint32_t debugView)
+    {
+        Antialias& aa = mAntialias;
+        aa.smaa = antialiasSmaa(mRecordTone, debugView, aa.tables);
+        aa.runs = antialiasRuns(mRecordTone, debugView, aa.tables);
+        if (aa.smaa == 0)
+        {
+            if (aa.copy.image && mFrame >= aa.lastFrame + FRAMES_IN_FLIGHT)
+            {
+                destroyAntialiasTargets(); // no frame in flight reads them
+            }
+            return true;
+        }
+        if (!aa.copy.image)
+        {
+            if (!createTarget(aa.copy, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "antialiasing copy") ||
+                !createTarget(aa.weights, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 4, "antialiasing weights") ||
+                !createTarget(aa.edges, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 2, "antialiasing edges"))
+            {
+                destroyAntialiasTargets();
+                return false;
+            }
+            std::fill_n(aa.bound, FRAMES_IN_FLIGHT, false);
+        }
+        aa.lastFrame = mFrame;
+        if (!aa.bound[slot])
+        {
+            const std::pair<uint32_t, VkImageView> views[] = { { 9, mSceneColorImage.view },
+                                                               { 19, mBloomImage.view },
+                                                               { ANTIALIAS_BINDING_COPY, aa.copy.view },
+                                                               { ANTIALIAS_BINDING_WEIGHTS, aa.weights.view },
+                                                               { ANTIALIAS_BINDING_EDGES, aa.edges.view },
+                                                               { ANTIALIAS_BINDING_EDGES_SAMPLED, aa.edges.view } };
+            VkDescriptorImageInfo images[std::size(views)]{};
+            VkWriteDescriptorSet writes[std::size(views)]{};
+            for (uint32_t i = 0; i < std::size(views); ++i)
+            {
+                images[i].imageView = views[i].second;
+                images[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[i].dstSet = aa.sets[slot];
+                writes[i].dstBinding = views[i].first;
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = sceneBindingSampled(views[i].first) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                writes[i].pImageInfo = &images[i];
+            }
+            vkUpdateDescriptorSets(mDevice, uint32_t(std::size(views)), writes, 0, nullptr);
+            aa.bound[slot] = true;
+        }
+        return true;
+    }
+
+    bool passAntialias()
+    {
+        Antialias& aa = mAntialias;
+        if (!aa.runs)
+        {
+            return true;
+        }
+        VkCommandBuffer commands = mRecordCommands;
+        if (aa.smaa != 0)
+        {
+            // Written whole every frame: what the last one left is dropped.
+            VkImageMemoryBarrier2 barriers[3]{};
+            const VkImage images[3] = { aa.copy.image, aa.weights.image, aa.edges.image };
+            for (uint32_t i = 0; i < 3; ++i)
+            {
+                barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                barriers[i].srcStageMask = barriers[i].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                barriers[i].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                barriers[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                barriers[i].srcQueueFamilyIndex = barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barriers[i].image = images[i];
+                barriers[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            }
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.imageMemoryBarrierCount = 3;
+            dependency.pImageMemoryBarriers = barriers;
+            vkCmdPipelineBarrier2(commands, &dependency);
+        }
+        const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], aa.smaa != 0 ? aa.sets[mRecordSlot] : mSceneSet };
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        const uint32_t list = mScenePush.list;
+        const uint32_t phase = mScenePush.phase;
+        dispatchAntialias(aa.smaa, aa.tables, [&](AntialiasProgram program, uint32_t pushList, uint32_t pushPhase)
+        {
+            if (program != AntialiasTone && program != AntialiasToneCopy)
+            {
+                memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                              VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, aa.pipelines[program]);
+            mScenePush.list = pushList;
+            mScenePush.phase = pushPhase;
+            pushScene(commands);
+            vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
+        });
+        mScenePush.list = list;
+        mScenePush.phase = phase;
+        return true;
+    }
+
     void setMacOITBodies()
     {
         mGraph.setBody(PassMacOITKeys, [this]() { return passMacOITKeys(); });
@@ -3680,6 +3831,12 @@ private:
         }
         destroyBufferObject(mPlanarWork, MemoryCategory::RenderTargets);
         destroyTarget(mBloomImage);
+        destroyAntialiasTargets();
+        for (VkPipeline& pipeline : mAntialias.pipelines)
+        {
+            vkDestroyPipeline(mDevice, pipeline, nullptr);
+            pipeline = VK_NULL_HANDLE;
+        }
         destroyTarget(mSelectionMask);
         destroyTarget(mSelectionTiles);
         destroyTarget(mUIDepth);
@@ -6085,6 +6242,7 @@ private:
         });
         mGraph.setBody(PassWater, [this]() { return passWater(); });
         mGraph.setBody(PassBloom, [this]() { return passBloom(); });
+        mGraph.setBody(PassAntialias, [this]() { return passAntialias(); });
         mGraph.setBody(PassReadCounts, [this]() { return passReadCounts(); });
         mGraph.setBody(PassAuditReset, [this]() { return passAuditReset(); });
         mGraph.setBody(PassAuditCull, [this]() { return passCull(CULL_AUDIT); });
@@ -6511,6 +6669,10 @@ private:
             return false;
         }
         mRecordTone = input.tone;
+        if (input.camera && !updateAntialias(slot, input.camera->debugView))
+        {
+            return false;
+        }
         if (input.camera && !recordScene(commands, slot, *input.camera, input.audit, input.overlay, uiWorldDepth))
         {
             return false;
@@ -6543,7 +6705,7 @@ private:
             setWorldViewport(commands);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mCompositePipeline);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mScenePipelineLayout, 1, 1, &mSceneSet, 0, nullptr);
-            mScenePush.phase = input.tone.edgeAA ? 1u : 0u; // native composite's edge filter
+            mScenePush.phase = compositePhase(input.tone, mAntialias.runs);
             pushScene(commands);
             vkCmdDraw(commands, 3, 1, 0, 0);
             vkCmdSetViewport(commands, 0, 1, &viewport);

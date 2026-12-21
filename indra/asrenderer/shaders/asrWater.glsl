@@ -1396,6 +1396,7 @@ void main()
     s.normal = normalize(wavef);
     s.specular = vec3(0.0);
     s.glossiness = 0.0;
+    s.normalVariance = 0.0;
     s.envIntensity = 0.0;
     s.emissive = 0.0;
     s.shadow = shadow;

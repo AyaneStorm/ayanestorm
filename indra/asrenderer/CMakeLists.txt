@@ -15,7 +15,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(ASR_THIRD_PARTY ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 set(ASR_SHADER_OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-configure_file(shaders/asrFroth.rgba ${ASR_SHADER_OUTPUT_DIR}/asrFroth.rgba COPYONLY)
+foreach(table asrFroth.rgba asrSmaaArea.rg asrSmaaSearch.r)
+    configure_file(shaders/${table} ${ASR_SHADER_OUTPUT_DIR}/${table} COPYONLY)
+endforeach()
 
 # --- Portable code, built on every platform. ---------------------------------
 find_package(Threads REQUIRED)
@@ -154,6 +156,13 @@ foreach(shader asrMeshArgumentsC asrSceneVisibilityM asrSceneMaskedM asrShadowM 
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCounts.glsl)
 endforeach()
+# Antialiasing: one source, a program per step (asrantialias.h).
+set(ASR_ANTIALIAS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrAntialias.glsl)
+asr_add_shader(${ASR_ANTIALIAS_SOURCE} ASR_SHADER_OUTPUTS asrAntialiasToneC AA_TONE)
+asr_add_shader(${ASR_ANTIALIAS_SOURCE} ASR_SHADER_OUTPUTS asrAntialiasToneCopyC AA_TONE AA_COPY)
+asr_add_shader(${ASR_ANTIALIAS_SOURCE} ASR_SHADER_OUTPUTS asrAntialiasEdgesC AA_EDGES)
+asr_add_shader(${ASR_ANTIALIAS_SOURCE} ASR_SHADER_OUTPUTS asrAntialiasWeightsC AA_WEIGHTS)
+asr_add_shader(${ASR_ANTIALIAS_SOURCE} ASR_SHADER_OUTPUTS asrAntialiasBlendC AA_BLEND)
 # The contact shadow pass's two programs share its work list; the resolve, its range.
 foreach(shader asrContactSetupC asrContactShadowsC asrWaterC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
@@ -245,12 +254,15 @@ foreach(shader asrShadowMaskedF)
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrShadowAlpha.glsl)
 endforeach()
 # Bloom's atlas layout and filtered reads.
-foreach(shader asrSceneBloomC asrSceneCompositeF)
+foreach(shader asrSceneBloomC asrSceneCompositeF asrAntialiasToneC asrAntialiasToneCopyC)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrBloom.glsl)
 endforeach()
-add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/asrSceneCompositeF.spv APPEND
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrEdgeAA.glsl)
+# Light to display values, by the antialiasing pass or else the composite.
+foreach(shader asrSceneCompositeF asrAntialiasToneC asrAntialiasToneCopyC)
+    add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrDisplay.glsl)
+endforeach()
 add_custom_target(asrenderer_shaders ALL DEPENDS ${ASR_SHADER_OUTPUTS})
 
 # --- Standalone test program: its builds never link the viewer. It is left out

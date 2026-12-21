@@ -30,7 +30,31 @@ struct LegacySurface
     bool pbr;       // glTF metallic-roughness: specular and glossiness unused (audit M1)
     float metallic;
     float roughness; // perceptual, 0 to 1
+    float normalVariance; // mapVariance(): legacy highlights and reflections widen by it
 };
+
+// How far a filtered normal map's texels disagree inside the pixel: averaged normals come out
+// shorter (Toksvig, "Mipmapping Normal Maps", 2005). Normal maps keep all three channels
+// (chooseTextureFormat() gives BC5 to two-channel images only), so the length is there to read.
+// Nothing for a map seen from close by, where a short normal is its author's or compression's.
+float mapVariance(MaterialMap map, vec2 faceDx, vec2 faceDy, vec3 mapped)
+{
+    const vec2 size = vec2(textureSize(sampler2D(textures[nonuniformEXT(map.texture & 0xFFFFFu)], samplers[0]), 0));
+    const vec2 stepX = vec2(dot(map.uvRow0.xy, faceDx), dot(map.uvRow1.xy, faceDx)) * size;
+    const vec2 stepY = vec2(dot(map.uvRow0.xy, faceDy), dot(map.uvRow1.xy, faceDy)) * size;
+    const float texels = sqrt(max(dot(stepX, stepX), dot(stepY, stepY)));
+    const float filtered = clamp(texels - 1.0, 0.0, 1.0); // from one texel a pixel to two
+    const float kept = clamp(length(mapped), 0.1, 1.0);
+    return filtered * max((1.0 - kept) / kept - 0.005, 0.0); // 8-bit rounding alone shortens by that
+}
+
+// A GGX surface's perceptual roughness, widened by it: alpha squared grows by twice the
+// variance, as Toksvig's exponent does.
+float widenedRoughness(float roughness, float normalVariance)
+{
+    const float alpha = roughness * roughness;
+    return sqrt(sqrt(min(alpha * alpha + 2.0 * normalVariance, 1.0)));
+}
 
 // A surface's diffuse albedo, linear: a metal has none.
 vec3 surfaceAlbedo(LegacySurface s)
@@ -83,9 +107,11 @@ vec3 pbrEnvironmentBrdf(LegacySurface s, float nv)
 }
 
 // OpenGL's lightFunc table (LLPipeline::createLUTBuffers()), computed in place.
-float legacyBlinnPhong(float nh, float glossiness)
+// The normals the pixel averages widen it (Toksvig 2005).
+float legacyBlinnPhong(float nh, float glossiness, float normalVariance)
 {
-    const float n = glossiness * glossiness * LEGACY_SPECULAR_EXPONENT;
+    const float authored = glossiness * glossiness * LEGACY_SPECULAR_EXPONENT;
+    const float n = authored / (1.0 + authored * normalVariance);
     return pow(nh, n) * ((n + 2.0) * (n + 4.0)) / (8.0 * ATMOSPHERE_PI * (exp2(-n * 0.5) + n));
 }
 
@@ -104,7 +130,7 @@ vec3 legacyHighlight(LegacySurface s, vec3 toCamera, vec3 lightDirection, vec3 l
     const float lit = min(nl * 6.0, 1.0);
     const float fresnel = pow(1.0 - vh, 5.0) * 0.4 + 0.5;
     const float shadowing = max(0.0, min(2.0 * nh * nv / vh, 2.0 * nh * nl / vh));
-    const float scale = fresnel * legacyBlinnPhong(nh, s.glossiness) * shadowing / (nh * nl);
+    const float scale = fresnel * legacyBlinnPhong(nh, s.glossiness, s.normalVariance) * shadowing / (nh * nl);
     // OpenGL: lit * scol * sunlight * spec, its sunlight being our irradiance over pi.
     return lit * scale * light * (1.0 / ATMOSPHERE_PI) * s.specular;
 }
@@ -142,6 +168,7 @@ vec3 lightSurface(vec3 srgbColor, vec3 normal, vec2 shadow)
     s.pbr = false;
     s.metallic = 0.0;
     s.roughness = 1.0;
+    s.normalVariance = 0.0;
     lit += localLights(s, vec3(0.0, 0.0, 1.0), false);
 #endif
     return lit;
@@ -193,7 +220,9 @@ vec3 shadeLegacy(Atmosphere a, LegacySurface s, vec3 toCamera, vec3 emission)
         {
             // applyGlossEnv(): the glossy environment, its fake energy conservation measured on
             // the exposed colour, as OpenGL's colours are near display values.
-            vec3 glossy = probeReflection(reflected, s.glossiness, mix(ambient, sky, s.glossiness));
+            // Averaged normals blur it; its strength stays the authored glossiness's.
+            const float smoothness = s.normalVariance > 0.0 ? 1.0 - widenedRoughness(1.0 - s.glossiness, s.normalVariance) : s.glossiness;
+            vec3 glossy = probeReflection(reflected, smoothness, mix(ambient, sky, smoothness));
             // Specular occlusion (Lagarde 2014): a blurred reflection dims as the ambient does, a
             // sharp one hardly. The sharp environment below never: already half as bright.
             const float facing = clamp(dot(toCamera, s.normal), 0.0, 1.0);
