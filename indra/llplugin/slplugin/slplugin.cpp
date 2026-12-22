@@ -41,6 +41,13 @@
 #include <fstream>
 using namespace std;
 
+// <AS:Chanayane> for timeBeginPeriod()
+#if LL_WINDOWS
+    #include "llwin32headers.h"
+    #include <mmsystem.h>
+    #pragma comment(lib, "winmm.lib")
+#endif
+// </AS:Chanayane>
 
 #if LL_DARWIN
     #include "slplugin-objc.h"
@@ -189,6 +196,13 @@ int main(int argc, char **argv)
     cocoa_interface.setupCocoa();
     cocoa_interface.createAutoReleasePool();
 #endif //LL_DARWIN
+
+    // <AS:Chanayane> Windows sleeps in 15.6 ms steps by default, so the main loop's 20 ms took 31:
+    // web pages painted in uneven bursts. The period ends with the process.
+#if LL_WINDOWS
+    timeBeginPeriod(1);
+#endif
+    // </AS:Chanayane>
 
     LLPluginProcessChild *plugin = new LLPluginProcessChild();
 

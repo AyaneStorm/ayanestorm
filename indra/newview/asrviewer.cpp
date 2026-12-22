@@ -1257,6 +1257,14 @@ void ASRViewer::publishFrame(LLWindow* window)
     static LLCachedControl<bool> limit_framerate(gSavedSettings, "FSLimitFramerate", false);
     static LLCachedControl<U32> max_fps(gSavedSettings, "FramePerSecondLimit", 0);
     state.maxFramesPerSecond = limit_framerate() ? F32(max_fps()) : 0.f;
+    // The user's limit is for the world: OpenGL ignores it before login too. The login page
+    // animates at 30 Hz on its own clock, so a limit near 30 repeats and drops its frames. Not
+    // unlimited: near-empty frames would take GPU time from the page. Twice the UI's 60 Hz.
+    constexpr F32 LOGIN_MIN_FPS_LIMIT = 120.f;
+    if (state.maxFramesPerSecond > 0.f && LLStartUp::getStartupState() < STATE_STARTED)
+    {
+        state.maxFramesPerSecond = llmax(state.maxFramesPerSecond, LOGIN_MIN_FPS_LIMIT);
+    }
     static LLCachedControl<S32> shadowDetail(gSavedSettings, "RenderShadowDetail", 2);
     static LLCachedControl<F32> shadowScale(gSavedSettings, "RenderShadowResolutionScale", 1.f);
     state.shadow.detail = U32(llmax(S32(shadowDetail()), 0));
@@ -1326,7 +1334,10 @@ bool ASRViewer::beginUI()
     static LLCachedControl<U32> ui_hz(gSavedSettings, "ASRendererUIHz", 60);
     // A list of the wrong size leaves part of the window black, so it does not wait.
     const bool resized = sWidth != sUIWidth || sHeight != sUIHeight;
-    if (ASR::active() && ui_hz() != 0 && !resized)
+    // Before login the UI is all there is to draw, and the login page animates on its own
+    // clock: a second clock here would show its frames unevenly. As OpenGL, every loop.
+    const bool loggedIn = LLStartUp::getStartupState() >= STATE_STARTED;
+    if (ASR::active() && ui_hz() != 0 && !resized && loggedIn)
     {
         const Clock::time_point now = Clock::now();
         if (now < sNextUI)

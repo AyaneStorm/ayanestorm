@@ -846,7 +846,11 @@ void LLPluginClassMedia::setPriority(EPriority priority)
                 mSleepTime = 1.0f / 50.0f;
             break;
             case PRIORITY_HIGH:
-                mSleepTime = 1.0f / 100.0f;
+                // <AS:Chanayane> A web page paints only when its plugin wakes: at 100Hz a 30 FPS
+                // animation shows uneven frames. 2 ms measured smooth, at no more CPU.
+                // mSleepTime = 1.0f / 100.0f;
+                mSleepTime = 1.0f / 500.0f;
+                // </AS:Chanayane>
             break;
         }
 

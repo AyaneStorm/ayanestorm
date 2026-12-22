@@ -742,7 +742,10 @@ void LLViewerMedia::updateMedia(void *dummy_arg)
             }
             else if(pimpl->getUsedInUI())
             {
-                new_priority = LLPluginClassMedia::PRIORITY_NORMAL;
+                // <AS:Chanayane> Pages in the UI, such as the login page, animate smoothly without a click in them
+                // new_priority = LLPluginClassMedia::PRIORITY_NORMAL;
+                new_priority = LLPluginClassMedia::PRIORITY_HIGH;
+                // </AS:Chanayane>
                 impl_count_interest_normal++;
             }
             else if(pimpl->isParcelMedia())
