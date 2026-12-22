@@ -4,6 +4,15 @@ One list of what is done and what is open across the December audit and handover
 
 Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H), [crowd performance](ayanestorm-new-renderer-crowd-performance.md) (C), [PBR](ayanestorm-new-renderer-pbr-correctness-and-cost.md) (P), [projector](ayanestorm-new-renderer-projector-audit.md) (J), [Mac OIT](ayanestorm-new-renderer-macoit-audit.md) (M), [work and residency](ayanestorm-new-renderer-work-and-residency.md) (W).
 
+## Picking worn mesh, selection outlines, 22 Dec 2026
+
+- Done, viewer-tested ("seems fixed"): alt-click near an avatar's edge took the background. The camera tool picked with `pick_rigged` false (stock behaviour), so only the avatar's collision shapes counted. Now true, with the focus on the clicked point for worn rigged mesh (lltoolfocus.cpp).
+- Done, built (right-click not tested on its own): rigged picks (right-click too) tested triangles through an octree kept from an earlier pose. `LLRiggedVolume` is now unique: no octree, tested triangle by triangle (llvovolume.cpp).
+- Done, built (not tested on its own): rigged children of worn linksets are picked (llvoavatar.cpp); only roots were.
+- These three also apply in OpenGL mode. GPU picking ([design](ayanestorm-new-renderer-picking.md)) is still not started in code.
+- No outline on right-click: not a code regression. The user stood inside a reflection probe cube, which was what got selected; `RenderHighlightSelections` was also saved as 0.
+- Written, unbuilt: the right-click outline was brown. `sContextSilhouetteColor` is kept at half, as OpenGL doubles it at the edge; `fillOverlay()` (asrworld.cpp) now doubles it.
+
 ## Frame flags and indoor FPS, 22 Dec 2026
 
 Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-tested.
@@ -16,7 +25,8 @@ Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-
 - Rule for every seen flag: a reader that can show the thing off screen (water reflection, probes, future mirrors) must mark it seen itself or the skip is off. Today probes and the water reflection draw no stars and probes no water.
 - Open, bug: the water's planar reflection reads the sun cascades at off-screen points but marks no receivers, so a moving caster's shadow (avatar on a dock seen only in the water) can be missing there. Fix: all tiles count while the planar reflection is on, or the reflection marks its own receivers.
 - Open: AO quality 3 and 4 run at full resolution (aoHalf = quality < 3, 0.95 ms). Compare full and half in asrenderer_test (hair, avatar against a far wall, grass, moving camera) before changing.
-- Open: thin dark line at the water's horizon in asrenderer_test --scene --water 2; not yet compared with a build without these changes.
+- Open: thin dark line at the water's horizon, stepped (user sees the steps). Repro: asrenderer_test --scene --sky starley --water 2 --look-horizon. Measured: rows 362-365 of 720, 2-6 levels darker than 2 rows above and below, in segments that step a row at a time; none without --water. Fixed: the test's --water left SkySettings::seaLevel unset, so sky and water horizons differed (a strong broken line, gone). Tried and reverted, no effect: grazing-ray rounding in waterHit() (disc), clamping the sky view LUT's horizon rows. Next suspects, untested: the water's colour at the tangent (aerial far edge, Fresnel at grazing, planar rim PLANAR_MIRROR). Tool: count pixels darker than both neighbours 2 rows away by more than 8 in the screenshot.
+- Done: water reflects the EEP clouds (cloudedSky() in asrSceneResolve.glsl), viewer-tested.
 - Not done, on purpose: hiding water under terrain (only an underground camera sees it, no FPS gain).
 
 ## Sharper image, 21 Dec 2026 (items 1 to 3 committed, viewer-tested, snapshots fine)

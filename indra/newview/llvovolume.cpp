@@ -5263,6 +5263,11 @@ void LLRiggedVolume::update(
     bool rebuild_face_octrees)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_VOLUME;
+    // <AS:Chanayane> Picking skins the faces again without rebuilding their octrees, so a ray was
+    // tested against the pose of an earlier pick and missed limbs that had moved since. A unique
+    // volume is tested triangle by triangle: always the current pose, and cheaper for one ray.
+    mUnique = true;
+    // </AS:Chanayane>
     bool copy = false;
     if (volume->getNumVolumeFaces() != getNumVolumeFaces())
     {

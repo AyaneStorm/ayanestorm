@@ -4645,6 +4645,7 @@ int main(int argc, char** argv)
             // Flat water at this world height everywhere, LL's default EEP water, no normal map.
             const float height = float(atof(argv[++i]));
             sSky.water = true;
+            sSky.seaLevel = height; // as the viewer (the region's water): else the sky's horizon and the water's part
             sSky.waterRegionWidth = 256.f;
             sSky.waterGridOrigin[0] = sSky.waterGridOrigin[1] = -384.f;
             for (float& h : sSky.waterHeights)

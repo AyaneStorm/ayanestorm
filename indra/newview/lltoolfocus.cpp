@@ -144,7 +144,11 @@ bool LLToolCamera::handleMouseDown(S32 x, S32 y, MASK mask)
 
     gViewerWindow->hideCursor();
 
-    gViewerWindow->pickAsync(x, y, mask, pickCallback, /*bool pick_transparent*/ false, /*bool pick_rigged*/ false, /*bool pick_unselectable*/ true);
+    // <AS:Chanayane> Rigged mesh too: without it only the avatar's collision shapes are hit, and a
+    // click near the edge of a mesh body, hair or clothes took the background as the focus.
+    // gViewerWindow->pickAsync(x, y, mask, pickCallback, /*bool pick_transparent*/ false, /*bool pick_rigged*/ false, /*bool pick_unselectable*/ true);
+    gViewerWindow->pickAsync(x, y, mask, pickCallback, /*bool pick_transparent*/ false, /*bool pick_rigged*/ true, /*bool pick_unselectable*/ true);
+    // </AS:Chanayane>
 
     return true;
 }
@@ -232,7 +236,18 @@ void LLToolCamera::pickCallback(const LLPickInfo& pick_info)
             if (!hit_obj->isHUDAttachment())
             {
                 gAgentCamera.setFocusOnAvatar(false, ANIMATE);
-                gAgentCamera.setFocusGlobal(pick_info);
+                // <AS:Chanayane> On worn rigged mesh, the point clicked: the pick's offset comes from
+                // the object's own box, which is not where its skinned surface shows.
+                // gAgentCamera.setFocusGlobal(pick_info);
+                if (hit_obj->isAttachment() && hit_obj->mDrawable.notNull() && hit_obj->mDrawable->isState(LLDrawable::RIGGED))
+                {
+                    gAgentCamera.setFocusGlobal(pick_info.mPosGlobal, pick_info.mObjectID);
+                }
+                else
+                {
+                    gAgentCamera.setFocusGlobal(pick_info);
+                }
+                // </AS:Chanayane>
             }
         }
         else if (!pick_info.mPosGlobal.isExactlyZero())

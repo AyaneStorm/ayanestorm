@@ -5760,7 +5760,10 @@ void ASRWorld::fillOverlay(asr::OverlayInput& overlay)
     colors[asr::SELECTION_COLOR_HIGHLIGHT_ROOT] = LLSelectMgr::sHighlightParentColor.get();
     colors[asr::SELECTION_COLOR_CHILD] = LLSelectMgr::sSilhouetteChildColor.get();
     colors[asr::SELECTION_COLOR_ROOT] = LLSelectMgr::sSilhouetteParentColor.get();
-    colors[asr::SELECTION_COLOR_TRANSIENT] = LLSelectMgr::sContextSilhouetteColor.get();
+    // LLSelectMgr keeps this one at half, as renderOneSilhouette() doubles it at the object's edge.
+    colors[asr::SELECTION_COLOR_TRANSIENT] = LLSelectMgr::sContextSilhouetteColor.get() * 2.f;
+    colors[asr::SELECTION_COLOR_TRANSIENT].clamp();
+    colors[asr::SELECTION_COLOR_TRANSIENT].mV[VALPHA] = 1.f;
     colors[asr::SELECTION_COLOR_INSPECT] = LLSelectMgr::sHighlightInspectColor.get();
     colors[asr::SELECTION_COLOR_FOCUS] = gFocusMgr.getFocusColor();
     colors[asr::SELECTION_COLOR_REMOVE] = LLColor4::red;

@@ -2514,6 +2514,24 @@ LLViewerObject* LLVOAvatar::lineSegmentIntersectRiggedAttachments(const LLVector
 
                     hit = attached_object;
                 }
+
+                // <AS:Chanayane> The rigged children too: the spatial partitions keep them where
+                // they would be unrigged, so a ray at where they show never reaches them.
+                for (LLViewerObject* child : attached_object->getChildren())
+                {
+                    if (child && child->mDrawable.notNull() && child->mDrawable->isState(LLDrawable::RIGGED) &&
+                        child->lineSegmentIntersect(start, local_end, face, pick_transparent, pick_rigged, pick_unselectable, face_hit, &local_intersection, tex_coord, normal, tangent))
+                    {
+                        local_end = local_intersection;
+                        if (intersection)
+                        {
+                            *intersection = local_intersection;
+                        }
+
+                        hit = child;
+                    }
+                }
+                // </AS:Chanayane>
             }
         }
     }
