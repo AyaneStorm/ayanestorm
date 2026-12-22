@@ -52,6 +52,8 @@ LRESULT CALLBACK onMessage(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 
 bool TestWindow::create(uint32_t width, uint32_t height, const char* title)
 {
+    // Its own pixels, as the viewer's manifest asks: Windows stretched the window on a scaled screen.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW windowClass{};
     windowClass.lpfnWndProc = onMessage;
@@ -69,6 +71,10 @@ bool TestWindow::create(uint32_t width, uint32_t height, const char* title)
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top,
                                   nullptr, nullptr, instance, nullptr);
     mWindow = window;
+    if (window)
+    {
+        resize(width, height); // the frame's size follows the screen's scale, known only now
+    }
     return window != nullptr;
 }
 
@@ -86,7 +92,7 @@ bool TestWindow::pumpEvents()
 void TestWindow::resize(uint32_t width, uint32_t height)
 {
     RECT rect{ 0, 0, LONG(width), LONG(height) };
-    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+    AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(static_cast<HWND>(mWindow)));
     SetWindowPos(static_cast<HWND>(mWindow), nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
                  SWP_NOMOVE | SWP_NOZORDER);
 }

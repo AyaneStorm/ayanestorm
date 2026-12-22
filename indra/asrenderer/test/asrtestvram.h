@@ -42,6 +42,7 @@ extern CrowdShadow gCrowdShadow;
 extern bool gCrowdNear; // --crowd-near: the sweep's camera inside the crowd
 extern bool gCrowdFullDetail; // --crowd-full-detail: every crowd avatar full detail, as self
 extern bool gCrowdPatches; // --crowd-patches: meshes cut in small pieces, as SL's (makePatchedTube())
+extern float gCrowdWalk; // --crowd-walk M: metres a second, over 24 pictures after the screenshot
 extern float gCrowdStep; // --crowd-step M: metres each avatar moves just before the screenshot
 extern uint32_t gCrowdAvatars; // --crowd-avatars N, 80 by default
 }

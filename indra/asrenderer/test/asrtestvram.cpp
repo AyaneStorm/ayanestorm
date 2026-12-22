@@ -49,6 +49,7 @@ bool gCrowdFullDetail = false;
 bool gCrowdPatches = false;
 uint32_t gCrowdAvatars = 80;
 float gCrowdStep = 0.f;
+float gCrowdWalk = 0.f;
 asr::ShadowInput gShadowInput{};
 asr::AvatarDetailInput gAvatarDetail{ 0.f };
 asr::SkyInput gSky = asr::earthSky();
@@ -199,7 +200,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     uint64_t movingPeak[4] = {};
     // --crowd-step: just before the screenshot every avatar moves away from the sun, so the cascades
     // not redrawn since still hold it where it was. With --shadow-interval 0, the right image.
-    float stepX = 0.f, stepY = 0.f;
+    float stepX = 0.f, stepY = 0.f, stepSeconds = 0.f;
     const auto frame = [&]()
     {
         if (!window.pumpEvents()) return false;
@@ -209,7 +210,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
             for (uint32_t avatar = 0; avatar < AVATARS; ++avatar)
             {
                 float rows[CREATURE_JOINTS * 12];
-                creaturePose(screenshot.empty() ? float(elapsed(start)) : 0.f, avatarX(avatar) + stepX, avatarY(avatar) + stepY, 0.f, float(avatar), rows);
+                creaturePose(screenshot.empty() ? float(elapsed(start)) : stepSeconds, avatarX(avatar) + stepX, avatarY(avatar) + stepY, 0.f, float(avatar), rows);
                 scene.poseSkeleton(skeletons[avatar], rows, CREATURE_JOINTS, poseAt);
             }
         }
@@ -339,6 +340,25 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         {
             printf("FAIL screenshot %s\n", screenshot.c_str());
             return 1;
+        }
+        // --crowd-walk: 24 pictures 1/30 s apart in real time, so the cascades keep their rates, of
+        // the crowd walking away from the camera. The poses depend on the picture alone.
+        for (int step = 0; okay && gCrowdWalk != 0.f && step < 24; ++step)
+        {
+            const auto stepped = Clock::now();
+            stepSeconds = float(step) / 30.f;
+            stepY = gCrowdWalk * stepSeconds;
+            poseAt = start - std::chrono::seconds(1);
+            while (okay && elapsed(stepped) < 1.0 / 30.0) okay = frame();
+            // The pose once more: the renderer carries motion on by the clock, almost a step by now.
+            poseAt = start - std::chrono::seconds(1);
+            shot.done = false;
+            capture = &shot;
+            for (int tries = 0; okay && !shot.done && tries < 8; ++tries) okay = frame();
+            capture = nullptr;
+            char name[16];
+            snprintf(name, sizeof(name), "_%02d.png", step);
+            okay = okay && writePng(screenshot + name, shot.width, shot.height, shot.rgba);
         }
     }
     frames = 0;

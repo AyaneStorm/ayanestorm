@@ -30,6 +30,7 @@
  */
 #include "asrdevice.h"
 #include "asrantialias.h"
+#include "asrshadowrate.h"
 #include "asrwaterfoam.h"
 #include "asrprofile.h"
 #include "asrscenegraph.h"
@@ -5396,6 +5397,11 @@ private:
         {
             since[c] = std::chrono::duration<float, std::milli>(mRecordTime - mCascadeDrawn[c]).count();
         }
+        // The third by its load (asrshadowrate.h): what it has waited, made out of its own wait.
+        if (since[2] >= mShadowRate.wait(SHADOW_SECOND_FACTOR * mShadowInterval))
+        {
+            since[2] = std::max(since[2], SHADOW_SECOND_FACTOR * mShadowInterval);
+        }
         mShadowDue = mShadowReset || mShadowRetry ? (1u << SHADOW_CASCADES) - 1u : shadowCascadesDue(mShadowInterval, since);
         for (uint32_t c = 0; c < SHADOW_CASCADES; ++c)
         {
@@ -6309,6 +6315,7 @@ private:
                 mSceneFrameStats.shadowClusters += counts->shadow[list].instanceCount;
                 mSceneFrameStats.shadowMovingClusters += counts->shadowMoving[list].instanceCount;
             }
+            mShadowRate.counted(uint32_t(mSceneFrameStats.shadowMovingClusters), view.shadowDue);
             for (uint32_t kind = 0; kind < SCENE_KINDS; ++kind)
             {
                 mSceneFrameStats.shadowMovingKinds[kind] = 0;
@@ -7153,6 +7160,7 @@ private:
     // What pass bodies work with, during one recordScene().
     VkCommandBuffer mRecordCommands = VK_NULL_HANDLE;
     uint32_t mRecordSlot = 0;
+    ShadowRate mShadowRate{ 80000.f, 240000.f }; // 45,000 took 0.7 ms on an RTX 3080 Ti
     const SceneCamera3D* mRecordCamera = nullptr;
     SkyInput mRecordSky = earthSky(); // the frame's sky, copied in since the input does not outlive the call
     AtmosphereTablesKey mAtmosphereTables; // what the kept sky tables were made from
