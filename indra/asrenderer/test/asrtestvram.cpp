@@ -46,6 +46,9 @@ namespace asrtest
 CrowdShadow gCrowdShadow = CrowdShadow::Shared;
 bool gCrowdNear = false;
 bool gCrowdFullDetail = false;
+bool gCrowdPatches = false;
+uint32_t gCrowdAvatars = 80;
+float gCrowdStep = 0.f;
 asr::ShadowInput gShadowInput{};
 asr::AvatarDetailInput gAvatarDetail{ 0.f };
 asr::SkyInput gSky = asr::earthSky();
@@ -55,7 +58,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
 {
     using Clock = std::chrono::steady_clock;
     constexpr uint64_t MB = 1024ull * 1024;
-    constexpr uint32_t AVATARS = 80;
+    const uint32_t AVATARS = gCrowdAvatars;
     constexpr uint32_t FACES = 16;
     TestWindow window;
     if (!window.create(width, height, "asrenderer_test: VRAM fill / discard / recovery")) return 1;
@@ -82,7 +85,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     {
         std::vector<asr::SkinWeights> weights;
         const uint32_t rings = 16u << lod; // 16, 32, 64, 128
-        const Mesh mesh = makeTube(rings, rings, weights);
+        const Mesh mesh = gCrowdPatches ? makePatchedTube(rings, rings, weights) : makeTube(rings, rings, weights);
         lods.push_back(build(mesh, &CREATURE_BOX, weights.data()));
         finest = mesh;
         finestWeights = weights;
@@ -113,6 +116,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
             printf("crowd shadow chain: %zu triangles from %zu\n", mesh.indices.size() / 3, finest.indices.size() / 3);
         }
     }
+    printf("crowd face: %zu clusters, %zu triangles\n", lods.back().clusters.size(), finest.indices.size() / 3);
     const uint32_t skin = scene.addSkin(creatureSkin());
     std::vector<uint32_t> skeletons, materials;
     for (uint32_t avatar = 0; avatar < AVATARS; ++avatar)
@@ -163,20 +167,16 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
             scene.addInstance(instance);
         }
     }
-    if (!screenshot.empty())
-    {
-        // --screenshot: ground under the crowd, for its shadows to fall on (the sweep's own
-        // measurements run without it).
-        asr::InstanceDesc ground{};
-        ground.geometry = scene.addGeometry(build(makeBoxFace(2, 1.f)));
-        asr::MaterialDesc grey;
-        ground.material = scene.addMaterial(grey);
-        const float rows[12] = { 80.f, 0.f, 0.f, 0.f, 0.f, 80.f, 0.f, 8.f, 0.f, 0.f, 1.f, -0.5f };
-        memcpy(ground.objectToWorld, rows, sizeof(rows));
-        scene.addInstance(ground);
-    }
+    // Ground under the crowd: shadows are seen, and moving casters draw only where a visible
+    // pixel receives them.
+    asr::InstanceDesc ground{};
+    ground.geometry = scene.addGeometry(build(makeBoxFace(2, 1.f)));
+    ground.material = scene.addMaterial(asr::MaterialDesc{});
+    const float groundRows[12] = { 80.f, 0.f, 0.f, 0.f, 0.f, 80.f, 0.f, 8.f, 0.f, 0.f, 1.f, -0.5f };
+    memcpy(ground.objectToWorld, groundRows, sizeof(groundRows));
+    scene.addInstance(ground);
     // --crowd-near: the camera at head height at the crowd's edge, so its nearest faces fall in
-    // the finest cascades, over the --screenshot ground.
+    // the finest cascades.
     const float eye[3] = { 0.f, gCrowdNear ? -1.f : -12.f, gCrowdNear ? 1.7f : 7.f };
     const float target[3] = { 0.f, 12.f, 2.f };
     const float aspect = float(width) / height;
@@ -197,6 +197,9 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     // A snapshot can miss every crowd caster between cascade updates. Track the
     // moving triangle peak of each cascade independently over each report period.
     uint64_t movingPeak[4] = {};
+    // --crowd-step: just before the screenshot every avatar moves away from the sun, so the cascades
+    // not redrawn since still hold it where it was. With --shadow-interval 0, the right image.
+    float stepX = 0.f, stepY = 0.f;
     const auto frame = [&]()
     {
         if (!window.pumpEvents()) return false;
@@ -206,7 +209,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
             for (uint32_t avatar = 0; avatar < AVATARS; ++avatar)
             {
                 float rows[CREATURE_JOINTS * 12];
-                creaturePose(screenshot.empty() ? float(elapsed(start)) : 0.f, avatarX(avatar), avatarY(avatar), 0.f, float(avatar), rows);
+                creaturePose(screenshot.empty() ? float(elapsed(start)) : 0.f, avatarX(avatar) + stepX, avatarY(avatar) + stepY, 0.f, float(avatar), rows);
                 scene.poseSkeleton(skeletons[avatar], rows, CREATURE_JOINTS, poseAt);
             }
         }
@@ -320,6 +323,15 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     {
         // --screenshot: the loaded crowd, posed at time 0 so runs compare.
         asr::FrameCapture shot;
+        const float across = std::hypot(gSky.sunDirection[0], gSky.sunDirection[1]);
+        if (gCrowdStep != 0.f && across > 0.f)
+        {
+            stepX = -gSky.sunDirection[0] / across * gCrowdStep;
+            stepY = -gSky.sunDirection[1] / across * gCrowdStep;
+            for (const auto stepped = Clock::now(); elapsed(stepped) < 0.15 && frame();)
+            {
+            }
+        }
         capture = &shot;
         for (int tries = 0; okay && !shot.done && tries < 8; ++tries) okay = frame();
         capture = nullptr;
@@ -347,9 +359,8 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         for (uint32_t sweep = 0; sweep < 2 && okay; ++sweep)
         {
             asr::AvatarResidencyPolicy residency;
-            double lastWanted[AVATARS]{};
-            bool resident[AVATARS];
-            std::fill_n(resident, AVATARS, true);
+            std::vector<double> lastWanted(AVATARS, 0.0);
+            std::vector<uint8_t> resident(AVATARS, 1);
             const auto sample = [&](const asr::SceneCamera3D& view, double now)
             {
                 // Hold a fixed synthetic charge so this compares retention at equal load

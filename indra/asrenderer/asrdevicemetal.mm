@@ -2561,7 +2561,7 @@ private:
         view.atmosphere = addressOf(mSceneViews[slot]) + sizeof(GpuSceneView);
         view.exposure = addressOf(mSky.exposure);
         view.resolveTiles = addressOf(mResolveTiles);
-        // Three words per instance, in three tables of mInstanceWords: the LODs, kept between
+        // INSTANCE_TABLE_WORDS per instance, in tables of mInstanceWords: the LODs, kept between
         // frames, the proposed ones, and the shadow reach. A larger buffer starts unknown.
         if (!mInstanceLods || view.instanceEnd > mInstanceWords)
         {
@@ -2574,7 +2574,7 @@ private:
             {
                 mInstanceWords *= 2;
             }
-            mInstanceLods = createSceneBuffer(3 * uint64_t(mInstanceWords) * sizeof(uint32_t), MemoryCategory::Geometry, "instance LODs", true);
+            mInstanceLods = createSceneBuffer(INSTANCE_TABLE_WORDS * uint64_t(mInstanceWords) * sizeof(uint32_t), MemoryCategory::Geometry, "instance LODs", true);
             if (!mInstanceLods)
             {
                 return false;
@@ -4985,7 +4985,7 @@ private:
     // Sun and moon shadows: see asrscene.h and the Vulkan device's members of the same names.
     id<MTLBuffer> mShadowLists = nil;
     id<MTLBuffer> mInstanceLods = nil; // GpuSceneView::instanceLods, then lodProposals and shadowReach
-    uint32_t mInstanceWords = 0;       // each of the three tables' room
+    uint32_t mInstanceWords = 0;       // each table's room, in instances
     bool mLodReset = true;
     id<MTLBuffer> mShadowViews = nil;
     std::vector<uint32_t> mFreshDemandSlots; // slots given a new image since the last demand pass

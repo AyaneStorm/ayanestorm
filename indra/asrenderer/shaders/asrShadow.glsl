@@ -206,6 +206,38 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, float resolution)
 
 // Where a point falls in cascade i: x, y in texels; z its biased depth; w how far inside the
 // usable window it is, in texels (negative: outside, or past the light's side).
+// How far the face being shaded has moved since each slower cascade was drawn: shadowFollow().
+vec3 gShadowMoved[SHADOW_SLOW_CASCADES] = vec3[SHADOW_SLOW_CASCADES](vec3(0.0), vec3(0.0));
+
+// The slower cascades are drawn some 10 times a second and once a second: in between, a walking
+// avatar stepped out of its own old shadow and its back flickered grey (user, 22 December 2026).
+// So a worn or rigged face reads them where it stood when they were drawn. Call before the
+// lookups. A jump past SHADOW_FOLLOW_MAX, or no position kept yet (NaN), reads in place.
+const float SHADOW_FOLLOW_MAX = 4.0; // metres
+void shadowFollow(ViewRef view, uint instanceIndex)
+{
+    const Instance instance = InstancesRef(push.instances).items[instanceIndex];
+    if ((instance.flags & INSTANCE_BOUND) == 0u || view.shadowCascades == 0u)
+    {
+        return;
+    }
+    const vec3 now = vec3(instance.rows[0].w, instance.rows[1].w, instance.rows[2].w);
+    for (uint c = 0u; c < SHADOW_SLOW_CASCADES; ++c)
+    {
+        const uint at = shadowOriginAt(instanceIndex, c);
+        const uvec3 kept = uvec3(shadowOrigins(view).items[at], shadowOrigins(view).items[at + 1u], shadowOrigins(view).items[at + 2u]);
+        const vec3 moved = now - uintBitsToFloat(kept);
+        gShadowMoved[c] = kept.x != LOD_UNKNOWN && dot(moved, moved) < SHADOW_FOLLOW_MAX * SHADOW_FOLLOW_MAX ? moved : vec3(0.0);
+    }
+}
+
+// Where cascade i has a point `relative` to the camera.
+vec3 shadowPointIn(uint i, vec3 relative)
+{
+    const uint first = SHADOW_CASCADES - SHADOW_SLOW_CASCADES;
+    return i < first ? relative : relative - gShadowMoved[min(i - first, SHADOW_SLOW_CASCADES - 1u)];
+}
+
 vec4 shadowPlace(ShadowView shadow, vec3 relative, vec3 normal, float resolution)
 {
     const float texel = shadow.lightDirection.w;
@@ -251,7 +283,7 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
     for (; i < count; ++i)
     {
         const ShadowView shadow = shadows.views[i];
-        const vec4 place = shadowPlace(shadow, relative, normal, resolution);
+        const vec4 place = shadowPlace(shadow, shadowPointIn(i, relative), normal, resolution);
         if (place.w < 0.0)
         {
             continue;
@@ -263,7 +295,7 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
         if (depth > blendFrom && i + 1u < count)
         {
             const ShadowView next = shadows.views[i + 1u];
-            const vec4 outer = shadowPlace(next, relative, normal, resolution);
+            const vec4 outer = shadowPlace(next, shadowPointIn(i + 1u, relative), normal, resolution);
             if (outer.w >= 0.0)
             {
                 // Blur information blends with visibility: the last read alone must not decide it.

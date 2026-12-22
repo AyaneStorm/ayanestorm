@@ -53,6 +53,7 @@
  *   asrenderer_test --avatar-sweep        crowd camera turn with and without VRAM pressure
  *                   [--shadow-chain | --shadow-main-only]  fixed camera mesh with or without shadow twins
  *                   [--crowd-near]  the camera inside the crowd: its nearest faces in the finest cascades
+ *                   [--crowd-patches] [--crowd-avatars N] [--crowd-step M]  meshes cut in small pieces, as SL's; crowd size; a step just before the screenshot
  *   asrenderer_test --mouse-probe [--seconds N]  Mac: does mouse motion arrive while the main thread reads no events
  *
  * Exit code 0 means every check passed.
@@ -4812,6 +4813,18 @@ int main(int argc, char** argv)
         else if (arg == "--crowd-full-detail")
         {
             asrtest::gCrowdFullDetail = true;
+        }
+        else if (arg == "--crowd-avatars" && i + 1 < argc)
+        {
+            asrtest::gCrowdAvatars = uint32_t(std::max(atoi(argv[++i]), 1));
+        }
+        else if (arg == "--crowd-step" && i + 1 < argc)
+        {
+            asrtest::gCrowdStep = std::stof(argv[++i]);
+        }
+        else if (arg == "--crowd-patches")
+        {
+            asrtest::gCrowdPatches = true;
         }
         else if (arg == "--sun-elevation" && i + 1 < argc)
         {

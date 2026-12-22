@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -297,6 +298,92 @@ private:
     uint32_t mStamp = 0;
 };
 
+// A cluster of the Clusterizer's, as mergePieces() weighs it. Sphere in packed space.
+struct ClusterPiece
+{
+    std::vector<uint32_t> triangles;
+    std::vector<uint16_t> vertices; // sorted, each once
+    Vec3 center;
+    float radius;
+    Vec3 facing;   // the sum of its unit normals
+    uint32_t code; // mortonCode() of the centre
+};
+
+// The Clusterizer stops where a connected surface ends, and SL's meshes are cut in small ones
+// by UV seams, hard edges and hair cards: a crowd's clusters held 18 triangles of 64, and every
+// cluster costs its cull, its bounds and a mesh-shader workgroup however full (22 December
+// 2026). So pieces near each other share a cluster: no wider than `reach`, or than the wider of
+// the two already is, and facing about the same way, or both no way, so that culling still drops
+// what it dropped.
+void mergePieces(std::vector<ClusterPiece>& pieces, float reach)
+{
+    constexpr uint32_t WINDOW = 32;      // unmerged pieces looked at along the curve
+    constexpr float FACING_TOGETHER = 0.5f; // the cosine between two pieces' facings
+    static constexpr float FACES_ONE_WAY = 0.5f;   // the mean normal's length from which a piece has a facing
+    std::stable_sort(pieces.begin(), pieces.end(), [](const ClusterPiece& a, const ClusterPiece& b) { return a.code < b.code; });
+    const auto facesOneWay = [](const ClusterPiece& piece) { return length(piece.facing) > FACES_ONE_WAY * float(piece.triangles.size()); };
+    std::vector<uint16_t> together;
+    for (size_t i = 0; i < pieces.size(); ++i)
+    {
+        ClusterPiece& piece = pieces[i];
+        while (!piece.triangles.empty() && piece.triangles.size() < CLUSTER_MAX_TRIANGLES)
+        {
+            const bool oneWay = facesOneWay(piece);
+            const Vec3 axis = normalized(piece.facing);
+            float best = std::numeric_limits<float>::max();
+            size_t bestAt = 0;
+            uint32_t seen = 0;
+            for (size_t j = i + 1; j < pieces.size() && seen < WINDOW; ++j)
+            {
+                const ClusterPiece& other = pieces[j];
+                if (other.triangles.empty())
+                {
+                    continue; // merged already
+                }
+                ++seen;
+                if (piece.triangles.size() + other.triangles.size() > CLUSTER_MAX_TRIANGLES || oneWay != facesOneWay(other) ||
+                    (oneWay && dot(axis, normalized(other.facing)) < FACING_TOGETHER))
+                {
+                    continue;
+                }
+                const float widest = std::max(piece.radius, other.radius);
+                const float radius = std::max(widest, (length(other.center - piece.center) + piece.radius + other.radius) * 0.5f);
+                if (radius >= best || radius > std::max(reach, widest))
+                {
+                    continue;
+                }
+                together.clear();
+                std::set_union(piece.vertices.begin(), piece.vertices.end(), other.vertices.begin(), other.vertices.end(), std::back_inserter(together));
+                if (together.size() <= CLUSTER_MAX_VERTICES)
+                {
+                    best = radius;
+                    bestAt = j;
+                }
+            }
+            if (bestAt == 0)
+            {
+                break;
+            }
+            ClusterPiece& other = pieces[bestAt];
+            together.clear();
+            std::set_union(piece.vertices.begin(), piece.vertices.end(), other.vertices.begin(), other.vertices.end(), std::back_inserter(together));
+            piece.vertices = together;
+            piece.triangles.insert(piece.triangles.end(), other.triangles.begin(), other.triangles.end());
+            piece.facing = piece.facing + other.facing;
+            // The sphere around both spheres.
+            const Vec3 apart = other.center - piece.center;
+            const float distance = length(apart);
+            if (distance + other.radius > piece.radius)
+            {
+                piece.center = distance + piece.radius <= other.radius ? other.center : piece.center + apart * ((best - piece.radius) / distance);
+                piece.radius = best;
+            }
+            other = ClusterPiece();
+        }
+    }
+    pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [](const ClusterPiece& piece) { return piece.triangles.empty(); }), pieces.end());
+}
+
 template <class T>
 void appendBytes(std::vector<uint8_t>& blob, const std::vector<T>& values)
 {
@@ -351,10 +438,50 @@ GeometryData buildGeometry(const SceneVertex* vertices, uint32_t vertexCount, co
     std::vector<uint16_t> ordered;
     ordered.reserve(size_t(indexCount) + triangleCount / CLUSTER_MAX_TRIANGLES + 1);
     Clusterizer clusterizer(vertices, vertexCount, indices, triangleCount);
-    std::vector<uint32_t> triangles;
-    std::vector<std::vector<Vec3>> clusterNormals; // kept for the groups' cones
-    while (clusterizer.next(triangles))
+    std::vector<uint32_t> grown;
+    std::vector<ClusterPiece> pieces;
+    while (clusterizer.next(grown))
     {
+        ClusterPiece piece{};
+        piece.triangles = grown;
+        Vec3 pieceLow{ 2.f, 2.f, 2.f };
+        Vec3 pieceHigh{ -2.f, -2.f, -2.f };
+        for (uint32_t triangle : grown)
+        {
+            Vec3 p[3];
+            for (uint32_t corner = 0; corner < 3; ++corner)
+            {
+                const uint16_t vertex = indices[triangle * 3 + corner];
+                piece.vertices.push_back(vertex);
+                p[corner] = packed(vertex);
+                pieceLow = { std::min(pieceLow.x, p[corner].x), std::min(pieceLow.y, p[corner].y), std::min(pieceLow.z, p[corner].z) };
+                pieceHigh = { std::max(pieceHigh.x, p[corner].x), std::max(pieceHigh.y, p[corner].y), std::max(pieceHigh.z, p[corner].z) };
+            }
+            const Vec3 facing = cross(p[1] - p[0], p[2] - p[0]);
+            if (dot(facing, facing) > 0.f)
+            {
+                piece.facing = piece.facing + normalized(facing);
+            }
+        }
+        std::sort(piece.vertices.begin(), piece.vertices.end());
+        piece.vertices.erase(std::unique(piece.vertices.begin(), piece.vertices.end()), piece.vertices.end());
+        piece.center = (pieceLow + pieceHigh) * 0.5f;
+        for (uint16_t vertex : piece.vertices)
+        {
+            piece.radius = std::max(piece.radius, length(packed(vertex) - piece.center));
+        }
+        const float at[3] = { piece.center.x, piece.center.y, piece.center.z };
+        piece.code = mortonCode(at);
+        pieces.push_back(std::move(piece));
+    }
+    // Half again as wide as a round patch of a full cluster's triangles, each of the mean area.
+    const float meanArea = float(area / triangleCount) / (scale * scale);
+    mergePieces(pieces, 1.5f * std::sqrt(float(CLUSTER_MAX_TRIANGLES) * meanArea / 3.14159265f));
+
+    std::vector<std::vector<Vec3>> clusterNormals; // kept for the groups' cones
+    for (const ClusterPiece& piece : pieces)
+    {
+        const std::vector<uint32_t>& triangles = piece.triangles;
         ClusterData cluster{};
         cluster.triangles = uint32_t(triangles.size());
         cluster.indexOffset = uint32_t(ordered.size() * sizeof(uint16_t));

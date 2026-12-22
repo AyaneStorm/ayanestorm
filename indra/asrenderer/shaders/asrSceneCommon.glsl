@@ -466,6 +466,22 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
 };
 // The cascades redrawn this frame: by their rates (view.shadowDue), and all of them when the
 // casting light changes (sun, moon or none), so no cascade keeps the other light's map.
+const uint LOD_UNKNOWN = 0xFFFFFFFFu; // a new instance index, or a new LOD table
+layout(buffer_reference, std430) buffer LodsRef { uint items[]; };
+
+// After shadowReach, six more words per instance: where a worn or rigged face's origin was when
+// each of the slower cascades, the last SHADOW_SLOW_CASCADES, was last drawn (world, floats).
+const uint SHADOW_SLOW_CASCADES = 2u;
+LodsRef shadowOrigins(ViewRef view)
+{
+    return LodsRef(view.shadowReach + (view.shadowReach - view.lodProposals)); // the tables are the same size
+}
+
+uint shadowOriginAt(uint instanceIndex, uint slowCascade)
+{
+    return (instanceIndex * SHADOW_SLOW_CASCADES + slowCascade) * 3u;
+}
+
 uint shadowDueOf(ViewRef view)
 {
     return view.shadowDue | ShadowViewsRef(view.shadowViews).forcedDue;

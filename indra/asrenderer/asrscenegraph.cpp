@@ -321,6 +321,7 @@ void declareSceneGraph(FrameGraph& graph)
                                   { ResultShadowViews, ComputeRead },
                                   { ResultSunShadow, ComputeRead },
                                   { ResultSunShadowMask, ComputeRead }, // contact shadows join the maps' before the blur
+                                  { ResultShadowReach, ComputeRead }, // shadowFollow()
                                   { ResultSunShadowScreen, ComputeWrite },
                                   { ResultSurfaceNormals, ComputeWrite } });
     graph.addPass("sun shadow blur", { { ResultDepth, ComputeRead | Keep },
@@ -481,6 +482,7 @@ void declareMacOIT(FrameGraph& graph)
                                     { ResultAerialLut, FragmentRead },
                                     { ResultSkyViewLut, FragmentRead }, // shiny layers reflect the sky
                                     { ResultShadowViews, FragmentRead },
+                                    { ResultShadowReach, FragmentRead }, // shadowFollow()
                                     { ResultSunShadow, FragmentRead },
                                     { ResultMacOITColor, ColorTarget | Keep },
                                     { ResultMacOITWeights, ColorTarget | Keep },

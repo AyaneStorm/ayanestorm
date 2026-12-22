@@ -41,8 +41,6 @@ const uint CULL_REACH_STATIC = 11u;  // update frames, after the LOD job
 const uint CULL_LAYOUT_STATIC = 12u; // one workgroup, after it
 const uint CULL_REACH_MOVING = 13u;  // every frame, after the shadow store
 const uint CULL_LAYOUT_MOVING = 14u;
-const uint LOD_UNKNOWN = 0xFFFFFFFFu; // a new instance index, or a new LOD table
-layout(buffer_reference, std430) buffer LodsRef { uint items[]; };
 
 const uint WHOLE_INSTANCE = 0xFFFFFFFFu;
 const uint RETEST_GROUP = 0x80000000u;
@@ -942,6 +940,21 @@ void reachShadows(ViewRef view, uint instanceIndex, bool moving)
     if (instanceIndex < view.instanceEnd)
     {
         const Instance instance = InstancesRef(push.instances).items[instanceIndex];
+        // Where a worn or rigged face stands as the slower cascades are drawn: until their next
+        // draw, its own surface reads them from there (shadowFollow() in asrShadow.glsl).
+        if (moving && (instance.flags & INSTANCE_BOUND) != 0u)
+        {
+            for (uint c = 0u; c < SHADOW_SLOW_CASCADES; ++c)
+            {
+                if ((shadowDueOf(view) & (1u << (SHADOW_CASCADES - SHADOW_SLOW_CASCADES + c))) != 0u)
+                {
+                    const uint at = shadowOriginAt(instanceIndex, c);
+                    shadowOrigins(view).items[at] = floatBitsToUint(instance.rows[0].w);
+                    shadowOrigins(view).items[at + 1u] = floatBitsToUint(instance.rows[1].w);
+                    shadowOrigins(view).items[at + 2u] = floatBitsToUint(instance.rows[2].w);
+                }
+            }
+        }
         if (movingCaster(instance) == moving && chosenByView(view, instance))
         {
             LodsRef(view.shadowReach).items[instanceIndex] = reachOf(view, instance, instanceIndex, moving);

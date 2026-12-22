@@ -17,6 +17,7 @@ layout(location = 4) out vec3 vary_toCamera; // world, for two-sided faces
 layout(location = 5) flat out uint vary_material;
 layout(location = 6) out vec2 vary_faceUV;    // before the material's transforms: its other maps take their own
 layout(location = 7) out vec4 vary_tangent;   // world; w: the bitangent's sign
+layout(location = 9) flat out uint vary_instance; // for shadowFollow()
 layout(location = 8) flat out uint vary_rank; // the face's layer rank: coplanar layers keep their order (audit M11)
 
 #if MACOIT_LIT
@@ -45,6 +46,7 @@ void main()
     vary_faceUV = vec2(0.0);
     vary_tangent = vec4(1.0, 0.0, 0.0, 1.0);
     vary_rank = 0u;
+    vary_instance = 0u;
     if (triangle >= cluster.triangles)
     {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
@@ -52,6 +54,7 @@ void main()
     }
 
     const Instance instance = InstancesRef(push.instances).items[visible.instance];
+    vary_instance = visible.instance;
     uint corner = uint(gl_VertexIndex) % 3u;
     if ((instance.flags & INSTANCE_FLIPPED) != 0u && corner != 0u)
     {

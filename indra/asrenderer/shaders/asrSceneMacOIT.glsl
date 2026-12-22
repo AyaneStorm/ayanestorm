@@ -50,6 +50,7 @@ layout(location = 5) flat in uint vary_material;
 layout(location = 6) in vec2 vary_faceUV;
 layout(location = 7) in vec4 vary_tangent;
 layout(location = 8) flat in uint vary_rank;
+layout(location = 9) flat in uint vary_instance;
 
 #if MACOIT_PASS == 2
 layout(set = 1, binding = 4, rgba32f) uniform readonly image2D macoitMoments; // optical depth * (z, z^2, z^3, z^4)
@@ -345,6 +346,10 @@ void main()
         normal = dot(normal, vary_toCamera) < 0.0 ? -normal : normal;
         const vec3 seen = dot(face, vary_toCamera) < 0.0 ? -face : face; // the side seen
         // Offset along the surface's own normal, before maps; fullbright shows no lit colour.
+        if (!fullbright)
+        {
+            shadowFollow(ViewRef(push.view), vary_instance);
+        }
         const vec2 shadow = fullbright ? vec2(1.0) : sunMoonShadow(-vary_toCamera, normal, seen);
         if (!lightless)
         {

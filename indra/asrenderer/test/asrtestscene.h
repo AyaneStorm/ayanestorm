@@ -351,6 +351,38 @@ inline Mesh makeTube(uint32_t rows, uint32_t columns, std::vector<asr::SkinWeigh
     return mesh;
 }
 
+// The same tube cut in patches of 3 by 3 quads, each with its own vertices, as UV seams and hard
+// edges cut SL's meshes: 18 triangles and 16 vertices a piece, what the viewer's log measured
+// in crowds (16.1 vertices a cluster, 3.33 corners a vertex, 18 December 2026).
+inline Mesh makePatchedTube(uint32_t rows, uint32_t columns, std::vector<asr::SkinWeights>& weights)
+{
+    constexpr uint32_t PATCH = 3;
+    std::vector<asr::SkinWeights> wholeWeights;
+    const Mesh whole = makeTube(rows, columns, wholeWeights);
+    Mesh mesh;
+    weights.clear();
+    for (uint32_t row = 0; row < rows; row += PATCH)
+    {
+        for (uint32_t column = 0; column < columns; column += PATCH)
+        {
+            const uint32_t down = std::min(PATCH, rows - row);
+            const uint32_t across = std::min(PATCH, columns - column);
+            const uint32_t first = uint32_t(mesh.vertices.size());
+            for (uint32_t y = 0; y <= down; ++y)
+            {
+                for (uint32_t x = 0; x <= across; ++x)
+                {
+                    const uint32_t source = (row + y) * (columns + 1) + column + x;
+                    mesh.vertices.push_back(whole.vertices[source]);
+                    weights.push_back(wholeWeights[source]);
+                }
+            }
+            addGrid(mesh, down, across, first);
+        }
+    }
+    return mesh;
+}
+
 // A coarser tube on the fine one's own vertices, as system avatar LODs share theirs: every
 // step-th row and column of a tube of rows by columns.
 inline std::vector<uint16_t> coarseTubeIndices(uint32_t rows, uint32_t columns, uint32_t rowStep, uint32_t columnStep)

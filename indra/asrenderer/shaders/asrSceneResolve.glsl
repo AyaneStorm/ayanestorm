@@ -959,6 +959,7 @@ void main()
     const bool unlit = (material.flags & MATERIAL_FLAG_FULLBRIGHT) != 0u && view.debugView == 0u;
 #endif
 #ifdef RESOLVE_SHADOW
+    shadowFollow(view, visible.instance);
     storeSunShadow(pixel, unlit, surfacePoint - view.camera.xyz, worldNormal, seen); // the surface's own normal, before maps
     return;
     vec2 shadow = vec2(1.0); // the rest is never reached here, but compiled

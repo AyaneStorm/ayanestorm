@@ -5337,7 +5337,7 @@ private:
         view.atmosphere = viewAddress + sizeof(GpuSceneView);
         view.exposure = mSky.exposure.address;
         view.resolveTiles = mResolveTiles.address;
-        // Three words per instance, in three tables of mInstanceWords: the LODs, kept between
+        // INSTANCE_TABLE_WORDS per instance, in tables of mInstanceWords: the LODs, kept between
         // frames, the proposed ones, and the shadow reach. A larger buffer starts unknown.
         if (view.instanceEnd > mInstanceWords || mInstanceLods.buffer == VK_NULL_HANDLE)
         {
@@ -5351,7 +5351,7 @@ private:
             {
                 mInstanceWords *= 2;
             }
-            if (!createBufferObject(mInstanceLods, 3 * uint64_t(mInstanceWords) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            if (!createBufferObject(mInstanceLods, INSTANCE_TABLE_WORDS * uint64_t(mInstanceWords) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                     "instance LODs", MemoryCategory::Geometry, true))
             {
                 return false;
@@ -6961,7 +6961,7 @@ private:
     TargetImage mSunShadow;  // a depth layer per cascade, mSunShadowSize across
     TargetImage mShadowCache; // the same, static casters alone, kept between frames
     GpuBuffer mInstanceLods;  // GpuSceneView::instanceLods, then lodProposals and shadowReach
-    uint32_t mInstanceWords = 0; // each of the three tables' room
+    uint32_t mInstanceWords = 0; // each table's room, in instances
     bool mLodReset = true;
     // Reflection probes (asrprobes.h, asrProbes.glsl).
     GpuBuffer mProbeWork;

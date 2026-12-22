@@ -196,6 +196,9 @@ constexpr uint32_t CULL_LAYOUT_STATIC = 12;
 constexpr uint32_t CULL_REACH_MOVING = 13;
 constexpr uint32_t CULL_LAYOUT_MOVING = 14;
 constexpr uint32_t LOD_UNKNOWN = 0xFFFFFFFFu;
+// Words per instance after GpuSceneView::instanceLods: the LOD, its proposal, the shadow reach, and
+// where it stood when each of the two slower cascades was drawn (shadowOrigins() in asrSceneCommon.glsl).
+constexpr uint32_t INSTANCE_TABLE_WORDS = 9;
 constexpr uint32_t CULL_GROUPS_PER_WORKGROUP = CULL_GROUP_SIZE / CLUSTER_GROUP_SIZE;
 
 // Sun and moon shadows (doc/ayanestorm-new-renderer-shadows.md). The shadow views are one
