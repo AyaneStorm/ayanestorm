@@ -53,7 +53,8 @@
  *   asrenderer_test --avatar-sweep        crowd camera turn with and without VRAM pressure
  *                   [--shadow-chain | --shadow-main-only]  fixed camera mesh with or without shadow twins
  *                   [--crowd-near]  the camera inside the crowd: its nearest faces in the finest cascades
- *                   [--crowd-patches] [--crowd-avatars N] [--crowd-step M]  meshes cut in small pieces, as SL's; crowd size; a step just before the screenshot
+ *                   [--sun-behind]  the sun behind the camera: shadows fall away from it
+ *                   [--crowd-patches] [--crowd-avatars N] [--crowd-step M] [--crowd-walk M]  meshes cut in small pieces, as SL's; crowd size; a step just before the screenshot
  *   asrenderer_test --mouse-probe [--seconds N]  Mac: does mouse motion arrive while the main thread reads no events
  *
  * Exit code 0 means every check passed.
@@ -4818,6 +4819,10 @@ int main(int argc, char** argv)
         {
             asrtest::gCrowdAvatars = uint32_t(std::max(atoi(argv[++i]), 1));
         }
+        else if (arg == "--crowd-walk" && i + 1 < argc)
+        {
+            asrtest::gCrowdWalk = std::stof(argv[++i]);
+        }
         else if (arg == "--crowd-step" && i + 1 < argc)
         {
             asrtest::gCrowdStep = std::stof(argv[++i]);
@@ -4829,6 +4834,13 @@ int main(int argc, char** argv)
         else if (arg == "--sun-elevation" && i + 1 < argc)
         {
             setSunElevation(std::stof(argv[++i])); // after --sky
+        }
+        else if (arg == "--sun-behind")
+        {
+            // Behind the crowd sweep's camera (it looks along +y): shadows fall away from it. After --sky.
+            const float across = std::hypot(sSky.sunDirection[0], sSky.sunDirection[1]);
+            sSky.sunDirection[0] = 0.f;
+            sSky.sunDirection[1] = -across;
         }
         else if (arg == "--cloud-cover" && i + 1 < argc)
         {
