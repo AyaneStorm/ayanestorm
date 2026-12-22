@@ -64,7 +64,11 @@ vec3 sharpen(ivec2 pixel, ivec2 last, float sharpness)
     highest += max(highest, max(max(a, c), max(g, i)));
     const vec3 amount = sqrt(clamp(min(lowest, 2.0 - highest) / max(highest, vec3(1e-6)), 0.0, 1.0));
     const vec3 w = amount * (-1.0 / mix(8.0, 5.0, sharpness));
-    return clamp(((b + d + f + h) * w + e) / (1.0 + 4.0 * w), 0.0, 1.0);
+    // Never past what the cross holds: a dark hair strand on a bright wall went under 0, one
+    // channel before another, and showed black and blue dots (user, 22 December 2026).
+    const vec3 darkest = min(min(min(d, e), f), min(b, h));
+    const vec3 brightest = max(max(max(d, e), f), max(b, h));
+    return clamp(((b + d + f + h) * w + e) / (1.0 + 4.0 * w), darkest, brightest);
 }
 
 void main()

@@ -4935,6 +4935,7 @@ int main(int argc, char** argv)
 
 #ifdef ASR_HAS_DEVICE
     asrtest::gShadowInput = sShadow;
+    asrtest::gTone = sTone;
     asrtest::gAvatarDetail = sAvatarDetail;
     asrtest::gSky = sSky;
     if (vramStress) return asrtest::runVramStress(options, seconds, windowWidth, windowHeight, vramMode, audit, sScreenshot);
