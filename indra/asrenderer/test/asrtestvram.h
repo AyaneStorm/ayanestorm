@@ -34,6 +34,7 @@ enum class VramTestMode { Overcommit, ManagedTextures, AvatarSweep };
 int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_t width, uint32_t height, VramTestMode mode, bool audit,
                   const std::string& screenshot);
 extern asr::ShadowInput gShadowInput; // the shadow options the main program read
+extern asr::ToneInput gTone; // --smaa, --sharpness: the crowd takes these two alone
 extern asr::AvatarDetailInput gAvatarDetail; // --avatar-target-fps, --avatar-lod-pixels-max
 extern asr::SkyInput gSky; // --sky, --ao
 // Separate and MainOnly keep the same finest camera mesh for the twin comparison.

@@ -51,6 +51,7 @@ uint32_t gCrowdAvatars = 80;
 float gCrowdStep = 0.f;
 float gCrowdWalk = 0.f;
 asr::ShadowInput gShadowInput{};
+asr::ToneInput gTone{};
 asr::AvatarDetailInput gAvatarDetail{ 0.f };
 asr::SkyInput gSky = asr::earthSky();
 
@@ -223,6 +224,8 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         input.ui = &ui;
         input.audit = audit; // --audit: also counts shadow casters per cascade
         input.shadow = gShadowInput; // --shadow-interval, --shadow-lod-texels
+        input.tone.smaa = gTone.smaa;
+        input.tone.sharpness = gTone.sharpness;
         input.avatarDetail = gAvatarDetail; // --avatar-target-fps
         input.sky = &gSky;                  // --sky, --ao
         input.capture = capture;
