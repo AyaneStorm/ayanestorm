@@ -19,6 +19,11 @@
 *.nib binary
 *.rtf binary
 *.ttf binary
+# <AS:Chanayane> Texture tables: git took 2 bytes of the foam for line endings
+indra/asrenderer/shaders/*.rgba binary
+indra/asrenderer/shaders/*.rg binary
+indra/asrenderer/shaders/*.r binary
+# </AS:Chanayane>
 
 # Executables
 *.dll binary

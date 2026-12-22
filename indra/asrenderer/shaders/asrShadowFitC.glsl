@@ -30,7 +30,9 @@ layout(local_size_x = 128) in;
 
 // The practical split scheme: mostly logarithmic from the camera's near plane to
 // ASRendererShadowDistance, a little even so the far cascades are not all at the far end. At
-// 128 m and a 0.1 m near plane: 1.5, 5.4, 23.6 and 128 m. Cascade 0's texels (about 1.5 mm)
+// 128 m and a 0.1 m near plane: 1.5, 5.4, 23.6 and 128 m, with one more halfway (in ratio)
+// through the third, at 11 m: past 5.4 m texels went from 6 to 27 mm at once, and an avatar's
+// shadow lost its shape as the camera backed off (user, 22 December 2026). Cascade 0's texels (about 1.5 mm)
 // are finer than the narrowest edge needs, on purpose: sized to it (3.3 mm, cascade 0 to 3 m),
 // alpha tested hair locks switched whole texels as they swayed and the edges jumped from frame
 // to frame (close-up, 1 December 2026); finer texels move smoothly under the disc.
@@ -64,10 +66,19 @@ shared float sSplit[SHADOW_CASCADES];
 shared ivec2 sShift[SHADOW_CASCADES];
 shared bool sFull[SHADOW_CASCADES];
 
-float splitAt(uint k, uint cascades, float near, float far)
+float evenSplit(uint k, float near, float far)
 {
-    const float t = float(k) / float(cascades);
+    const float t = float(k) / float(SHADOW_CASCADES - 1u);
     return mix(near + (far - near) * t, near * pow(far / near, t), SPLIT_LOG_SHARE);
+}
+
+const uint SPLIT_ADDED = SHADOW_CASCADES - 2u; // the one halfway between its neighbours
+
+float splitAt(uint k, float near, float far)
+{
+    return k < SPLIT_ADDED ? evenSplit(k, near, far)
+         : k > SPLIT_ADDED ? evenSplit(k - 1u, near, far)
+         : sqrt(evenSplit(k - 1u, near, far) * evenSplit(k, near, far));
 }
 
 #include "asrShadowPlace.glsl"
@@ -275,7 +286,7 @@ void main()
         const float radius = shadow.lightDirection.w * size * 0.5;
         sOffset[t] = placeView(shadow, u, v, toLight, radius, view.camera.xyz);
         shadows.views[t] = shadow;
-        sSplit[t] = splitAt(t + 1u, cascades, near, far); // where readers leave it, along the view
+        sSplit[t] = splitAt(t + 1u, near, far); // where readers leave it, along the view
         sU[t] = u;
         sV[t] = v;
         sTexel[t] = shadow.lightDirection.w;
@@ -286,8 +297,8 @@ void main()
     {
         const ShadowView old = shadows.views[t];
         shadows.previous[t] = old; // the static layout puts it back if the pool cannot take this cascade
-        const float to = splitAt(t + 1u, cascades, near, far);
-        const vec2 sphere = sliceSphere(t == 0u ? near : splitAt(t, cascades, near, far), to, spread);
+        const float to = splitAt(t + 1u, near, far);
+        const vec2 sphere = sliceSphere(t == 0u ? near : splitAt(t, near, far), to, spread);
         const float needed = sphere.y;
         const float oldRadius = old.lightDirection.w * size * 0.5;
         // Its own map's light, not only this frame's move: a cascade that was not due when the
@@ -337,7 +348,10 @@ void main()
     barrier();
     if (t == 0u && lit)
     {
-        shadows.splits = vec4(sSplit[0], cascades > 1u ? sSplit[1] : 0.0, cascades > 2u ? sSplit[2] : 0.0, cascades > 3u ? sSplit[3] : 0.0);
+        for (uint k = 0u; k < cascades; ++k)
+        {
+            shadows.splits[k] = sSplit[k];
+        }
     }
 
     // A cascade drawn whole, or gone, holds none of what it held: its demand starts again
@@ -345,7 +359,7 @@ void main()
     if (t == 0u)
     {
         uint keep = 0u;
-        for (uint k = 0u; k < 4u; ++k)
+        for (uint k = 0u; k < SHADOW_CASCADES; ++k)
         {
             keep |= lit && k < cascades && !sFull[k] ? 1u << k : 0u;
         }

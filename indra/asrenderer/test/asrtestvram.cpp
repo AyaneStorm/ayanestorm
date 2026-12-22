@@ -50,6 +50,7 @@ bool gCrowdPatches = false;
 uint32_t gCrowdAvatars = 80;
 float gCrowdStep = 0.f;
 float gCrowdWalk = 0.f;
+float gCrowdDistance = 12.f;
 asr::ShadowInput gShadowInput{};
 asr::ToneInput gTone{};
 asr::AvatarDetailInput gAvatarDetail{ 0.f };
@@ -179,7 +180,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     scene.addInstance(ground);
     // --crowd-near: the camera at head height at the crowd's edge, so its nearest faces fall in
     // the finest cascades.
-    const float eye[3] = { 0.f, gCrowdNear ? -1.f : -12.f, gCrowdNear ? 1.7f : 7.f };
+    const float eye[3] = { 0.f, gCrowdNear ? -1.f : -gCrowdDistance, gCrowdNear ? 1.7f : 7.f * gCrowdDistance / 12.f };
     const float target[3] = { 0.f, 12.f, 2.f };
     const float aspect = float(width) / height;
     constexpr float FOV = 1.2f;
@@ -198,7 +199,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
     asr::FrameCapture* capture = nullptr;
     // A snapshot can miss every crowd caster between cascade updates. Track the
     // moving triangle peak of each cascade independently over each report period.
-    uint64_t movingPeak[4] = {};
+    uint64_t movingPeak[asr::SHADOW_CASCADES] = {};
     // --crowd-step: just before the screenshot every avatar moves away from the sun, so the cascades
     // not redrawn since still hold it where it was. With --shadow-interval 0, the right image.
     float stepX = 0.f, stepY = 0.f, stepSeconds = 0.f;
@@ -237,7 +238,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         if (audit)
         {
             const auto stats = device->sceneStats();
-            for (int c = 0; c < 4; ++c)
+            for (uint32_t c = 0; c < asr::SHADOW_CASCADES; ++c)
                 movingPeak[c] = std::max(movingPeak[c], stats.shadowViewTriangles[1][c]);
         }
         if (elapsed(refreshAt) >= 0.2)
@@ -289,13 +290,13 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
         for (uint32_t kind = 0; kind < 2; ++kind)
         {
             const auto& t = stats.shadowViewTriangles[kind];
-            printf("  last sample shadow %s triangles by cascade: %llu %llu %llu %llu, in a further cascade again: %llu\n", kind == 0 ? "static" : "moving",
-                   (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3],
+            printf("  last sample shadow %s triangles by cascade: %llu %llu %llu %llu %llu, in a further cascade again: %llu\n", kind == 0 ? "static" : "moving",
+                   (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3], (unsigned long long)t[4],
                    (unsigned long long)stats.shadowRepeatTriangles[kind]);
         }
-        printf("  peak moving triangles per cascade: %llu %llu %llu %llu\n",
-               (unsigned long long)movingPeak[0], (unsigned long long)movingPeak[1],
-               (unsigned long long)movingPeak[2], (unsigned long long)movingPeak[3]);
+        printf("  peak moving triangles per cascade: %llu %llu %llu %llu %llu\n",
+               (unsigned long long)movingPeak[0], (unsigned long long)movingPeak[1], (unsigned long long)movingPeak[2],
+               (unsigned long long)movingPeak[3], (unsigned long long)movingPeak[4]);
         for (auto& peak : movingPeak) peak = 0;
     };
     // Drain the initial crowd before comparing any frame rates.

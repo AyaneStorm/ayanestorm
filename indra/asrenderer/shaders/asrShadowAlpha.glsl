@@ -34,7 +34,7 @@ const float SHADOW_BLENDED_SOLID = 0.88;
 float shadowDither()
 {
     ivec2 at = ivec2(gl_FragCoord.xy);
-    if (vary_layer < 4u)
+    if (vary_layer < SHADOW_CASCADES)
     {
         at += ShadowViewsRef(ViewRef(push.view).shadowViews).views[vary_layer].origin;
     }
@@ -50,7 +50,7 @@ void main()
     const vec2 uvDx = dFdx(vary_uv);
     const vec2 uvDy = dFdy(vary_uv);
 
-    if (slot != 0u && vary_layer < 4u)
+    if (slot != 0u && vary_layer < SHADOW_CASCADES)
     {
         // The level read, as giveFeedback() counts it: texels across the texture. The alpha
         // is read with half the gradients (below), so one level finer (audit M5).
@@ -79,7 +79,7 @@ void main()
             // Kept with the cached tiles it was drawn into (asrShadowDemandC.glsl).
             const uint bit = 1u << ((vary_layer & 1u) * 16u + level);
             ShadowViewsRef shadows = ShadowViewsRef(ViewRef(push.view).shadowViews);
-            const uint word = slot * 2u + (vary_layer >> 1);
+            const uint word = slot * SHADOW_DEMAND_WORDS + (vary_layer >> 1);
             if ((shadows.demand[word] & bit) == 0u)
             {
                 atomicOr(shadows.demand[word], bit);

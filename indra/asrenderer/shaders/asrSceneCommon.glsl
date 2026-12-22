@@ -332,7 +332,8 @@ const uint AO_HALF = 1u << 24; // in aoLayout
 
 // Shadow views, as GpuShadowViews: the shadow fit pass writes them, the cull, the shadow draw
 // and every shadow reader read them.
-const uint SHADOW_CASCADES = 4u;
+const uint SHADOW_CASCADES = 5u;
+const uint SHADOW_DEMAND_WORDS = (SHADOW_CASCADES + 1u) / 2u; // asrscene.h: a texture slot's words in ShadowViewsRef::demand
 const uint SHADOW_VIEW_SHIFT = 26u;
 const uint SHADOW_INSTANCE_MASK = (1u << SHADOW_VIEW_SHIFT) - 1u;
 const uint SHADOW_LIGHT_NONE = 0u;
@@ -445,7 +446,7 @@ const uint SHADOW_DRAW_STATIC = 0u;
 const uint SHADOW_DRAW_MOVING = 1u;
 layout(buffer_reference, std430) buffer ShadowViewsRef
 {
-    vec4 splits;
+    float splits[8];
     uint count;
     uint light;
     uint keep;            // GpuShadowViews::keep: a bit per cascade whose demand bits stay
@@ -462,7 +463,7 @@ layout(buffer_reference, std430) buffer ShadowViewsRef
     uint localCount;      // GpuShadowViews::localCount: local maps, views SHADOW_CASCADES on
     uint movingViews;     // GpuShadowViews::movingViews: views with moving casters drawn last
     uint movingPad[3];
-    uint demand[];        // GpuShadowViews::demand, [slot * 2 + word]: words, as Metal has no atomics on a vector's element
+    uint demand[];        // GpuShadowViews::demand, [slot * SHADOW_DEMAND_WORDS + cascade / 2]: words, as Metal has no atomics on a vector's element
 };
 // The cascades redrawn this frame: by their rates (view.shadowDue), and all of them when the
 // casting light changes (sun, moon or none), so no cascade keeps the other light's map.

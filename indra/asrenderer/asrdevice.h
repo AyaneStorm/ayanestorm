@@ -216,7 +216,7 @@ struct SceneStats
     uint64_t shadowMovingKinds[SCENE_KINDS] = {}; // the same per kind (SCENE_KINDS order)
     // --audit only: shadow casters' triangles, static [0] and moving [1], per cascade, and
     // those drawn into more than one cascade, once per further cascade (GpuSceneCounts).
-    uint64_t shadowViewTriangles[2][4] = {};
+    uint64_t shadowViewTriangles[2][SHADOW_CASCADES] = {};
     uint64_t shadowRepeatTriangles[2] = {};
     uint32_t movingInstances = 0;     // INSTANCE_MOVING: moved within SHADOW_SETTLE_FRAMES
     uint32_t skinnedBindings = 0;     // rigged faces on skeletons (attached ones are moving content too)

@@ -5397,10 +5397,11 @@ private:
         {
             since[c] = std::chrono::duration<float, std::milli>(mRecordTime - mCascadeDrawn[c]).count();
         }
-        // The third by its load (asrshadowrate.h): what it has waited, made out of its own wait.
-        if (since[2] >= mShadowRate.wait(SHADOW_SECOND_FACTOR * mShadowInterval))
+        // The crowd's by its load (asrshadowrate.h): what it has waited, made out of its own wait.
+        float& crowd = since[SHADOW_CROWD_CASCADE];
+        if (crowd >= mShadowRate.wait(SHADOW_SECOND_FACTOR * mShadowInterval))
         {
-            since[2] = std::max(since[2], SHADOW_SECOND_FACTOR * mShadowInterval);
+            crowd = std::max(crowd, SHADOW_SECOND_FACTOR * mShadowInterval);
         }
         mShadowDue = mShadowReset || mShadowRetry ? (1u << SHADOW_CASCADES) - 1u : shadowCascadesDue(mShadowInterval, since);
         for (uint32_t c = 0; c < SHADOW_CASCADES; ++c)
@@ -6162,7 +6163,8 @@ private:
                 // Slots holding another image since: their kept demand was the old one's (S7).
                 forEachSlotRun(mFreshDemandSlots, [&](uint32_t first, uint32_t count)
                 {
-                    vkCmdFillBuffer(commands, mShadowViews.buffer, offsetof(GpuShadowViews, demand) + uint64_t(first) * 8, uint64_t(count) * 8, 0);
+                    vkCmdFillBuffer(commands, mShadowViews.buffer, offsetof(GpuShadowViews, demand) + uint64_t(first) * SHADOW_DEMAND_WORDS * 4,
+                                    uint64_t(count) * SHADOW_DEMAND_WORDS * 4, 0);
                 });
                 memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);

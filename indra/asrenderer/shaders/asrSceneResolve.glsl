@@ -720,7 +720,7 @@ vec4 terrainColor(ivec2 pixel, Terrain terrain, vec3 region, vec3 regionDx, vec3
 // GpuSceneCounts::seen (asrscene.h): what the frame showed. The CPU reads it a frame later
 // and skips the passes nothing showed. A read first: the atomic only until the bit is set.
 #include "asrWaterShared.glsl"
-const uint64_t SCENE_SEEN_OFFSET = 9732ul;
+const uint64_t SCENE_SEEN_OFFSET = 9740ul;
 const uint SCENE_SEEN_SKY = 1u;
 const uint SCENE_SEEN_WATER = 2u;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer SceneSeenRef { uint value; };
@@ -1092,9 +1092,9 @@ void main()
     {
         // Magenta: no cascade this frame. Grey: past the last. Darker: shadowed.
         const uint cascade = shadowCascadeAt(surfacePoint - view.camera.xyz);
-        const vec3 tints[4] = vec3[](vec3(1.0, 0.3, 0.3), vec3(0.3, 1.0, 0.3), vec3(0.3, 0.3, 1.0), vec3(1.0, 1.0, 0.3));
+        const vec3 tints[SHADOW_CASCADES] = vec3[](vec3(1.0, 0.3, 0.3), vec3(0.3, 1.0, 0.3), vec3(0.3, 0.3, 1.0), vec3(1.0, 1.0, 0.3), vec3(0.3, 1.0, 1.0));
         const vec3 tint = ShadowViewsRef(view.shadowViews).count == 0u ? vec3(1.0, 0.0, 1.0)
-                        : cascade == SHADOW_NO_CASCADE ? vec3(0.5) : tints[cascade & 3u];
+                        : cascade == SHADOW_NO_CASCADE ? vec3(0.5) : tints[min(cascade, SHADOW_CASCADES - 1u)];
         shown = vec4(tint * (0.25 + 0.75 * shadow.x * shadow.y) / max(ExposureRef(view.exposure).exposure, 1e-20), 1.0); // shown as is
     }
     else if (view.debugView == DEBUG_VIEW_CLUSTERS)
