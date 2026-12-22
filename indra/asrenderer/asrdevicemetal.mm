@@ -2616,10 +2616,11 @@ private:
         {
             since[c] = std::chrono::duration<float, std::milli>(mRecordTime - mCascadeDrawn[c]).count();
         }
-        // The third by its load (asrshadowrate.h): what it has waited, made out of its own wait.
-        if (since[2] >= mShadowRate.wait(SHADOW_SECOND_FACTOR * mShadowInterval))
+        // The crowd's by its load (asrshadowrate.h): what it has waited, made out of its own wait.
+        float& crowd = since[SHADOW_CROWD_CASCADE];
+        if (crowd >= mShadowRate.wait(SHADOW_SECOND_FACTOR * mShadowInterval))
         {
-            since[2] = std::max(since[2], SHADOW_SECOND_FACTOR * mShadowInterval);
+            crowd = std::max(crowd, SHADOW_SECOND_FACTOR * mShadowInterval);
         }
         mShadowDue = mShadowReset || mShadowRetry ? (1u << SHADOW_CASCADES) - 1u : shadowCascadesDue(mShadowInterval, since);
         for (uint32_t c = 0; c < SHADOW_CASCADES; ++c)
@@ -3619,7 +3620,8 @@ private:
                 id<MTLBlitCommandEncoder> blit = beginBlit();
                 forEachSlotRun(mFreshDemandSlots, [&](uint32_t first, uint32_t count)
                 {
-                    [blit fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, demand) + NSUInteger(first) * 8, NSUInteger(count) * 8) value:0];
+                    [blit fillBuffer:mShadowViews range:NSMakeRange(offsetof(GpuShadowViews, demand) + NSUInteger(first) * SHADOW_DEMAND_WORDS * 4,
+                                                                     NSUInteger(count) * SHADOW_DEMAND_WORDS * 4) value:0];
                 });
                 [blit updateFence:mSceneFence];
                 [blit endEncoding];

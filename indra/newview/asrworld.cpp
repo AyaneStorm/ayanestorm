@@ -5043,7 +5043,7 @@ void logMain(LogLines& out, F64 elapsed)
                  << stats.shadowMovingKinds[0] << "/" << stats.shadowMovingKinds[1] << "/" << stats.shadowMovingKinds[2] << "/"
                  << stats.shadowMovingKinds[3] << "/" << stats.shadowMovingKinds[4] << "/" << stats.shadowMovingKinds[5]
                  << "; moving triangles per cascade " << stats.shadowViewTriangles[1][0] << "/" << stats.shadowViewTriangles[1][1] << "/"
-                 << stats.shadowViewTriangles[1][2] << "/" << stats.shadowViewTriangles[1][3]
+                 << stats.shadowViewTriangles[1][2] << "/" << stats.shadowViewTriangles[1][3] << "/" << stats.shadowViewTriangles[1][4]
                  << "; moving instances "<< stats.movingInstances << ", skinned faces " << stats.skinnedInstances << " of which with a shadow twin "
                  << (stats.skinnedBindings - stats.skinnedInstances)
                  << "), retest entries " << stats.retestEntries << ", groups " << stats.groupEntries

@@ -23,26 +23,29 @@ void main()
     {
         return;
     }
-    uvec2 bits = uvec2(shadows.demand[slot * 2u], shadows.demand[slot * 2u + 1u]);
-    if (bits == uvec2(0u))
+    uint levels = 0u; // what any cascade holds
+    for (uint i = 0u; i < SHADOW_DEMAND_WORDS; ++i)
     {
-        return;
-    }
-    const uint keep = shadows.keep;
-    const uvec2 kept = bits & uvec2(((keep & 1u) != 0u ? 0xFFFFu : 0u) | ((keep & 2u) != 0u ? 0xFFFF0000u : 0u),
-                                    ((keep & 4u) != 0u ? 0xFFFFu : 0u) | ((keep & 8u) != 0u ? 0xFFFF0000u : 0u));
-    if (kept != bits)
-    {
-        bits = kept;
-        shadows.demand[slot * 2u] = bits.x;
-        shadows.demand[slot * 2u + 1u] = bits.y;
+        const uint at = slot * SHADOW_DEMAND_WORDS + i;
+        const uint bits = shadows.demand[at];
+        if (bits == 0u)
+        {
+            continue;
+        }
+        const uint keep = shadows.keep >> (2u * i);
+        const uint kept = bits & (((keep & 1u) != 0u ? 0xFFFFu : 0u) | ((keep & 2u) != 0u ? 0xFFFF0000u : 0u));
+        if (kept != bits)
+        {
+            shadows.demand[at] = kept;
+        }
+        levels |= (kept & 0xFFFFu) | (kept >> 16);
     }
     const uint feedback = view.feedback;
-    if (feedback == 0u || bits == uvec2(0u))
+    if (feedback == 0u || levels == 0u)
     {
         return;
     }
-    const int level = max(max(findMSB(bits.x & 0xFFFFu), findMSB(bits.x >> 16)), max(findMSB(bits.y & 0xFFFFu), findMSB(bits.y >> 16)));
+    const int level = findMSB(levels);
     const uint word = ((feedback >> 4) << FEEDBACK_LEVEL_BITS) | uint(level + 1);
     FeedbackRef seen = FeedbackRef(push.feedback);
     if (seen.words[slot] < word)

@@ -35,6 +35,7 @@ int runVramStress(const asr::DeviceOptions& options, double holdSeconds, uint32_
                   const std::string& screenshot);
 extern asr::ShadowInput gShadowInput; // the shadow options the main program read
 extern asr::ToneInput gTone; // --smaa, --sharpness: the crowd takes these two alone
+extern float gCrowdDistance; // --crowd-distance M: the camera this far before the front row, 12 by default
 extern asr::AvatarDetailInput gAvatarDetail; // --avatar-target-fps, --avatar-lod-pixels-max
 extern asr::SkyInput gSky; // --sky, --ao
 // Separate and MainOnly keep the same finest camera mesh for the twin comparison.

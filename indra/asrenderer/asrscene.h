@@ -207,7 +207,7 @@ constexpr uint32_t CULL_GROUPS_PER_WORKGROUP = CULL_GROUP_SIZE / CLUSTER_GROUP_S
 // instance is loaded, sized and given its LOD once for all of them. A shadow list entry's
 // instance carries its view above SHADOW_VIEW_SHIFT, and one draw sends each cluster to its
 // view's layer.
-constexpr uint32_t SHADOW_CASCADES = 4;
+constexpr uint32_t SHADOW_CASCADES = 5;
 constexpr uint32_t MAX_SHADOW_VIEWS = 32;
 // Local light maps (doc/ayanestorm-new-renderer-local-lights.md, batch B): views from
 // SHADOW_CASCADES up, each in a square of the local layers that follow the cascades' (the atlas).
@@ -219,6 +219,7 @@ constexpr float SHADOW_LOCAL_NEAR = 0.1f;  // metres: a projector's near plane a
 constexpr uint32_t SHADOW_VIEW_SHIFT = 26; // instances stay below 1 << 26
 // The static cache (doc/ayanestorm-new-renderer-shadows.md, The design, item 2).
 constexpr uint32_t SHADOW_DEMAND_SLOTS = 65536; // MAX_TEXTURES (asruilist.h): GpuShadowViews::demand
+constexpr uint32_t SHADOW_DEMAND_WORDS = (SHADOW_CASCADES + 1) / 2; // a slot's words there, 16 bits a cascade
 constexpr uint32_t SHADOW_TILES = 32;          // dirty tiles across a map, a bit each in a row word
 constexpr uint32_t SHADOW_SETTLE_FRAMES = 30;  // frames a moved instance stays moving content
 constexpr uint32_t SHADOW_MAX_DIRTY = 4096;    // world spheres a frame can report; past it, everything is redrawn
@@ -242,23 +243,26 @@ inline uint32_t shadowMapSize(uint64_t budget, float resolutionScale)
     return size <= float(SHADOW_MAP_MIN) ? SHADOW_MAP_MIN : size >= float(SHADOW_MAP_MAX) ? SHADOW_MAP_MAX : (uint32_t(size + 32.f) / 64u) * 64u;
 }
 constexpr float SHADOW_DISTANCE_MAX = 512.f; // metres ASRendererShadowDistance may ask for, as OpenGL's reach
-// Each cascade at its own rate, static and moving casters alike. The two nearest (to about 5 m
-// at 128 m of shadows) every frame, so a moving avatar's own shadow never lags it (shadow
-// rebuild, 1 December 2026); the third (to about 23 m, where crowds stand) every
-// SHADOW_SECOND_FACTOR times ASRendererShadowInterval (10 a second by default, the user's crowd
-// rate of 30 November 2026); the farthest once a second, together with the others, as static
-// LOD changes need every view redrawn at once (takeLod() in asrSceneCullC.glsl). An interval
-// of 0: every frame.
+// Each cascade at its own rate, static and moving casters alike. All but the last two (to about
+// 11 m at 128 m of shadows) every frame, so a moving avatar's own shadow never lags it (shadow
+// rebuild, 1 December 2026; to 5 m until 22 December 2026, when a walking avatar's shadow
+// jumped as soon as the camera backed off); the last but one (to about 23 m, where crowds
+// stand) by its load (ShadowRate), at the slowest every SHADOW_SECOND_FACTOR times
+// ASRendererShadowInterval (10 a second by default, the user's crowd rate of 30 November
+// 2026); the farthest once a second, together with the others, as static LOD changes need
+// every view redrawn at once (takeLod() in asrSceneCullC.glsl). An interval of 0: every frame.
+constexpr uint32_t SHADOW_CROWD_CASCADE = SHADOW_CASCADES - 2;
 constexpr float SHADOW_SECOND_FACTOR = 1.5f;
 constexpr float SHADOW_FAR_INTERVAL = 1000.f; // milliseconds
 inline uint32_t shadowCascadesDue(float interval, const float since[SHADOW_CASCADES])
 {
     const uint32_t all = (1u << SHADOW_CASCADES) - 1u;
-    if (interval <= 0.f || since[3] >= SHADOW_FAR_INTERVAL)
+    if (interval <= 0.f || since[SHADOW_CASCADES - 1] >= SHADOW_FAR_INTERVAL)
     {
         return all;
     }
-    return since[2] >= SHADOW_SECOND_FACTOR * interval ? 7u : 3u;
+    const uint32_t always = (1u << SHADOW_CROWD_CASCADE) - 1u; // not `near`: windows.h defines it
+    return since[SHADOW_CROWD_CASCADE] >= SHADOW_SECOND_FACTOR * interval ? always | (1u << SHADOW_CROWD_CASCADE) : always;
 }
 constexpr uint32_t SHADOW_GROUP_ENTRY_BYTES = 12; // instance, group, and a bit per shadow view it passed
 constexpr uint32_t SHADOW_LIGHT_NONE = 0;   // GpuShadowViews::light
@@ -669,8 +673,8 @@ struct GpuSceneCounts
     // asrSceneResolve.glsl). The CPU reads them a frame later and skips work nothing showed.
     uint32_t seen;
 };
-static_assert(sizeof(GpuSceneCounts) == 2824 + 2 * (MAX_SHADOW_VIEWS - SHADOW_CASCADES) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16, "shaders read this layout");
-static_assert(offsetof(GpuSceneCounts, seen) == 9732, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
+static_assert(sizeof(GpuSceneCounts) == 2792 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
+static_assert(offsetof(GpuSceneCounts, seen) == 9740, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
 constexpr uint32_t SCENE_SEEN_SKY = 1u << 0;   // a pixel showed the sky
 constexpr uint32_t SCENE_SEEN_WATER = 1u << 1; // a pixel showed water: the camera above it, a surface or the horizon below it
 constexpr uint32_t SCENE_SEEN_ALL = ~0u;       // before any readback: everything runs
@@ -702,7 +706,7 @@ static_assert(sizeof(GpuShadowView) == 224, "shaders read this layout");
 
 struct GpuShadowViews
 {
-    float splits[4];   // each cascade's far distance from the camera, metres
+    float splits[8];   // each cascade's far distance from the camera, metres; SHADOW_CASCADES of them
     uint32_t count;    // views filled this frame, 0 with no light to cast
     uint32_t light;    // SHADOW_LIGHT_*
     uint32_t keep;     // a bit per cascade whose demand bits stay this frame: one drawn whole, or gone, starts again
@@ -728,13 +732,13 @@ struct GpuShadowViews
     uint32_t movingPad[3];
     // What the cached maps hold of each texture slot, as texture feedback (asrShadowFitC.glsl
     // adds it every frame): a bit per level (1 << level, FEEDBACK_MAX_LEVEL + 1 levels) per
-    // cascade, cascades 0-1 in the first word and 2-3 in the second. Drawn by asrShadowMaskedF,
+    // cascade, two cascades a word, from the first. Drawn by asrShadowMaskedF,
     // cleared with a cascade's full redraw. Without it a texture only a shadow showed (a leaf
     // canopy off screen) lost its size, and its shadow changed shape as the camera turned.
-    uint32_t demand[SHADOW_DEMAND_SLOTS][2];
+    uint32_t demand[SHADOW_DEMAND_SLOTS][SHADOW_DEMAND_WORDS];
 };
-static_assert(sizeof(GpuShadowViews) == 48 + MAX_SHADOW_VIEWS * 224 + 2 * MAX_SHADOW_VIEWS * SHADOW_TILES * 4 + SHADOW_CASCADES * 224 +
-                                         4 * SCENE_LISTS * 4 + 32 + SHADOW_DEMAND_SLOTS * 8,
+static_assert(sizeof(GpuShadowViews) == 64 + MAX_SHADOW_VIEWS * 224 + 2 * MAX_SHADOW_VIEWS * SHADOW_TILES * 4 + SHADOW_CASCADES * 224 +
+                                         4 * SCENE_LISTS * 4 + 32 + SHADOW_DEMAND_SLOTS * SHADOW_DEMAND_WORDS * 4,
               "shaders read this layout");
 static_assert(offsetof(GpuSceneCounts, guardBits) == 816, "asrSceneResolve.glsl's GUARD_OFFSET");
 static_assert(offsetof(GpuSceneCounts, macoitTailSeen) == 832, "asrSceneMacOIT.glsl's MACOIT_TAIL_SEEN_OFFSET");

@@ -104,9 +104,13 @@ function(asr_add_shader source outputs_var)
     endif()
 
     set(spv ${ASR_SHADER_OUTPUT_DIR}/${stem}.spv)
+    # glslang lists what each shader includes: the lists below missed some, and a shader could
+    # stay as it was when only an included file changed.
+    set(deps ${CMAKE_CURRENT_BINARY_DIR}/${stem}.d)
     add_custom_command(OUTPUT ${spv}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${ASR_SHADER_OUTPUT_DIR}
-        COMMAND ${ASR_GLSLANG} -V -g --target-env vulkan1.3 -S ${stage} ${defines} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${spv} ${source}
+        COMMAND ${ASR_GLSLANG} -V -g --target-env vulkan1.3 -S ${stage} ${defines} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders --depfile ${deps} -o ${spv} ${source}
+        DEPFILE ${deps}
         DEPENDS ${source} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCommon.glsl
             ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneCounts.glsl
             ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneVisibilityVertex.glsl

@@ -4321,8 +4321,8 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             for (uint32_t kind = 0; kind < 2; ++kind)
             {
                 const auto& t = stats.shadowViewTriangles[kind];
-                printf("shadow %s triangles by cascade: %llu %llu %llu %llu, in a further cascade again: %llu\n", kind == 0 ? "static" : "moving",
-                       (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3],
+                printf("shadow %s triangles by cascade: %llu %llu %llu %llu %llu, in a further cascade again: %llu\n", kind == 0 ? "static" : "moving",
+                       (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3], (unsigned long long)t[4],
                        (unsigned long long)stats.shadowRepeatTriangles[kind]);
             }
         }
@@ -4818,6 +4818,10 @@ int main(int argc, char** argv)
         else if (arg == "--crowd-avatars" && i + 1 < argc)
         {
             asrtest::gCrowdAvatars = uint32_t(std::max(atoi(argv[++i]), 1));
+        }
+        else if (arg == "--crowd-distance" && i + 1 < argc)
+        {
+            asrtest::gCrowdDistance = std::stof(argv[++i]);
         }
         else if (arg == "--crowd-walk" && i + 1 < argc)
         {
