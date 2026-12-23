@@ -35,6 +35,9 @@ CloudHit cloudAbove(Atmosphere a, vec3 point, vec3 light)
     return cloudHitAt(a, (fromCentre + light * t) / radius, abs(t));
 }
 
+// How forward water droplets scatter (the asymmetry of their phase function).
+const float CLOUD_ASYMMETRY = 0.85;
+
 void main()
 {
     ViewRef view = ViewRef(push.view);
@@ -48,6 +51,12 @@ void main()
     if (gl_GlobalInvocationID.xy == uvec2(0u))
     {
         result.cloudLights = (shaded[0] ? 1u : 0u) | (shaded[1] ? 2u : 0u);
+        // A cloud absorbs next to nothing: of optical depth t it lets e^-t through unscattered,
+        // and 1 / (1 + 3/4 (1 - g) t) in all (two-stream approximation). The difference is the
+        // light that comes down scattered, here as a share of what the direct beam lost.
+        const float depth = -log(max(through, 1e-6));
+        const float all = 1.0 / (1.0 + 0.75 * (1.0 - CLOUD_ASYMMETRY) * depth);
+        result.cloudDiffused = clamp((all - through) / max(1.0 - through, 1e-6), 0.0, 1.0);
     }
     if (!shaded[0] && !shaded[1])
     {

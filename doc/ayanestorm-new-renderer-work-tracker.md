@@ -95,7 +95,8 @@ Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-
 
 - BUILT, viewer check pending. Not a regression: only OpenGL mode had it. asrCloudShadeC.glsl makes a 128 x 128 map (16 m cells, on a world grid) of the sun and moon light through the 2D clouds each frame, kept after the exposure in its buffer; `cloudShade()` multiplies it into sunMoonShadow() where surfaces, Mac OIT and water are lit. Shadow maps, filter and blur untouched. Strength: ASRenderVolumetricLightingCloudThickness, as OpenGL (e^(-thickness x coverage)); 0 turns it off.
 - Tested on Metal: thickness 0 gives the committed picture (1 or 2 pixels off by one level, as two runs of one version); clear sun 1.00, behind cloud 0.59 to 0.47 of the light; water and moon; self-tests; validation. Vulkan compiled, not run: the viewer was open.
-- Not done: light bounced off the ground and by the reflection probes is not dimmed; OpenGL's fill light under clouds, which fades the sun's shadows there, is left out, so shadows stay, fainter.
+- Viewer: the shade works (user, 23 Dec 2026), but was too dark: the light a cloud scatters was lost. BUILT in asrenderer_test, viewer check pending: that light now comes back from the whole sky, without direction or map shadow (`gCloudDiffused` in surfaceIrradiance()), held back indoors and in creases as the sky's light is (`gSkyOpenness`, from probeAmbient()). Its amount follows the thickness: 1 / (1 + 3/4 (1 - g) t) of the light in all, g = 0.85, minus the direct e^-t (asrCloudShadeC.glsl). Full cover (coverage 0.6), sun at 45 degrees: 0.26 of the clear light before, 0.87 now on Metal, 0.86 on Vulkan; thickness 0 unchanged; self-tests and validation pass on both.
+- Not done: light bounced off the ground and by the reflection probes is not dimmed.
 
 ## Snapshots do not exist with the new renderer (user, 23 Dec 2026)
 

@@ -245,6 +245,7 @@ vec3 probeAmbient(vec3 normal)
     const vec3 sky = ambientIrradiance(normal);
     if (gProbeCount == 0u || view.debugView == DEBUG_VIEW_NO_PROBE_AMBIENT)
     {
+        gSkyOpenness = gAmbientOcclusion;
         return sky * gAmbientOcclusion;
     }
     ExposureRef e= ExposureRef(view.exposure);
@@ -271,6 +272,8 @@ vec3 probeAmbient(vec3 normal)
     {
         ambient = max(ambient, mix(ambient, sky, e.ambient[1].w));
     }
+    const vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
+    gSkyOpenness = min(dot(ambient, luminance) / max(dot(sky, luminance), 1e-20), 1.0) * gAmbientOcclusion;
     return ambient * gAmbientOcclusion;
 }
 

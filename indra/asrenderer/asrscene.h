@@ -1084,7 +1084,8 @@ struct GpuExposure
     // The clouds' shade on the world (asrCloudShadeC.glsl), read by cloudShade() in asrSceneCommon.glsl.
     float cloudAxes[4][4]; // the map's two axes across the light, for the sun then the moon; w: the camera's place in its cell
     uint32_t cloudLights;  // bit 0 the sun, bit 1 the moon: shaded by clouds this frame
-    uint32_t pad8[3];
+    float cloudDiffused;   // of the light a cloud keeps from the direct beam, the share that still comes down, scattered
+    uint32_t pad8[2];
     uint32_t cloudShade[CLOUD_SHADE_SIZE * CLOUD_SHADE_SIZE]; // two 16-bit shares, the sun's and the moon's
 };
 static_assert(offsetof(GpuExposure, cloudAxes) == 256 && offsetof(GpuExposure, cloudShade) == 336, "shaders read this layout");

@@ -561,7 +561,8 @@ layout(buffer_reference, std430) buffer ExposureRef
     vec4 ambient[9];    // offset 112
     vec4 cloudAxes[4];  // offset 256: GpuExposure::cloudAxes, two for the sun and two for the moon
     uint cloudLights;   // offset 320
-    uint cloudPad[3];
+    float cloudDiffused; // of the light a cloud keeps from the direct beam, the share that still comes down, scattered
+    uint cloudPad[2];
     uint cloudShade[];  // offset 336: asrCloudShadeC.glsl's map, the sun's share and the moon's
 };
 const uint CLOUD_SHADE_SIZE = 128u;   // cells a side, as asrscene.h
@@ -832,6 +833,9 @@ vec3 ambientIrradiance(vec3 normal)
 
 // The share of the sun's and the moon's light the clouds let through to a point, metres from
 // the camera (asrCloudShadeC.glsl). Multiplies sunMoonShadow(), after its filter and blur.
+// The light the clouds scatter there instead goes to gCloudDiffused, for surfaceIrradiance().
+vec2 gCloudDiffused = vec2(0.0); // the sun's and the moon's share coming down from the whole cloud
+float gSkyOpenness = 1.0;        // how much of the open sky's light the point receives: set by probeAmbient()
 vec2 cloudShade(vec3 relative)
 {
     ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
@@ -855,6 +859,7 @@ vec2 cloudShade(vec3 relative)
         const vec2 rows = mix(corners.xz, corners.yw, f.x);
         shade[i] = mix(rows.x, rows.y, f.y);
     }
+    gCloudDiffused = lights == 0u ? vec2(0.0) : (1.0 - shade) * e.cloudDiffused;
     return shade;
 }
 
@@ -863,10 +868,15 @@ vec2 cloudShade(vec3 relative)
 // Opaque surfaces and every Mac OIT layer take this one function, so a blended layer is lit
 // as what it covers. `shadow` is the sun's and the moon's share reaching the surface
 // (sunMoonShadow() in asrShadow.glsl), `ambient` probeAmbient() or the sky's ambientIrradiance().
+// Under a cloud, what it scatters comes from the whole sky: no direction, so no shadow from
+// the maps, but as little of it indoors and in creases as of the sky's own light.
 vec3 surfaceIrradiance(vec3 ambient, vec3 normal, vec2 shadow)
 {
     ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
+    const vec3 diffused = e.sunLight * (max(e.sunDirection.z, 0.0) * gCloudDiffused.x)
+                        + e.moonLight * (max(e.moonDirection.z, 0.0) * gCloudDiffused.y);
     return ambient * e.ambient[0].w
+         + diffused * ((0.5 + 0.5 * normal.z) * gSkyOpenness)
          + e.sunLight * (max(dot(normal, e.sunDirection), 0.0) * shadow.x)
          + e.moonLight * (max(dot(normal, e.moonDirection), 0.0) * shadow.y);
 }
