@@ -52,9 +52,10 @@ layout(buffer_reference, std430) buffer ProbeWorkRef
 };
 
 // The water's planar reflection (doc/ayanestorm-new-renderer-water-planar.md): the main view
-// mirrored by the water plane, drawn by the probes' passes at half the screen's size. Its
-// planes, a word per texel each: color then normal (asrProbeF.glsl; once lit, the light as two
-// half float pairs, exposed), then the distance from the mirrored eye (0: nothing there).
+// mirrored by the water plane, drawn by the probes' passes at half the screen's size into set
+// 1's 35 to 37 (asrProbeF.glsl: color, normal, distance from the mirrored eye, 0 for nothing
+// there). Then its light, exposed, by lightReflection() in asrWater.glsl: a plane of words of
+// two half floats, red and green, then one of blue and the cover.
 layout(buffer_reference, std430) buffer PlanarRef
 {
     uint words[];

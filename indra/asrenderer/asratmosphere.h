@@ -474,16 +474,16 @@ struct RippleClock
 
 // Fills out's ripple fields from the sky's sources and clock, and advances the clock. Call
 // once per frame after fillAtmosphere(); camera: the camera's position in its frame. Hidden
-// water (waterInView() false) runs no steps.
+// water (none possible, or none shown lately: setWaterVisible()) runs no steps.
 void advanceRipples(GpuAtmosphere& out, const SkyInput& sky, const float camera[3], bool visible, RippleClock& clock);
 
 // Called after the backend supplies waterSpectrum. True schedules a grid update.
 bool advanceImpacts(GpuAtmosphere& out, double time, const float camera[3], RippleClock& clock);
 
-// Whether any of the view's rays can meet water from above: the camera above the lowest
-// water and its lowest frustum ray pointing down, and seen: an earlier frame showed water
-// (SCENE_SEEN_WATER). Else the water pass is skipped entirely.
+// WATER_GATE_* (asrscene.h): whether any of the view's rays can meet water from above, the
+// camera above the lowest water and its lowest frustum ray pointing down. Walls and floors
+// may still hide it: the GPU finds that out in the same frame (asrShadowReceiversC.glsl).
 // viewRows, focal: SceneCamera3D's (world to camera, looking down -Z; projection scales).
-bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2], bool seen);
+uint32_t waterGate(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2]);
 
 } // namespace asr

@@ -45,7 +45,9 @@
  *                   [--capture-linear FILE] with --screenshot: scene colour before tone mapping, as a PFM
  *                   [--projector-aspect K] --projector images K times as wide as tall
  *                   [--lake]             a sloping sand bed with rocks at x 250-410: use --water 0
- *                   [--pbr-grid]       material spheres under a point light and a projector: use its --camera, at night
+ *                   [--mirror-test M]    with --lake --vsync --stall 0: a moving shadow on a wall M metres away, seen only in the water
+ *                   [--camera-flip]      with --camera: at its target one frame in four, else at the sky
+ *                   [--pbr-grid]      material spheres under a point light and a projector: use its --camera, at night
  *                   [--validate]         turn on the Vulkan validation layers
  *                   [--vsync]            wait for the display
  *                   [--shaders DIR]      compiled shader folder
@@ -142,7 +144,9 @@ bool sLookMoon = false; // --look-moon
 bool sLookSun = false;  // --look-sun: level, towards the sun's azimuth
 bool sFixedCamera = false; // --camera EX EY EZ TX TY TZ: a still camera, eye then target
 float sCameraTurn = 0.f;   // --camera-turn DEGREES: that camera swings left and right
+bool sCameraFlip = false;  // --camera-flip: TestCity::cameraFlip
 bool sSheetTest = false;   // --sheet-test: TestCity::addSheetCheck()
+bool sMirrorTest = false;  // --mirror-test: TestCity::addMirrorCheck(), its camera unless --camera
 bool sGlassTest = false;   // --glass-test: TestCity::addGlassCheck(), its camera unless --camera
 float sFixedCameraValues[6]{};
 int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera starts
@@ -3234,18 +3238,23 @@ void testFrameGraph()
            orderOf(asr::PassMacOITFar) < orderOf(asr::PassWater) &&
            orderOf(asr::PassWater) < orderOf(asr::PassMacOITResolve),
            "Mac OIT splits at this frame's waves and resolves on either side of water");
-    asr::setWaterVisible(scene, false);
+    asr::setWaterVisible(scene, false, false);
     expect(scene.compile(error) && !scene.isRunning(asr::PassWaterWake) && !scene.isRunning(asr::PassWaterSpectrum) && !scene.isRunning(asr::PassMacOITFar) &&
            !scene.isRunning(asr::PassWater) && scene.isRunning(asr::PassMacOITColor) && scene.isRunning(asr::PassMacOITResolve),
            "no water skips the spectrum, far resolve and refraction");
-    asr::setWaterVisible(scene, true);
+    asr::setWaterVisible(scene, true, false);
+    expect(scene.compile(error) && scene.isRunning(asr::PassWater) && scene.isRunning(asr::PassWaterReflection) && !scene.isRunning(asr::PassWaterSpectrum) &&
+           !scene.isRunning(asr::PassMacOITFar) && orderOf(asr::PassShadowReceivers) < orderOf(asr::PassWaterReflection) &&
+           orderOf(asr::PassWaterReflection) < orderOf(asr::PassShadowMovingCull),
+           "water that may show waits for the GPU, its reflection ahead of the moving casters");
+    asr::setWaterVisible(scene, true, true);
     expect(scene.compile(error) && scene.isRunning(asr::PassMacOITFar) && orderOf(asr::PassWaterWake) < orderOf(asr::PassWater),
            "water restores the far resolve and steps wakes before shading");
-    asr::setWaterVisible(scene, false, true);
+    asr::setWaterVisible(scene, false, false, true);
     expect(scene.compile(error) && scene.isRunning(asr::PassWaterWake) && scene.isRunning(asr::PassWater) &&
            !scene.isRunning(asr::PassWaterSpectrum) && !scene.isRunning(asr::PassMacOITResolve),
            "wake heights isolate the simulation from spectrum and blended geometry");
-    asr::setWaterVisible(scene, true);
+    asr::setWaterVisible(scene, true, true);
     scene.setSink(asr::ResultAuditPixels, CopyRead, true);
     expect(scene.compile(error) && scene.isRunning(asr::PassAuditDraw), "asking for the audit runs it");
     expect(scene.passCount() <= asr::MAX_TIMED_PASSES, "every scene pass can be timed");
@@ -4057,6 +4066,18 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         {
             city->addSheetCheck();
         }
+        if (sMirrorTest)
+        {
+            float camera[6];
+            city->addMirrorCheck(sSky.sunDirection, camera);
+            // The wall itself, with --camera: the mirrored view's direction.
+            std::printf("mirror wall --camera %.3f %.3f %.3f %.3f %.3f %.3f\n", camera[0], camera[1], camera[2], camera[3], camera[4], camera[2] + 2.5f);
+            if (!sFixedCamera)
+            {
+                sFixedCamera = true;
+                std::copy(camera, camera + 6, sFixedCameraValues);
+            }
+        }
         if (sGlassTest)
         {
             float camera[6];
@@ -4070,6 +4091,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         }
         city->fixedCamera = sFixedCamera;
         city->fixedTurn = sCameraTurn;
+        city->cameraFlip = sCameraFlip;
         std::copy(sFixedCameraValues, sFixedCameraValues + 3, city->fixedEye);
         std::copy(sFixedCameraValues + 3, sFixedCameraValues + 6, city->fixedTarget);
         if (sLookMoon)
@@ -4638,6 +4660,15 @@ int main(int argc, char** argv)
         else if (arg == "--sheet-test")
         {
             sSheetTest = true;
+        }
+        else if (arg == "--mirror-test" && i + 1 < argc)
+        {
+            sMirrorTest = true;
+            asrtest::TestCity::sMirrorDistance = std::stof(argv[++i]);
+        }
+        else if (arg == "--camera-flip")
+        {
+            sCameraFlip = true;
         }
         else if (arg == "--glass-test")
         {

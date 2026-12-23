@@ -717,21 +717,9 @@ vec4 terrainColor(ivec2 pixel, Terrain terrain, vec3 region, vec3 regionDx, vec3
 #ifdef ASR_WATER
 #include "asrWater.glsl" // its own main()
 #else
-// GpuSceneCounts::seen (asrscene.h): what the frame showed. The CPU reads it a frame later
-// and skips the passes nothing showed. A read first: the atomic only until the bit is set.
 #include "asrWaterShared.glsl"
-const uint64_t SCENE_SEEN_OFFSET = 20492ul;
-const uint SCENE_SEEN_SKY = 1u;
-const uint SCENE_SEEN_WATER = 2u;
+const uint64_t SCENE_SEEN_OFFSET = 20492ul; // GpuSceneCounts::seen (asrscene.h)
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer SceneSeenRef { uint value; };
-void markSeen(uint bits)
-{
-    SceneSeenRef seen = SceneSeenRef(push.output_counts + SCENE_SEEN_OFFSET);
-    if (bits != 0u && (seen.value & bits) != bits)
-    {
-        atomicOr(seen.value, bits);
-    }
-}
 
 // GpuSceneCounts::cursorInstance and cursorSolid, which follow `seen`.
 void noteCursor(ViewRef view, ivec2 pixel, uint instance)
@@ -742,18 +730,6 @@ void noteCursor(ViewRef view, ivec2 pixel, uint instance)
         SceneSeenRef(push.output_counts + SCENE_SEEN_OFFSET + 4ul).value = instance + 1u;
         SceneSeenRef(push.output_counts + SCENE_SEEN_OFFSET + 8ul).value = floatBitsToUint(depth > 0.0 ? view.projection.z / depth : 0.0);
     }
-}
-
-// Water shows where the camera is above it and the view meets it: a surface below its
-// level (seen through it), or a sky pixel looking below the horizon over the open sea.
-bool waterShown(ViewRef view, vec3 point)
-{
-    AtmosphereRef water = AtmosphereRef(view.atmosphere);
-    if (water.waterGrid.z <= 0.0 || view.camera.z < waterHeightAt(water, view.camera.xy))
-    {
-        return false;
-    }
-    return point.z < waterHeightAt(water, point.xy);
 }
 
 void main()
@@ -783,8 +759,6 @@ void main()
         const float pixelAngle = 2.0 / (view.pixelSize.x * view.projection.x);
         // Pre-exposed: night light falls far below what the half-float target keeps.
         const vec3 direction = viewDirection(view, ndc);
-        // Below the horizon over the open sea: the void water's.
-        markSeen(SCENE_SEEN_SKY | (direction.z < 0.0 && waterShown(view, view.camera.xyz + direction * 1e5) ? SCENE_SEEN_WATER : 0u));
         const vec3 sky = background(pixel, loadAtmosphere(view.atmosphere), direction, pixelAngle);
         // Inside half floats after exposure: an infinite sun made bloom spread over the clouds in
         // front of it (user: the sun no longer hidden by clouds).
@@ -959,10 +933,6 @@ void main()
 
     const Atmosphere atmosphere = loadAtmosphere(view.atmosphere);
     const vec3 surfacePoint = world * bary.weights;
-    if (waterShown(view, surfacePoint))
-    {
-        markSeen(SCENE_SEEN_WATER); // a surface below the water, seen through it
-    }
     // The side seen: the triangle's own face, turned towards the camera.
     const vec3 face = cross(world[1] - world[0], world[2] - world[0]);
     const vec3 seen = dot(face, view.camera.xyz - surfacePoint) < 0.0 ? -face : face;

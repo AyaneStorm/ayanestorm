@@ -55,6 +55,18 @@ float waterHeightAt(AtmosphereRef a, vec2 xy)
     return a.waterHeights[i >> 2][i & 3u];
 }
 
+// Water shows where the camera is above it and the view meets it: a surface below its
+// level (seen through it), or a sky pixel looking below the horizon over the open sea.
+bool waterShown(ViewRef view, vec3 point)
+{
+    AtmosphereRef water = AtmosphereRef(view.atmosphere);
+    if (water.waterGrid.z <= 0.0 || view.camera.z < waterHeightAt(water, view.camera.xy))
+    {
+        return false;
+    }
+    return point.z < waterHeightAt(water, point.xy);
+}
+
 // The bed around the camera (asratmosphere.h WaterBed, baked by bakeWaterBed()): per cell
 // the depth, the long waves' delay (Sierra Water's shoal.js) and its x and y slopes.
 layout(buffer_reference, std430) readonly buffer WaterBedRef { uvec2 cells[]; };

@@ -9,15 +9,27 @@
  *
  * Mac OIT's layers are not in the depth: the camera cull marks their clusters' bounds
  * before this pass (markBlendedReceivers() in asrSceneCullC.glsl).
+ *
+ * Also tells, before anything is lit, whether this frame shows sky or water: the stars and
+ * the water passes take their GPU arguments from it (noteSeen()), so they cost nothing where
+ * nothing shows them and miss no frame when something does. Run again over the water's planar
+ * reflection (RECEIVERS_PLANAR), whose surfaces read the maps where the screen may not.
  */
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
 #include "asrSceneCommon.glsl"
 
+layout(set = 0, binding = 1) uniform sampler samplers[4]; // asrAtmosphere.glsl's
+#include "asrAtmosphere.glsl"
+#include "asrWaterShared.glsl"
+#include "asrSceneCounts.glsl"
+#include "asrProbes.glsl"
+
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(set = 1, binding = 3) uniform texture2D depthImage;
+layout(set = 1, binding = 37) uniform texture2D planarDistanceImage; // asrProbes.glsl's PlanarRef
 
 // Texels around the point a lookup can read: SHADOW_RECEIVER_REACH, the widest search or
 // filter and the normal offset. The cascade is the one asr_shadow_sun() reads: chosen by depth
@@ -29,6 +41,44 @@ shared uint sMask[MAX_SHADOW_VIEWS * SHADOW_TILES];
 shared int sLow[3];
 shared int sHigh[3];
 shared uint sLocals;
+shared uint sSeen; // SCENE_SEEN_* of the group's pixels
+
+const uint RECEIVERS_PLANAR = 1u; // push.phase, as asrscene.h
+const uint SCENE_SEEN_SKY = 1u;
+const uint SCENE_SEEN_WATER = 2u;
+const uint WATER_GATE_SEEN = 1u; // ViewRef::waterGate
+const uint WATER_GATE_ALWAYS = 2u;
+
+// One element at a time: SPIRV-Cross has no whole-array copy into a buffer for Metal.
+void setWaterWork(CountsRef counts, uint work, uvec2 groups)
+{
+    counts.waterWork[work].groups[0] = groups.x;
+    counts.waterWork[work].groups[1] = groups.y;
+    counts.waterWork[work].groups[2] = 1u;
+}
+
+// The frame shows these: the one group that sets a bit first also writes its arguments.
+void noteSeen(ViewRef view, uint bits)
+{
+    CountsRef counts = CountsRef(push.output_counts);
+    if ((counts.seen & bits) == bits)
+    {
+        return;
+    }
+    const uint added = bits & ~atomicOr(counts.seen, bits);
+    if ((added & SCENE_SEEN_WATER) != 0u)
+    {
+        const uvec2 planar = planarSize(view);
+        setWaterWork(counts, WATER_WORK_SCREEN, (uvec2(view.pixelSize.xy) + 7u) / 8u);
+        setWaterWork(counts, WATER_WORK_PLANAR, (planar + 7u) / 8u);
+        setWaterWork(counts, WATER_WORK_CULL, uvec2((view.instanceEnd + 63u) / 64u, 1u));
+        setWaterWork(counts, WATER_WORK_RECEIVERS, (planar + 15u) / 16u);
+    }
+    if ((added & SCENE_SEEN_SKY) != 0u)
+    {
+        counts.starDraw.instanceCount = AtmosphereRef(view.atmosphere).starCount;
+    }
+}
 
 // Marks the tiles of local map v a lookup at this point reads, if the point is in its reach.
 void markLocal(ShadowViewsRef shadows, uint v, vec3 relative)
@@ -78,7 +128,8 @@ void main()
 {
     ViewRef view = ViewRef(push.view);
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const uint locals = view.shadowCascades == 0u ? 0u : min(shadows.localCount, MAX_LOCAL_SHADOWS);
+    const bool planarPhase = push.phase == RECEIVERS_PLANAR; // lightReflection() reads the cascades only
+    const uint locals = view.shadowCascades == 0u || planarPhase ? 0u : min(shadows.localCount, MAX_LOCAL_SHADOWS);
     const uint words = (SHADOW_CASCADES + locals) * SHADOW_TILES;
     for (uint word = gl_LocalInvocationIndex; word < words; word += 256u)
     {
@@ -92,21 +143,56 @@ void main()
     if (gl_LocalInvocationIndex == 0u)
     {
         sLocals = 0u; // one writer: every invocation storing it raced (GPU-AV)
+        sSeen = 0u;
     }
     barrier();
 
     const uint count = view.shadowCascades == 0u ? 0u : min(shadows.count, SHADOW_CASCADES);
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    const float depth = count + locals != 0u && all(lessThan(vec2(pixel), view.pixelSize.xy)) ? texelFetch(depthImage, pixel, 0).r : 0.0;
-    // Back to the camera's space, as the cull's pyramid test projects (reversed depth is
-    // near / distance), then to world directions, relative to the camera.
-    const float along = view.projection.z / max(depth, 1e-9);
-    const vec2 ndc = (vec2(pixel) + 0.5) * view.pixelSize.zw * 2.0 - 1.0 - view.centre.xy;
-    const vec3 eye = vec3(ndc.x * along / view.projection.x, -ndc.y * along / view.projection.y, -along);
-    const vec3 relative = eye.x * view.viewRows[0].xyz + eye.y * view.viewRows[1].xyz + eye.z * view.viewRows[2].xyz;
+    bool read = false; // the pixel shows a surface that reads the maps
+    vec3 relative = vec3(0.0);
+    if (planarPhase)
+    {
+        // The point lightReflection() (asrWater.glsl) lights at this texel.
+        const uvec2 size = planarSize(view);
+        if (count != 0u && all(lessThan(uvec2(pixel), size)))
+        {
+            const float distance = texelFetch(planarDistanceImage, pixel, 0).r;
+            vec3 direction = viewDirection(view, (vec2(pixel) + 0.5) / vec2(size) * 2.0 - 1.0);
+            direction.z = -direction.z; // from the mirrored eye
+            relative = planarEye(view, ProbesRef(view.probes).gridOrigin.w) + direction * distance - view.camera.xyz;
+            read = distance > 0.0;
+        }
+    }
+    else if (all(lessThan(vec2(pixel), view.pixelSize.xy)))
+    {
+        const float depth = texelFetch(depthImage, pixel, 0).r;
+        // Back to the camera's space, as the cull's pyramid test projects (reversed depth is
+        // near / distance), then to world directions, relative to the camera.
+        const float along = view.projection.z / max(depth, 1e-9);
+        const vec2 ndc = (vec2(pixel) + 0.5) * view.pixelSize.zw * 2.0 - 1.0 - view.centre.xy;
+        const vec3 eye = vec3(ndc.x * along / view.projection.x, -ndc.y * along / view.projection.y, -along);
+        relative = eye.x * view.viewRows[0].xyz + eye.y * view.viewRows[1].xyz + eye.z * view.viewRows[2].xyz;
+        read = depth > 0.0 && count + locals != 0u;
+        uint seen = depth > 0.0 ? 0u : SCENE_SEEN_SKY;
+        if (view.waterGate == WATER_GATE_ALWAYS)
+        {
+            seen |= SCENE_SEEN_WATER;
+        }
+        else if (view.waterGate == WATER_GATE_SEEN && relative.z < 0.0)
+        {
+            // Sky below the horizon over the open sea is the void water's.
+            const vec3 point = depth > 0.0 ? relative : normalize(relative) * 1e5;
+            seen |= waterShown(view, view.camera.xyz + point) ? SCENE_SEEN_WATER : 0u;
+        }
+        if (seen != 0u)
+        {
+            atomicOr(sSeen, seen); // no plain read first: it raced (GPU-AV)
+        }
+    }
     if (locals != 0u)
     {
-        if (depth > 0.0)
+        if (read)
         {
             const ivec3 cm = ivec3(clamp(relative * 100.0, vec3(-2e9), vec3(2e9)));
             for (int k = 0; k < 3; ++k)
@@ -136,7 +222,7 @@ void main()
         }
         barrier();
     }
-    if (depth > 0.0)
+    if (read)
     {
         const float size = view.shadowResolution;
         const float distance = dot(relative, normalize(view.planes[4].xyz)); // as asr_shadow_sun()
@@ -164,6 +250,10 @@ void main()
         }
     }
     barrier();
+    if (gl_LocalInvocationIndex == 0u && sSeen != 0u)
+    {
+        noteSeen(view, sSeen);
+    }
 
     for (uint word = gl_LocalInvocationIndex; word < words; word += 256u)
     {

@@ -38,6 +38,10 @@ layout(set = 1, binding = 28, rgba16f) uniform writeonly image2D refractionCopy;
 layout(set = 1, binding = 29) uniform texture2D refractionImage;
 // asrWaterWakeC.glsl finishes in layer A. World cells wrap at the grid size.
 layout(set = 1, binding = 30, rgba32f) uniform readonly image3D ripples;
+// The planar reflection as drawn: asrProbes.glsl's PlanarRef.
+layout(set = 1, binding = 35) uniform texture2D planarColorImage;
+layout(set = 1, binding = 36) uniform texture2D planarNormalImage;
+layout(set = 1, binding = 37) uniform texture2D planarDistanceImage;
 
 const int RIPPLE_SIZE = 256;
 const float RIPPLE_CELL = 0.25;          // metres
@@ -623,7 +627,7 @@ void spectrumPhase(AtmosphereRef w, uint step)
 
 // The planar reflection's light, a texel of it (asrProbes.glsl's PlanarRef): its surface lit
 // as the screen lights one (the main view's shadow maps, the sky's and probes' ambient), seen
-// through the air between the water and it. Written over its color and normal, exposed.
+// through the air between the water and it. Written exposed.
 void lightReflection(ViewRef view, uvec2 texel)
 {
     ProbesRef probes = ProbesRef(view.probes);
@@ -635,9 +639,10 @@ void lightReflection(ViewRef view, uvec2 texel)
     PlanarRef planar = PlanarRef(probes.planar);
     const uint count = size.x * size.y;
     const uint i = texel.y * size.x + texel.x;
-    const float distance = uintBitsToFloat(planar.words[i + 2u * count]);
+    const float distance = texelFetch(planarDistanceImage, ivec2(texel), 0).r;
     if (distance <= 0.0)
     {
+        planar.words[i] = planar.words[i + count] = 0u; // no cover
         return;
     }
     const float height = probes.gridOrigin.w;
@@ -645,8 +650,8 @@ void lightReflection(ViewRef view, uvec2 texel)
     vec3 direction = viewDirection(view, uv * 2.0 - 1.0);
     direction.z = -direction.z; // from the mirrored eye
     const vec3 point = planarEye(view, height) + direction * distance;
-    const vec3 base = srgbToLinear(unpackUnorm4x8(planar.words[i]).rgb);
-    const vec4 packed = unpackUnorm4x8(planar.words[i + count]);
+    const vec3 base = srgbToLinear(texelFetch(planarColorImage, ivec2(texel), 0).rgb);
+    const vec4 packed = texelFetch(planarNormalImage, ivec2(texel), 0);
     const vec3 normal = normalize(packed.xyz * 2.0 - 1.0);
     const vec2 shadow = sunMoonShadow(point - view.camera.xyz, normal, -direction) * cloudShade(point - view.camera.xyz);
     findProbes(point, normal);
@@ -680,10 +685,7 @@ vec4 planarReflection(ViewRef view, vec2 uv)
         const ivec2 t = clamp(low + ivec2(k & 1u, k >> 1), ivec2(0), ivec2(size) - 1);
         const float weight = ((k & 1u) != 0u ? part.x : 1.0 - part.x) * ((k >> 1) != 0u ? part.y : 1.0 - part.y);
         const uint i = uint(t.y) * size.x + uint(t.x);
-        if (uintBitsToFloat(planar.words[i + 2u * count]) > 0.0)
-        {
-            sum += weight * vec4(unpackHalf2x16(planar.words[i]), unpackHalf2x16(planar.words[i + count]).x, 1.0);
-        }
+        sum += weight * vec4(unpackHalf2x16(planar.words[i]), unpackHalf2x16(planar.words[i + count])); // zeros without cover
     }
     sum.rgb /= max(ExposureRef(view.exposure).exposure, 1e-20);
     return sum;

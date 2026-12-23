@@ -26,6 +26,7 @@
  * $/LicenseInfo$
  */
 #include "asratmosphere.h"
+#include "asrscene.h"
 
 #include <algorithm>
 #include <cmath>
@@ -304,11 +305,11 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     std::fill(std::begin(out.windRipple), std::end(out.windRipple), 0.f);
 }
 
-bool waterInView(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2], bool seen)
+uint32_t waterGate(const SkyInput& sky, const float position[3], const float viewRows[3][4], const float focal[2])
 {
     if (!sky.water)
     {
-        return false;
+        return WATER_GATE_NONE;
     }
     float lowest = sky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2]; // void water's
     float highest = lowest;
@@ -320,14 +321,12 @@ bool waterInView(const SkyInput& sky, const float position[3], const float viewR
     // Under water or within a wave of its surface: the waterline lens and the underwater view need the pass.
     if (position[2] < highest + 1.f)
     {
-        return true;
+        return WATER_GATE_ALWAYS;
     }
     // A ray (x / focal x, y / focal y, -1) in camera space has world z r0z x / fx + r1z y / fy - r2z;
     // over the corners (x, y = +-1) its least is below.
     const float lowestRayZ = -std::abs(viewRows[0][2]) / focal[0] - std::abs(viewRows[1][2]) / focal[1] - viewRows[2][2];
-    // Looking down is not enough: indoors the floor hides it. The resolve tells whether last
-    // frame showed water (SCENE_SEEN_WATER); coming into view costs one frame without it.
-    return seen && position[2] > lowest && lowestRayZ < 0.f;
+    return position[2] > lowest && lowestRayZ < 0.f ? WATER_GATE_SEEN : WATER_GATE_NONE;
 }
 
 // Persistent foam only needs 20 Hz. A missed window starts with an empty

@@ -750,6 +750,9 @@ public:
     float fixedEye[3]{};
     float fixedTarget[3]{};
     float fixedTurn = 0.f; // --camera-turn DEGREES: the swing's half width, one swing a second
+    bool cameraFlip = false; // --camera-flip: at the sky but one frame in four, so each view at the target is a first one
+    mutable uint32_t mFlips = 0;
+    static inline float sMirrorDistance = 0.f; // --mirror-test M: the wall's distance
     static inline float sGlassAlpha = 0.4f; // --glass-alpha A: the --glass-test pane's colour alpha
     static inline float sGlassGap = 1.5f;   // --glass-gap M: the --glass-test wall's distance behind the pane
     static inline float sGlassView = 0.f;   // --glass-view M: the --glass-test camera M in front of the wall, facing it (0: beside it)
@@ -769,6 +772,11 @@ public:
         }
         if (fixedCamera)
         {
+            if (cameraFlip && ++mFlips % 4 != 0)
+            {
+                const float up[3] = { fixedEye[0] + 1.f, fixedEye[1], fixedEye[2] + 2.f };
+                return asr::makeCamera(fixedEye, up, 1.05f, aspect, 0.05f);
+            }
             return asr::makeCamera(fixedEye, fixedTarget, 1.05f, aspect, 0.05f);
         }
         if (lookFov > 0.f)
@@ -1441,6 +1449,32 @@ public:
     void addSheetCheck()
     {
         place(mBoxFaces[4], mMaterials[1], 0.f, 0.f, 300.f, 60.f, 60.f, 1.f, false, asr::INSTANCE_DOUBLE_SIDED);
+    }
+
+    // --mirror-test, with --lake --water 0: a wall facing the sun and a moving ball before it,
+    // both above the picture: the wall and the ball's shadow on it show in the water only.
+    void addMirrorCheck(const float sun[3], float camera[6])
+    {
+        const float flatLength = std::max(std::sqrt(sun[0] * sun[0] + sun[1] * sun[1]), 1e-6f);
+        const float f[2] = { sun[0] / flatLength, sun[1] / flatLength }; // towards the sun
+        const float eye[3] = { 330.f, 0.f, 2.f };
+        const float away = sMirrorDistance;
+        // mBoxFaces[4]'s x across the wall, y up, its normal (z) towards the sun.
+        const float x = eye[0] - f[0] * away, y = eye[1] - f[1] * away;
+        const float rows[12] = { -f[1] * away * 2.f, 0.f, f[0] * 0.01f, x, f[0] * away * 2.f, 0.f, f[1] * 0.01f, y, 0.f, away * 2.f, 0.f, away };
+        asr::MaterialDesc plain;
+        plain.color[0] = plain.color[1] = plain.color[2] = 0.9f;
+        asr::InstanceDesc wall = instanceDesc(mBoxFaces[4], mScene.addMaterial(plain), 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, asr::INSTANCE_DOUBLE_SIDED);
+        std::copy(rows, rows + 12, wall.objectToWorld);
+        ++mInstances;
+        mScene.addInstance(wall);
+        // It circles 4 m around; its shadow falls about halfway up what the water mirrors.
+        const float size = away * 0.08f;
+        const float ball[3] = { x + f[0] * 6.f, y + f[1] * 6.f, away * 0.45f + 6.f * sun[2] / flatLength };
+        const uint32_t instance = place(mSphere, mMaterials[3], ball[0], ball[1], ball[2], size, size, size, true);
+        mMoving.push_back({ instance, mSphere, mMaterials[3], ball[0], ball[1], ball[2], size, 0.f });
+        const float view[6] = { eye[0], eye[1], eye[2], eye[0] - f[0] * 2.f, eye[1] - f[1] * 2.f, 0.f };
+        std::copy(view, view + 6, camera);
     }
 
     // --glass-test: sun, then an upright pane of blended glass, then what flickered behind it in

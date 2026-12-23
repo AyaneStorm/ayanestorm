@@ -1070,6 +1070,7 @@ GpuSceneCounts sceneCountsTemplate()
         work->groups[1] = 1;
         work->groups[2] = 1;
     }
+    counts.starDraw.vertexCount = 6; // a sprite
     return counts;
 }
 

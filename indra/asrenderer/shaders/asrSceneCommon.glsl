@@ -325,7 +325,8 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint aoLayout;
     uint64_t lights;       // LightsRef in asrLights.glsl
     float cameraLodPixels; // GpuSceneView::cameraLodPixels: asrSceneSkinC.glsl's cameraLod()
-    uint avatarDetailPad[3];
+    uint waterGate;        // WATER_GATE_* (asrscene.h)
+    uint waterGatePad[2];
     vec4 centre;           // GpuSceneView::centre: where the view axis falls in ndc, then the pyramid's
     vec4 whole;            // GpuSceneView::whole: the whole picture's focal lengths and size
     vec4 cursor;           // GpuSceneView::cursor: the pixel under the mouse, then its place in the view

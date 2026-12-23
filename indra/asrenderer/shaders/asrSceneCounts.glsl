@@ -52,11 +52,17 @@ layout(buffer_reference, std430) buffer CountsRef
     uint shadowPlaced[2];
     WorkCount skinWork[3]; // early, late, shadow: see requestSkinAs()
     WorkCount meshDraws[4 * LISTS * MESH_PARTS]; // [(phase * LISTS + list) * MESH_PARTS + part]: see asrMeshArgumentsC.glsl
-    uint seen; // SCENE_SEEN_* (asrscene.h): set by the resolve's markSeen()
+    uint seen; // SCENE_SEEN_* (asrscene.h): set by asrShadowReceiversC.glsl's noteSeen()
     uint cursorInstance; // these three: see GpuSceneCounts
     float cursorSolid;
     float cursorLayer;
+    WorkCount waterWork[4]; // WATER_WORK_*: no groups unless this frame shows water (asrShadowReceiversC.glsl)
+    DrawArguments starDraw; // no stars unless it shows sky
 };
+const uint WATER_WORK_SCREEN = 0u; // as asrscene.h
+const uint WATER_WORK_PLANAR = 1u;
+const uint WATER_WORK_CULL = 2u;
+const uint WATER_WORK_RECEIVERS = 3u;
 
 // The camera in packed space. Which side of a triangle faces the camera survives any
 // affine transform, so the normal cone stays valid for stretched prims this way.

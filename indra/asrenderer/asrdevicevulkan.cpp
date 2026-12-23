@@ -83,19 +83,20 @@ constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT; // scene colour, pre-exposed; alpha is glow
 constexpr VkFormat SKY_TABLE_FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT; // see createSky
 constexpr VkFormat SHADOW_FORMAT = VK_FORMAT_D16_UNORM; // sun and moon cascades: see asrscene.h
-constexpr uint32_t SCENE_IMAGE_BINDINGS = 35; // set 1, see createScene(); 30: the ripple grid, 31 to 34: SMAA's (asrantialias.h)
+constexpr uint32_t SCENE_IMAGE_BINDINGS = 38; // set 1, see createScene(); 30: the ripple grid, 31 to 34: SMAA's (asrantialias.h), 35 to 37: the planar reflection
+constexpr uint32_t SCENE_BINDING_PLANAR = 35; // asrWater.glsl's planarColorImage, then its normal and distance
 constexpr uint32_t SCENE_BINDING_REFRACTION = 29; // asrWater.glsl's refractionImage; 28 writes it
 constexpr uint32_t SCENE_BINDING_PROBES = 24; // asrProbeLighting.glsl's probeAtlas; 23 writes it
 constexpr uint32_t SCENE_BINDING_SHADOW_CACHE = 8; // asrShadowShiftF.glsl's shadowCache
 constexpr uint32_t SCENE_BINDING_SUN_SHADOW = 20; // asrShadow.glsl's sunShadow
 constexpr uint32_t SKY_FIRST_SAMPLED_BINDING = 15; // the sky's tables read through samplers: 15 to 18
-constexpr uint32_t SCENE_SAMPLED_BINDINGS = 10; // the depth, the sky's four tables, the sun's shadow and its cache, the probes, the refraction, SMAA's edges
+constexpr uint32_t SCENE_SAMPLED_BINDINGS = 13; // the depth, the sky's four tables, the sun's shadow and its cache, the probes, the refraction, SMAA's edges, the planar reflection's three
 
 // Set 1's sampled images: the depth, the sky's tables, the sun's shadow and its cache. The rest are storage images.
 bool sceneBindingSampled(uint32_t binding)
 {
     return binding == 3 || binding == SCENE_BINDING_SHADOW_CACHE || binding == SCENE_BINDING_SUN_SHADOW || binding == SCENE_BINDING_PROBES ||
-           binding == SCENE_BINDING_REFRACTION || binding == ANTIALIAS_BINDING_EDGES_SAMPLED ||
+           binding == SCENE_BINDING_REFRACTION || binding == ANTIALIAS_BINDING_EDGES_SAMPLED || binding >= SCENE_BINDING_PLANAR ||
            (binding >= SKY_FIRST_SAMPLED_BINDING && binding < SKY_FIRST_SAMPLED_BINDING + 4);
 }
 
@@ -2579,23 +2580,22 @@ private:
         for (uint32_t i = 0; i <= PROBE_PLANES; ++i)
         {
             const bool depth = i == PROBE_PLANES;
-            if (!createTarget(mPlanarTargets[i], formats[i], depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            if (!createTarget(mPlanarTargets[i], formats[i], depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                               depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 4, "water reflection", extent))
             {
                 return false;
             }
         }
-        return createBufferObject(mPlanarWork, uint64_t(extent.width) * extent.height * 4 * PROBE_PLANES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        return createBufferObject(mPlanarWork, uint64_t(extent.width) * extent.height * 8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                   "water reflection", MemoryCategory::RenderTargets, true);
     }
 
-    // The planar reflection's cull, draw and copy (W2), then its light: before the water's
-    // phases, which read it.
+    // The planar reflection's cull and draw (W2), then the shadow map tiles its surfaces read.
     void drawPlanarReflection(VkCommandBuffer commands, const VkDescriptorSet sets[2])
     {
         constexpr VkAccessFlags2 storage = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
         const VkExtent2D extent = planarExtent();
-        // The probes' work list, which their pass is done with.
+        // The probes' work list and last frame's reads of it.
         memoryBarrier(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                       VK_ACCESS_2_TRANSFER_WRITE_BIT);
         vkCmdFillBuffer(commands, mProbeWork.buffer, 0, PROBE_HARMONICS, 0);
@@ -2603,7 +2603,7 @@ private:
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mProbeCullPipeline);
         mScenePush.phase = PROBE_CULL_PLANAR;
         pushScene(commands);
-        vkCmdDispatch(commands, (mSceneInstanceEnd + 63) / 64, 1, 1);
+        dispatchWater(commands, WATER_WORK_CULL);
         memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
                       VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
@@ -2646,24 +2646,23 @@ private:
         vkCmdDrawIndirect(commands, mProbeWork.buffer, 0, 1, sizeof(GpuDrawArguments));
         vkCmdEndRendering(commands);
 
-        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                      VK_ACCESS_2_TRANSFER_READ_BIT);
-        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT); // last frame's reads
-        for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+        // The probes' pass empties the work list next; the receivers below and the water read the images.
+        memoryBarrier(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                      VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+        if (mShadowCascades != 0)
         {
-            VkBufferImageCopy region{};
-            region.bufferOffset = uint64_t(extent.width) * extent.height * 4 * i;
-            region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-            region.imageExtent = { extent.width, extent.height, 1 };
-            vkCmdCopyImageToBuffer(commands, mPlanarTargets[i].image, VK_IMAGE_LAYOUT_GENERAL, mPlanarWork.buffer, 1, &region);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mShadowReceiversPipeline);
+            mScenePush.phase = RECEIVERS_PLANAR;
+            pushScene(commands);
+            dispatchWater(commands, WATER_WORK_RECEIVERS);
         }
-        memoryBarrier(commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, storage);
-        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
-        mScenePush.phase = WATER_PHASE_REFLECTION;
-        pushScene(commands);
-        vkCmdDispatch(commands, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
-        memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                      VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        mScenePush.phase = 0;
+    }
+
+    // A dispatch with no groups unless this frame shows water: WATER_WORK_*.
+    void dispatchWater(VkCommandBuffer commands, uint32_t work)
+    {
+        vkCmdDispatchIndirect(commands, mSceneCounts.buffer, offsetof(GpuSceneCounts, waterWork) + work * sizeof(GpuWorkCount));
     }
 
     // Set 1: the screen's targets, the sky's tables and the shadow maps.
@@ -2679,6 +2678,10 @@ private:
                                                           mSurfaceNormals.view,   mAmbientOcclusion.view, mAmbientOcclusionBlur.view,
                                                           mRefractionImage.view,  mRefractionImage.view,
                                                           mRippleImage.view };
+        for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+        {
+            views[SCENE_BINDING_PLANAR + i] = mPlanarTargets[i].view;
+        }
         if (farSet)
         {
             views[6] = mMacOIT.farColor.view;
@@ -2689,7 +2692,7 @@ private:
         uint32_t count = 0;
         for (uint32_t i = 0; i < SCENE_IMAGE_BINDINGS; ++i)
         {
-            if (i >= ANTIALIAS_BINDING_COPY)
+            if (i >= ANTIALIAS_BINDING_COPY && i < SCENE_BINDING_PLANAR)
             {
                 continue; // in SMAA's own sets: updateAntialias()
             }
@@ -2794,9 +2797,8 @@ private:
     uint64_t prepareStars(uint32_t slot)
     {
         const std::shared_ptr<const std::vector<SkyStar>>& stars = mRecordSky.stars;
-        // No sky shown last frame (indoors, no window): nothing for the stars to fall on.
-        const bool skySeen = (mSceneSeen & SCENE_SEEN_SKY) != 0;
-        mSky.starCount = stars && mRecordSky.starBrightness > 0.f && skySeen ? uint32_t(stars->size()) : 0;
+        // With no sky in view the GPU draws none of them (GpuSceneCounts::starDraw).
+        mSky.starCount = stars && mRecordSky.starBrightness > 0.f ? uint32_t(stars->size()) : 0;
         if (mSky.starCount == 0)
         {
             return 0;
@@ -2854,7 +2856,7 @@ private:
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mSky.starsPipeline);
         pushScene(commands);
-        vkCmdDraw(commands, 6, mSky.starCount, 0, 0);
+        vkCmdDrawIndirect(commands, mSceneCounts.buffer, offsetof(GpuSceneCounts, starDraw), 1, sizeof(GpuDrawArguments));
         vkCmdEndRendering(commands);
         return true;
     }
@@ -3373,7 +3375,7 @@ private:
     bool updateMacOITWater(uint32_t slot)
     {
         auto& oit = mMacOIT;
-        if (!mWaterVisible)
+        if (!mWaterMoving)
         {
             // The slot fence has completed. Reuse the pair if water reappeared sooner.
             if (oit.farColor.image && mFrame >= oit.lastWaterFrame + FRAMES_IN_FLIGHT)
@@ -3799,7 +3801,7 @@ private:
         mGraph.setBody(PassMacOITColor, [this]()
         {
             auto& oit = mMacOIT;
-            return mWaterVisible ? passMacOIT(oit.waterPass, { &oit.color, &oit.weights, &oit.farColor, &oit.farWeights }, false, &oit.colorFresh)
+            return mWaterMoving ? passMacOIT(oit.waterPass, { &oit.color, &oit.weights, &oit.farColor, &oit.farWeights }, false, &oit.colorFresh)
                                  : passMacOIT(oit.colorPass, { &oit.color, &oit.weights }, false, &oit.colorFresh);
         });
         mGraph.setBody(PassMacOITFar, [this]() { return passMacOITResolve(true); });
@@ -5144,7 +5146,7 @@ private:
         for (uint32_t i = 0; i < count; ++i)
         {
             const GraphTransition& transition = transitions[i];
-            if (!mWaterVisible && (transition.result == ResultMacOITFarColor || transition.result == ResultMacOITFarWeights))
+            if (!mWaterMoving && (transition.result == ResultMacOITFarColor || transition.result == ResultMacOITFarWeights))
             {
                 continue; // the dry colour pipeline has only two attachments
             }
@@ -5401,6 +5403,7 @@ private:
         // The water's planar reflection: water in view, the camera above the plane of its region.
         const float plane = mRecordSky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2];
         mPlanarOn = mWaterVisible && mPlanarWork.buffer != VK_NULL_HANDLE && mRecordCamera->position[2] > plane + 0.05f;
+        view.waterGate = mWaterGate;
         probesOut.gridOrigin[3] = plane;
         probesOut.planar = mPlanarOn ? mPlanarWork.address : 0;
         vmaFlushAllocation(mAllocator, mProbeViews[slot].allocation, 0, sizeof(GpuProbes));
@@ -5475,13 +5478,13 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
-        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
+        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterMoving || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
         // Advanced before Mac OIT from the frame after its seeding,
         // whose texture array names its image.
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumReady ? mSpectrumWork.address : 0;
         prepareWaterBed(atmosphere, mWaterBed.buffer ? mWaterBed.address : 0);
         atmosphere.waterFroth = mWaterFroth;
-        mUpdateImpacts = advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
+        mUpdateImpacts = mWaterMoving && advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as vec4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -5964,11 +5967,16 @@ private:
         uploadWaterBed(commands);
         const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
         if (mPlanarOn)
         {
-            drawPlanarReflection(commands, sets);
+            // The planar reflection's light, before the shading reads it.
+            mScenePush.phase = WATER_PHASE_REFLECTION;
+            pushScene(commands);
+            dispatchWater(commands, WATER_WORK_PLANAR);
+            memoryBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
         }
-        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mWaterPipeline);
         if (mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS)
         {
             mScenePush.phase = 0;
@@ -6019,7 +6027,7 @@ private:
             }
             mScenePush.phase = phase;
             pushScene(commands);
-            vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
+            dispatchWater(commands, WATER_WORK_SCREEN);
         }
         // The view below the water and its waterline (asrWater.glsl underwaterPhase()), over phase 1's
         // shading: each pixel reads only its own scene colour, the refraction copy for the rest.
@@ -6027,7 +6035,7 @@ private:
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
         mScenePush.phase = WATER_PHASE_UNDER;
         pushScene(commands);
-        vkCmdDispatch(commands, (mSceneExtent.width + 7) / 8, (mSceneExtent.height + 7) / 8, 1);
+        dispatchWater(commands, WATER_WORK_SCREEN);
         mScenePush.phase = 0;
         return true;
     }
@@ -6036,17 +6044,21 @@ private:
     // pass, so before anything is recorded) and cleared flat.
     void prepareRipples(VkCommandBuffer commands)
     {
-        if (mRefractionImage.fresh && mRefractionImage.image != VK_NULL_HANDLE)
+        // The water's refraction copy and planar reflection, outside the frame graph: always in the general layout.
+        for (const TargetImage* target : { &mRefractionImage, &mPlanarTargets[0], &mPlanarTargets[1], &mPlanarTargets[2] })
         {
-            // The water's refraction copy, outside the frame graph: always in the general layout.
-            mRefractionImage.fresh = false;
+            if (!target->fresh || target->image == VK_NULL_HANDLE)
+            {
+                continue;
+            }
+            target->fresh = false;
             VkImageMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
             barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
             barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
             barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.image = mRefractionImage.image;
+            barrier.image = target->image;
             barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
             VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
             dependency.imageMemoryBarrierCount = 1;
@@ -6236,8 +6248,19 @@ private:
             const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mShadowReceiversPipeline);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+            mScenePush.phase = 0;
             pushScene(commands);
             vkCmdDispatch(commands, (mSceneExtent.width + 15) / 16, (mSceneExtent.height + 15) / 16, 1);
+            return true;
+        });
+        mGraph.setBody(PassWaterReflection, [this]()
+        {
+            if (mPlanarOn)
+            {
+                const VkDescriptorSet sets[2] = { mUISets[mRecordSlot], mSceneSet };
+                vkCmdBindDescriptorSets(mRecordCommands, VK_PIPELINE_BIND_POINT_COMPUTE, mScenePipelineLayout, 0, 2, sets, 0, nullptr);
+                drawPlanarReflection(mRecordCommands, sets);
+            }
             return true;
         });
         // Static placement only at updates: between them nothing reads it (view.shadowUpdate).
@@ -6722,9 +6745,11 @@ private:
         const bool uiWorldDepth = input.ui && input.ui->worldDepthTested();
         mRecordSky = input.sky ? *input.sky : earthSky();
         const bool heights = input.camera && input.camera->debugView == DEBUG_VIEW_WAKE_HEIGHTS;
-        mWaterVisible = input.camera && !heights && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal,
-                                                                        (mSceneSeen & SCENE_SEEN_WATER) != 0);
-        setWaterVisible(mGraph, mWaterVisible, heights);
+        mWaterGate = input.camera && !heights ? waterGate(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal) : WATER_GATE_NONE;
+        mWaterVisible = mWaterGate != WATER_GATE_NONE;
+        // The waves start a frame after water comes into view, on their last heights until then.
+        mWaterMoving = mWaterVisible && (mWaterGate == WATER_GATE_ALWAYS || (mSceneSeen & SCENE_SEEN_WATER) != 0 || !mSpectrumReady);
+        setWaterVisible(mGraph, mWaterVisible, mWaterMoving, heights);
         if (!updateMacOITWater(slot))
         {
             return false;
@@ -7149,7 +7174,7 @@ private:
     TargetImage mRefractionImage; // the lit image before the water, which it refracts
     TargetImage mRippleImage;     // asrWater.glsl's ripple grid, two layers, kept across frames (cleared when made)
     TargetImage mPlanarTargets[PROBE_PLANES + 1]; // the water's planar reflection being drawn: the probes' planes, then depth
-    GpuBuffer mPlanarWork;        // its planes, copied for the water's light and shading (PlanarRef)
+    GpuBuffer mPlanarWork;        // its light, which the water's shading reads (PlanarRef)
     bool mPlanarOn = false;       // drawn this frame
     GpuBuffer mSpectrumWork;      // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
     GpuBuffer mWaterBed;          // the baked water bed (WATER_BED_BYTES, prepareWaterBed())
@@ -7163,7 +7188,9 @@ private:
     std::vector<float> mSpectrumSeeds; // sent on its first frame
     bool mSpectrumReady = false;  // seeded and its image laid out
     RippleClock mRippleClock;
-    bool mWaterVisible = false; // waterInView() this frame
+    uint32_t mWaterGate = WATER_GATE_NONE; // waterGate() this frame
+    bool mWaterVisible = false; // water can show this frame
+    bool mWaterMoving = false;  // and lately did: see setWaterVisible()
     uint32_t mSceneSeen = SCENE_SEEN_ALL; // GpuSceneCounts::seen, from the latest readback
     uint32_t mWaterFroth = NO_SKY_TEXTURE;
     uint32_t mRippleSteps = 0; // this frame's, from advanceRipples()

@@ -674,21 +674,32 @@ struct GpuSceneCounts
     // and a MTLDispatchThreadgroupsIndirectArguments. entries excludes padding in the last row.
     // A list longer than MESH_PART is drawn in several: see meshDrawParts().
     GpuWorkCount meshDraws[4][SCENE_LISTS][MESH_PARTS];
-    // SCENE_SEEN_* bits: what the frame showed, set by the resolve (markSeen() in
-    // asrSceneResolve.glsl). The CPU reads them a frame later and skips work nothing showed.
+    // SCENE_SEEN_* bits: what the frame shows, set before it is lit (noteSeen() in
+    // asrShadowReceiversC.glsl) with the arguments below. The CPU reads them a frame later for
+    // what it cannot leave to the GPU: see setWaterVisible().
     uint32_t seen;
     // At GpuSceneView::cursor: 1 + the instance of the solid surface, its distance along the view
     // axis, and that of the first blended surface with enough cover. 0 without one.
     uint32_t cursorInstance; // noteCursor() in asrSceneResolve.glsl
     float cursorSolid;
     float cursorLayer; // noteCursorLayer() in asrSceneMacOITResolveC.glsl
+    GpuWorkCount waterWork[4]; // WATER_WORK_*: dispatches, with no groups unless the frame shows water
+    GpuDrawArguments starDraw; // no instances unless it shows sky
 };
-static_assert(sizeof(GpuSceneCounts) == 2804 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * MESH_PARTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2804 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * MESH_PARTS * 16 + 2 * SHADOW_CASCADES * 4 + 80, "shaders read this layout");
 static_assert(offsetof(GpuSceneCounts, seen) == 20492, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
 static_assert(offsetof(GpuSceneCounts, cursorLayer) == 20504, "asrSceneMacOITResolveC.glsl's CURSOR_LAYER_OFFSET");
 constexpr uint32_t SCENE_SEEN_SKY = 1u << 0;   // a pixel showed the sky
 constexpr uint32_t SCENE_SEEN_WATER = 1u << 1; // a pixel showed water: the camera above it, a surface or the horizon below it
 constexpr uint32_t SCENE_SEEN_ALL = ~0u;       // before any readback: everything runs
+constexpr uint32_t WATER_WORK_SCREEN = 0;    // the screen, 8 pixels a group
+constexpr uint32_t WATER_WORK_PLANAR = 1;    // the planar reflection, 8 texels a group
+constexpr uint32_t WATER_WORK_CULL = 2;      // its cull, 64 instances a group
+constexpr uint32_t WATER_WORK_RECEIVERS = 3; // its shadow receivers, 16 texels a group
+constexpr uint32_t RECEIVERS_PLANAR = 1;     // ScenePush::phase of the receivers pass over the planar reflection
+constexpr uint32_t WATER_GATE_NONE = 0;      // GpuSceneView::waterGate: no water can show
+constexpr uint32_t WATER_GATE_SEEN = 1;      // where a pixel shows it
+constexpr uint32_t WATER_GATE_ALWAYS = 2;    // the camera under the water or within a wave of it
 constexpr uint32_t MESH_DRAWS_EARLY = 0;
 constexpr uint32_t MESH_DRAWS_LATE = 1;
 constexpr uint32_t MESH_DRAWS_SHADOW = 2;
@@ -1021,7 +1032,8 @@ struct GpuSceneView
     uint32_t aoLayout;        // SkyInput::aoLayout(): 0 with it off
     uint64_t lights;          // GpuLights (asrlights.h)
     float cameraLodPixels;    // AvatarDetail::pixels(): a skinned binding's widest mean triangle on screen, in pixels
-    uint32_t avatarDetailPad[3]; // the vec4s below start on 16 bytes
+    uint32_t waterGate;       // WATER_GATE_*: see waterGate()
+    uint32_t waterGatePad[2]; // the vec4s below start on 16 bytes
     float centre[4];          // SceneCamera3D::centre, this view's, then the depth pyramid's
     float whole[4];           // the whole picture's focal x and y, width and height: the view's own unless it is a tile
     float cursor[4];          // SceneCamera3D::cursor as a pixel, then as given

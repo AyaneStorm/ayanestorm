@@ -69,11 +69,12 @@ void invalidateAtmosphereTables(FrameGraph& graph, const GpuAtmosphere& atmosphe
     graph.invalidate(ResultMultiscatterLut);
 }
 
-void setWaterVisible(FrameGraph& graph, bool visible, bool heights)
+void setWaterVisible(FrameGraph& graph, bool visible, bool moving, bool heights)
 {
-    graph.setEnabled(PassWaterWake, visible || heights);
-    graph.setEnabled(PassWaterSpectrum, visible && !heights);
-    graph.setEnabled(PassMacOITFar, visible && !heights);
+    graph.setEnabled(PassWaterReflection, visible && !heights);
+    graph.setEnabled(PassWaterWake, (visible && moving) || heights);
+    graph.setEnabled(PassWaterSpectrum, visible && moving && !heights);
+    graph.setEnabled(PassMacOITFar, visible && moving && !heights);
     graph.setEnabled(PassWater, visible || heights);
     // Keep transparent geometry out of the signed-height display, including the lake card.
     for (PassId pass : { PassMacOITKeys, PassMacOITGate, PassMacOITTail, PassMacOITColor, PassMacOITResolve })
@@ -239,6 +240,13 @@ void declareSceneGraph(FrameGraph& graph)
     // Moving casters after the final depth (asrShadowReceiversC.glsl): drawn into a cascade
     // only where a visible pixel reads it, then skinned if nothing else asked.
     graph.addPass("shadow receivers", { { ResultDepth, ComputeRead | Keep },
+                                        { ResultDrawArguments, ComputeRead | ComputeWrite | Keep }, // noteSeen()
+                                        { ResultShadowViews, ComputeRead | ComputeWrite | Keep } });
+    // Through the probes' cull, draw and work list (W2). Before the moving casters, so that a
+    // shadow seen only in the water is drawn; the water pass lights it.
+    graph.addPass("water reflection", { { ResultSceneData, ComputeRead | VertexRead | FragmentRead },
+                                        { ResultDrawArguments, Indirect | ComputeWrite | Keep }, // what its list turned away
+                                        { ResultProbes, ComputeRead | ComputeWrite | Keep },
                                         { ResultShadowViews, ComputeRead | ComputeWrite | Keep } });
     // The static cache (see asrShadowShiftF.glsl): shifted into the working map, static
     // casters drawn into its dirty tiles, copied back, then moving casters on top. Moving
@@ -366,18 +374,19 @@ void declareSceneGraph(FrameGraph& graph)
     graph.addPass("stars", { { ResultTransmittanceLut, FragmentRead },
                              { ResultSkyViewLut, FragmentRead }, // the sky behind each star fades it
                              { ResultExposure, VertexRead | FragmentRead },
+                             { ResultDrawArguments, Indirect }, // GpuSceneCounts::starDraw
                              { ResultDepth, DepthTarget | Keep },
                              { ResultSceneColor, ColorTarget | Keep },
                              { ResultTextureFeedback, FragmentWrite | Keep } });
     declareMacOIT(graph);
     // The refraction copy includes the far layers. The near layers go over the water.
-    // First its planar reflection, through the probes' cull, draw and work list (W2).
+    // First its planar reflection is lit (PassWaterReflection drew it).
     graph.addPass("water", { { ResultSceneData, ComputeRead | VertexRead | FragmentRead },
                              { ResultVisibility, ComputeRead },
                              { ResultWaterWake, ComputeRead },
                              { ResultWaterSpectrum, ComputeRead },
                              { ResultLightTiles, ComputeRead },
-                             { ResultDrawArguments, ComputeWrite | Keep }, // what its list turned away
+                             { ResultDrawArguments, Indirect }, // GpuSceneCounts::waterWork
                              { ResultProbes, ComputeRead | ComputeWrite | Keep },
                              { ResultDepth, ComputeRead | Keep },
                              { ResultTransmittanceLut, ComputeRead },

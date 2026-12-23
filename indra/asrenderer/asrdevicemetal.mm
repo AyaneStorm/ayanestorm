@@ -334,10 +334,12 @@ public:
             }
             mRecordSky = input.sky ? *input.sky : earthSky();
             const bool heights = input.camera && input.camera->debugView == DEBUG_VIEW_WAKE_HEIGHTS;
-            mWaterVisible = input.camera && !heights && waterInView(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal,
-                                                                            (mSceneSeen & SCENE_SEEN_WATER) != 0);
-            setWaterVisible(mGraph, mWaterVisible, heights);
-            if (!mWaterVisible)
+            mWaterGate = input.camera && !heights ? waterGate(mRecordSky, input.camera->position, input.camera->viewRows, input.camera->focal) : WATER_GATE_NONE;
+            mWaterVisible = mWaterGate != WATER_GATE_NONE;
+            // The waves start a frame after water comes into view, on their last heights until then.
+            mWaterMoving = mWaterVisible && (mWaterGate == WATER_GATE_ALWAYS || (mSceneSeen & SCENE_SEEN_WATER) != 0 || !mSpectrumRan);
+            setWaterVisible(mGraph, mWaterVisible, mWaterMoving, heights);
+            if (!mWaterMoving)
             {
                 releaseMacOITWater();
             }
@@ -1509,9 +1511,8 @@ private:
     uint64_t prepareStars(uint32_t slot)
     {
         const std::shared_ptr<const std::vector<SkyStar>>& stars = mRecordSky.stars;
-        // No sky shown last frame (indoors, no window): nothing for the stars to fall on.
-        const bool skySeen = (mSceneSeen & SCENE_SEEN_SKY) != 0;
-        mSky.starCount = stars && mRecordSky.starBrightness > 0.f && skySeen ? uint32_t(stars->size()) : 0;
+        // With no sky in view the GPU draws none of them (GpuSceneCounts::starDraw).
+        mSky.starCount = stars && mRecordSky.starBrightness > 0.f ? uint32_t(stars->size()) : 0;
         if (mSky.starCount == 0)
         {
             return 0;
@@ -1566,7 +1567,7 @@ private:
         [draw setFragmentTexture:mSky.transmittance atIndex:15];
         [draw setFragmentTexture:mSky.skyView atIndex:17]; // the sky behind each star fades it
         setOverlayPush(draw, mScenePush);
-        [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:mSky.starCount];
+        [draw drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:mSceneCounts indirectBufferOffset:offsetof(GpuSceneCounts, starDraw)];
         [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
         [draw endEncoding];
         return true;
@@ -1725,7 +1726,7 @@ private:
 
     bool ensureMacOITWater()
     {
-        if (!mWaterVisible || mMacOIT.farColor)
+        if (!mWaterMoving || mMacOIT.farColor)
         {
             return true;
         }
@@ -2009,7 +2010,7 @@ private:
         mGraph.setBody(PassMacOITColor, [this]()
         {
             auto& oit = mMacOIT;
-            return mWaterVisible ? passMacOIT(oit.waterPass, { oit.color, oit.weights, oit.farColor, oit.farWeights }, false, &oit.colorFresh)
+            return mWaterMoving ? passMacOIT(oit.waterPass, { oit.color, oit.weights, oit.farColor, oit.farWeights }, false, &oit.colorFresh)
                                  : passMacOIT(oit.colorPass, { oit.color, oit.weights }, false, &oit.colorFresh);
         });
         mGraph.setBody(PassMacOITFar, [this]() { return passMacOITResolve(true); });
@@ -2417,7 +2418,7 @@ private:
         }
         mResolveTiles = createSceneBuffer(resolveTilesBytes(width, height), MemoryCategory::RenderTargets, "resolve tiles", true);
         // The water's planar reflection (asrProbes.glsl's PlanarRef): the probes' capture
-        // targets at half the screen's size, copied into one buffer the water reads.
+        // targets at half the screen's size, and the buffer their light goes to.
         {
             static const MTLPixelFormat formats[PROBE_PLANES + 1] = { MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatR32Float,
                                                                       MTLPixelFormatDepth32Float };
@@ -2433,14 +2434,18 @@ private:
                 target.textureType = MTLTextureType2DArray;
                 target.arrayLength = 1;
                 target.storageMode = MTLStorageModePrivate;
-                target.usage = MTLTextureUsageRenderTarget;
+                target.usage = i == PROBE_PLANES ? MTLTextureUsageRenderTarget : MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
                 mPlanarTargets[i] = [mDevice newTextureWithDescriptor:target];
+                if (i < PROBE_PLANES)
+                {
+                    mPlanarViews[i] = [mPlanarTargets[i] newTextureViewWithPixelFormat:formats[i] textureType:MTLTextureType2D levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)];
+                }
             }
             if (mPlanarWork)
             {
                 mRetiredBuffers.push_back({ mPlanarWork, mFrame + FRAMES_IN_FLIGHT + 1, MemoryCategory::RenderTargets });
             }
-            mPlanarWork = createSceneBuffer(uint64_t(mPlanarWidth) * mPlanarHeight * 4 * PROBE_PLANES, MemoryCategory::RenderTargets, "water reflection", true);
+            mPlanarWork = createSceneBuffer(uint64_t(mPlanarWidth) * mPlanarHeight * 8, MemoryCategory::RenderTargets, "water reflection", true);
         }
         if (mLightMasks)
         {
@@ -2626,6 +2631,7 @@ private:
         // The water's planar reflection: water in view, the camera above the plane of its region.
         const float plane = mRecordSky.waterHeights[SkyInput::WATER_GRID * SkyInput::WATER_GRID / 2];
         mPlanarOn = mWaterVisible && mPlanarWork != nil && mRecordCamera->position[2] > plane + 0.05f;
+        view.waterGate = mWaterGate;
         probesOut.gridOrigin[3] = plane;
         probesOut.planar = mPlanarOn ? addressOf(mPlanarWork) : 0;
         view.probes = addressOf(mProbeViews[slot]);
@@ -2693,11 +2699,11 @@ private:
         mPyramidLevels = view.pyramidLevels;
         GpuAtmosphere atmosphere;
         fillAtmosphere(atmosphere, mRecordSky, mRecordCamera->position[2], view.farClip);
-        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterVisible || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
+        advanceRipples(atmosphere, mRecordSky, mRecordCamera->position, mWaterMoving || mRecordCamera->debugView == DEBUG_VIEW_WAKE_HEIGHTS, mRippleClock);
         atmosphere.waterSpectrum = mWaterVisible && mSpectrumWork ? addressOf(mSpectrumWork) : 0; // advanced before Mac OIT
         prepareWaterBed(atmosphere);
         atmosphere.waterFroth = mWaterFroth;
-        mUpdateImpacts = advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
+        mUpdateImpacts = mWaterMoving && advanceImpacts(atmosphere, mRecordSky.waterTime, mRecordCamera->position, mRippleClock);
         mRippleSteps = atmosphere.rippleSteps;
         // The exclusion triangles, as float4 positions (asrWaterExclusionV.glsl).
         mWaterExclusionTriangles = 0;
@@ -3321,8 +3327,8 @@ private:
         [focus endEncoding];
     }
 
-    // The water's planar reflection (W2): the probes' cull, draw and copy, from the main view
-    // mirrored by the water plane, into the buffer the water's light phase reads.
+    // The water's planar reflection (W2): the probes' cull and draw, from the main view mirrored
+    // by the water plane, then the shadow map tiles its surfaces read.
     void drawPlanarReflection()
     {
         id<MTLBlitCommandEncoder> clear = beginBlit(true, false);
@@ -3335,7 +3341,7 @@ private:
         [cull waitForFence:mSceneFence];
         [cull setComputePipelineState:mProbeCullPipeline];
         [cull setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-        [cull dispatchThreadgroups:MTLSizeMake((mSceneInstanceEnd + 63) / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        dispatchWater(cull, WATER_WORK_CULL, 64, 1);
         [cull updateFence:mSceneFence];
         [cull endEncoding];
 
@@ -3365,17 +3371,28 @@ private:
         [draw updateFence:mSceneFence afterStages:MTLRenderStageFragment];
         [draw endEncoding];
 
-        id<MTLBlitCommandEncoder> copy = [mRecordCommands blitCommandEncoder];
-        [copy waitForFence:mSceneFence];
-        const uint64_t planeBytes = uint64_t(mPlanarWidth) * mPlanarHeight * 4;
-        for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+        // The shadow map tiles its surfaces read; without shadows, only the pass's last timer sample.
+        id<MTLComputeCommandEncoder> receivers = beginCompute(false, true);
+        if (mShadowCascades != 0)
         {
-            [copy copyFromTexture:mPlanarTargets[i] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(mPlanarWidth, mPlanarHeight, 1) toBuffer:mPlanarWork
-                destinationOffset:planeBytes * i destinationBytesPerRow:mPlanarWidth * 4 destinationBytesPerImage:planeBytes];
+            mScenePush.phase = RECEIVERS_PLANAR;
+            [receivers setComputePipelineState:mShadowReceiversPipeline];
+            [receivers setTexture:mDepthTarget atIndex:3];
+            [receivers setTexture:mPlanarViews[2] atIndex:37];
+            [receivers setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+            dispatchWater(receivers, WATER_WORK_RECEIVERS, 16, 16);
         }
-        [copy updateFence:mSceneFence];
-        [copy endEncoding];
+        [receivers updateFence:mSceneFence];
+        [receivers endEncoding];
+        mScenePush.phase = 0;
+    }
+
+    // A dispatch with no groups unless this frame shows water: WATER_WORK_*.
+    void dispatchWater(id<MTLComputeCommandEncoder> encoder, uint32_t work, uint32_t threadsX, uint32_t threadsY)
+    {
+        [encoder dispatchThreadgroupsWithIndirectBuffer:mSceneCounts
+                                   indirectBufferOffset:offsetof(GpuSceneCounts, waterWork) + work * sizeof(GpuWorkCount)
+                                  threadsPerThreadgroup:MTLSizeMake(threadsX, threadsY, 1)];
     }
 
     // asrWaterWakeC.glsl only uses the two slices of the ripple volume.
@@ -3464,14 +3481,14 @@ private:
             [encoder setTexture:mSunShadowScreen atIndex:21]; // also after the exclusion draw
             [encoder setTexture:mProbeAtlas atIndex:24];
             [encoder setTexture:mRippleTarget atIndex:30];
+            for (uint32_t i = 0; i < PROBE_PLANES; ++i)
+            {
+                [encoder setTexture:mPlanarViews[i] atIndex:35 + i];
+            }
             bindSkyTables(encoder);
             return encoder;
         };
-        if (mPlanarOn)
-        {
-            drawPlanarReflection();
-        }
-        id<MTLComputeCommandEncoder> water = begin(!mPlanarOn, mWaterExclusionTriangles == 0);
+        id<MTLComputeCommandEncoder> water = begin(true, mWaterExclusionTriangles == 0);
         // Metal forbids aliasing a writable texture argument even when the phase skips one access.
         [water setTexture:mRefractionTarget atIndex:28];
         [water setTexture:mRefractionDummy atIndex:29];
@@ -3480,7 +3497,7 @@ private:
             // The planar reflection's light, before the shading reads it.
             mScenePush.phase = WATER_PHASE_REFLECTION;
             [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-            [water dispatchThreadgroups:MTLSizeMake((mPlanarWidth + 7) / 8, (mPlanarHeight + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            dispatchWater(water, WATER_WORK_PLANAR, 8, 8);
             [water memoryBarrierWithScope:MTLBarrierScopeBuffers];
         }
         const MTLSize groups = MTLSizeMake((mSceneWidth + 7) / 8, (mSceneHeight + 7) / 8, 1);
@@ -3531,13 +3548,13 @@ private:
             }
             mScenePush.phase = phase;
             [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-            [water dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            dispatchWater(water, WATER_WORK_SCREEN, 8, 8);
         }
         // The view below the water and its waterline (asrWater.glsl underwaterPhase()), over phase 1's shading.
         [water memoryBarrierWithScope:MTLBarrierScopeTextures];
         mScenePush.phase = WATER_PHASE_UNDER;
         [water setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-        [water dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        dispatchWater(water, WATER_WORK_SCREEN, 8, 8);
         mScenePush.phase = 0;
         [water updateFence:mSceneFence];
         [water endEncoding];
@@ -3716,6 +3733,8 @@ private:
             id<MTLComputeCommandEncoder> encoder = beginCompute();
             [encoder setComputePipelineState:mShadowReceiversPipeline];
             [encoder setTexture:mDepthTarget atIndex:3];
+            [encoder setTexture:mPlanarViews[2] atIndex:37]; // PassWaterReflection's
+            mScenePush.phase = 0;
             [encoder setBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
             [encoder dispatchThreadgroups:MTLSizeMake((mSceneWidth + 15) / 16, (mSceneHeight + 15) / 16, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
             [encoder updateFence:mSceneFence];
@@ -3750,10 +3769,19 @@ private:
         mGraph.setBody(PassAmbientOcclusion, [this]() { return passAmbientOcclusion(); });
         mGraph.setBody(PassResolve, [this]() { return passResolve(); });
         mGraph.setBody(PassStars, [this]() { return passStars(); });
+        mGraph.setBody(PassWaterReflection, [this]()
+        {
+            if (mPlanarOn)
+            {
+                drawPlanarReflection();
+            }
+            return true;
+        });
         mGraph.setBody(PassWaterWake, [this]() { return passWaterWake(); });
         mGraph.setBody(PassWaterSpectrum, [this]()
         {
             advanceWaterSpectrum();
+            mSpectrumRan = true;
             mScenePush.phase = 0;
             return true;
         });
@@ -3790,7 +3818,9 @@ private:
             NSData* data = [mPassSamples resolveCounterRange:NSMakeRange(slot * MAX_TIMED_PASSES * SAMPLES_PER_PASS, timed * SAMPLES_PER_PASS)];
             const MTLCounterResultTimestamp* samples = data ? static_cast<const MTLCounterResultTimestamp*>(data.bytes) : nullptr;
             if (samples && millisecondsPerTick > 0.0)
-            {                mSceneFrameStats.passCount = timed;
+            {
+                mSceneFrameStats.passCount = timed;
+                MTLTimestamp busyUntil = 0; // the latest end of the passes before
                 for (uint32_t i = 0; i < timed; ++i)
                 {
                     // A pass that recorded nothing this frame left an older frame's samples: 0.
@@ -3804,7 +3834,12 @@ private:
                     const bool isDraw = sampled && fresh(pass[2].timestamp) && fresh(pass[0].timestamp);
                     // A render pass that draws nothing writes no stage samples: its time is 0.
                     const bool timed = sampled && fresh(pass[0].timestamp) && fresh(pass[1].timestamp) && pass[1].timestamp >= pass[0].timestamp;
-                    const double milliseconds = timed ? double(pass[1].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;                    const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
+                    // A compute pass waits for the ones before it, and one whose dispatches have no
+                    // groups starts its clock during that wait (hidden water: 18 ms for nothing).
+                    const MTLTimestamp start = timed && !isDraw ? std::min(std::max(pass[0].timestamp, busyUntil), pass[1].timestamp) : pass[0].timestamp;
+                    busyUntil = timed ? std::max(busyUntil, pass[1].timestamp) : busyUntil;
+                    const double milliseconds = timed ? double(pass[1].timestamp - start) * millisecondsPerTick : 0.0;
+                    const double vertices = isDraw ? double(pass[2].timestamp - pass[0].timestamp) * millisecondsPerTick : 0.0;
                     if (timed && i == mWakeQuery[slot] && mWakeSteps[slot] && mSceneReadbackFrame[slot])
                     {
                         mSceneFrameStats.wakeFrame = mSceneReadbackFrame[slot] - 1;
@@ -5068,10 +5103,12 @@ private:
     uint32_t mWaterExclusionTriangles = 0; // this frame's
     id<MTLTexture> mRefractionTarget = nil; // the lit image before the water, which it refracts
     id<MTLTexture> mPlanarTargets[PROBE_PLANES + 1] = {}; // the water's planar reflection being drawn: the probes' planes, then depth
-    id<MTLBuffer> mPlanarWork = nil;      // its planes, copied for the water's light and shading (PlanarRef)
+    id<MTLTexture> mPlanarViews[PROBE_PLANES] = {}; // its planes as the shaders read them (35 to 37)
+    id<MTLBuffer> mPlanarWork = nil;      // its light, which the water's shading reads (PlanarRef)
     uint32_t mPlanarWidth = 0;
     uint32_t mPlanarHeight = 0;
     bool mPlanarOn = false;               // drawn this frame
+    bool mSpectrumRan = false;            // the waves have heights to show
     id<MTLBuffer> mSpectrumWork = nil;    // the wave spectrum's seeds, transform and slopes (asratmosphere.h)
     id<MTLBuffer> mWaterBed = nil;        // the baked water bed (WATER_BED_BYTES, prepareWaterBed())
     std::vector<uint16_t> mWaterBedTexels;
@@ -5084,7 +5121,9 @@ private:
     id<MTLTexture> mRefractionDummy = nil; // fills the unused refraction slot in each phase
     id<MTLTexture> mRippleTarget = nil; // asrWater.glsl's ripple grid, two layers (binding 30)
     RippleClock mRippleClock;
-    bool mWaterVisible = false; // waterInView() this frame
+    uint32_t mWaterGate = WATER_GATE_NONE; // waterGate() this frame
+    bool mWaterVisible = false; // water can show this frame
+    bool mWaterMoving = false;  // and lately did: see setWaterVisible()
     uint32_t mSceneSeen = SCENE_SEEN_ALL; // GpuSceneCounts::seen, from the latest readback
     uint32_t mWaterFroth = NO_SKY_TEXTURE;
     uint32_t mRippleSteps = 0; // this frame's, from advanceRipples()

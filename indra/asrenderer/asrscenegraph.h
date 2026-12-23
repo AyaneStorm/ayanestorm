@@ -128,6 +128,7 @@ enum ScenePass : PassId
     PassDrawLate,
     PassPyramidFinal,
     PassShadowReceivers, // from the final depth: per cascade, the tiles a visible pixel reads
+    PassWaterReflection, // the water's planar reflection drawn unlit, and the tiles its surfaces read
     PassShadowShift,   // the static cache into the working map, scrolled, dirty tiles emptied
     PassShadowDraw,    // static casters into dirty tiles, every shadow view in one draw per list
     PassShadowStore,   // the working map back into the cache
@@ -179,7 +180,9 @@ constexpr uint32_t MAX_SCENE_PASSES = PassCount;
 
 void declareSceneGraph(FrameGraph& graph);
 constexpr uint32_t DEBUG_VIEW_WAKE_HEIGHTS = 18; // test renderer, raw wake grid
-void setWaterVisible(FrameGraph& graph, bool visible, bool heights = false);
+// visible: water can show (waterGate()); the GPU skips its drawing where nothing shows it.
+// moving: it showed lately, so its waves advance and Mac OIT splits at its surface. heights: the wake view.
+void setWaterVisible(FrameGraph& graph, bool visible, bool moving, bool heights = false);
 
 // Texture slots in runs of consecutive numbers, each once, for one fill per run; empties the
 // list (S7: the shadow demand of slots given a new image).
