@@ -1436,6 +1436,13 @@ public:
         mMoving.push_back({ instance, mSphere, mMaterials[3], 0.f, 0.9f, top + 0.4f, 0.15f, 0.f });
     }
 
+    // --sheet-test: a large two-sided opaque sheet above the city, for --camera close to it
+    // with one of its corners behind the eye: --debug-view 1 must show one normal all over.
+    void addSheetCheck()
+    {
+        place(mBoxFaces[4], mMaterials[1], 0.f, 0.f, 300.f, 60.f, 60.f, 1.f, false, asr::INSTANCE_DOUBLE_SIDED);
+    }
+
     // --glass-test: sun, then an upright pane of blended glass, then what flickered behind it in
     // the viewer (glass flicker, 17 Dec 2026): a wall facing the sun 1.5 m behind the pane and
     // the platform's floor between them. The pane as the viewer's was: colour alpha 0.4 on an

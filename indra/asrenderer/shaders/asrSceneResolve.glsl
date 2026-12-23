@@ -720,7 +720,7 @@ vec4 terrainColor(ivec2 pixel, Terrain terrain, vec3 region, vec3 regionDx, vec3
 // GpuSceneCounts::seen (asrscene.h): what the frame showed. The CPU reads it a frame later
 // and skips the passes nothing showed. A read first: the atomic only until the bit is set.
 #include "asrWaterShared.glsl"
-const uint64_t SCENE_SEEN_OFFSET = 9740ul;
+const uint64_t SCENE_SEEN_OFFSET = 20492ul;
 const uint SCENE_SEEN_SKY = 1u;
 const uint SCENE_SEEN_WATER = 2u;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer SceneSeenRef { uint value; };
@@ -947,7 +947,10 @@ void main()
         const vec2 ndc0 = p0.xy / p0.w;
         const vec2 ndc1 = p1.xy / p1.w;
         const vec2 ndc2 = p2.xy / p2.w;
-        const bool clockwise = determinant(mat2(ndc1 - ndc0, ndc2 - ndc0)) < 0.0;
+        // Each corner behind the eye (w < 0) mirrors the divided triangle once more: without
+        // its sign, a sheet that crosses the eye plane showed the wrong side's normal.
+        const bool mirrored = ((p0.w < 0.0) != (p1.w < 0.0)) != (p2.w < 0.0);
+        const bool clockwise = (determinant(mat2(ndc1 - ndc0, ndc2 - ndc0)) < 0.0) != mirrored;
         if (clockwise == ((instance.flags & INSTANCE_FLIPPED) != 0u))
         {
             worldNormal = -worldNormal;

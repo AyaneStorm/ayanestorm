@@ -25,7 +25,7 @@ Sources: [crowd FPS handover](ayanestorm-new-renderer-crowd-fps-handover.md) (H)
 - Written: `mergePieces()` in asrscene.cpp merges nearby pieces that face the same way. Same triangles, no header or shader change.
 - Tested with `--crowd-patches` (18 triangles and 16 vertices a piece), `--avatar-sweep --shadow-chain --shadow-lod-texels 8 --shadow-interval 66`, two runs each: 1849 -> 783 clusters a mesh. Windows, 80 avatars: 94 -> 123 fps, geometry memory 4350 -> 3675 MB. Mac, `--crowd-avatars 30`: 24.3 -> 40 fps. Images equal but for a few edge pixels. Not measured: the merge's own time while meshes load; the viewer's gain.
 - Test changes: the sweep always has ground (its fps are not comparable with older notes); `--crowd-patches`, `--crowd-avatars N`.
-- OPEN, bug: on the M4 a mesh-shader draw with too many entries in one list loses everything, silently (2.1 M camera clusters: the whole crowd gone, a false 28.8 fps; 0.83 M was fine). The viewer's logged Mac peak is 287 k a list. Find the limit, then split the draw.
+- FIXED 23 Dec, see C3 below: on the M4 a mesh-shader draw with too many entries in one list lost everything, silently (2.1 M camera clusters: the whole crowd gone, a false 28.8 fps).
 - Next for avatar shadows: the per-cascade split needs `ASRendererAudit` on in a crowd (it was off on 18 Dec).
 
 ## Picking worn mesh, selection outlines, 22 Dec 2026
@@ -91,11 +91,21 @@ Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-
 - LATER (user): the test avatar's hair is shown mirrored since a few days; it looked right before.
 - Known flaw found on the way: `asr_shadow_local()` weighs 3 texels, so the 4x4 dither does not average out in lamp shadows, as it did for the sun before 18 Dec.
 
+## Vulkan review of 23 Dec 2026, item by item
+
+Source: [review](ayanestorm-new-renderer-vulkan-review-2026-12-23.md). Each finding is checked against today's code and tested before anything changes.
+
+- C1 FIXED (uncommitted, viewer check pending): a full shadow list gave back all of a cluster's slots, which could leave holes and shared slots. Only what lies past the end is given back now, so the count never drops below the room again; no compare-and-swap, no cost while the list has room. Every interleaving of up to 5 appends: old 230 of 1636 cases wrong, new 0. Not reached in a normal scene.
+- C2 FIXED (uncommitted, viewer check pending): a two-sided opaque or masked triangle with one corner behind the eye showed the other side's normal. The divided winding is now flipped by the signs of the three w; the review's undivided determinant is the same in theory but cancels badly on subpixel triangles. `--sheet-test --debug-view 1 --camera 12 -14 301 2 -12 300.4`: 107,778 of 109,207 sheet pixels wrong before, 0 now. Open: Mac OIT turns its normal by the view direction instead, a different rule for blended two-sided faces.
+- C3 FIXED (uncommitted, viewer check pending): Metal draws nothing, with no error, from 1,048,576 mesh groups a draw (measured: 1,044,480 whole, 1,048,576 none; the pipeline reports the same number). Longer lists are drawn in parts of 255 x 4096 groups, 8 at most (`MESH_PART`, `meshDrawParts()`); a list with less room keeps its single draw. Vulkan promises 4,194,304. Tested with parts of 64 x 4096 in a temporary build: byte-identical crowd pictures, Mac 110 avatars and Windows 90.
+- C4 OPEN, next: water and stars miss their first visible frame (last frame's flags); moving casters' shadows missing in the water's planar reflection.
+- P1 to P5, Q1 to Q4, R1: OPEN, not looked at yet.
+
 ## Clouds do not dim or shade the world (user, 23 Dec 2026)
 
 - BUILT, viewer check pending. Not a regression: only OpenGL mode had it. asrCloudShadeC.glsl makes a 128 x 128 map (16 m cells, on a world grid) of the sun and moon light through the 2D clouds each frame, kept after the exposure in its buffer; `cloudShade()` multiplies it into sunMoonShadow() where surfaces, Mac OIT and water are lit. Shadow maps, filter and blur untouched. Strength: ASRenderVolumetricLightingCloudThickness, as OpenGL (e^(-thickness x coverage)); 0 turns it off.
 - Tested on Metal: thickness 0 gives the committed picture (1 or 2 pixels off by one level, as two runs of one version); clear sun 1.00, behind cloud 0.59 to 0.47 of the light; water and moon; self-tests; validation. Vulkan compiled, not run: the viewer was open.
-- Viewer: the shade works (user, 23 Dec 2026), but was too dark: the light a cloud scatters was lost. BUILT in asrenderer_test, viewer check pending: that light now comes back from the whole sky, without direction or map shadow (`gCloudDiffused` in surfaceIrradiance()), held back indoors and in creases as the sky's light is (`gSkyOpenness`, from probeAmbient()). Its amount follows the thickness: 1 / (1 + 3/4 (1 - g) t) of the light in all, g = 0.85, minus the direct e^-t (asrCloudShadeC.glsl). Full cover (coverage 0.6), sun at 45 degrees: 0.26 of the clear light before, 0.87 now on Metal, 0.86 on Vulkan; thickness 0 unchanged; self-tests and validation pass on both.
+- Viewer: the shade works (user, 23 Dec 2026), but was too dark: the light a cloud scatters was lost. DONE, viewer-tested (user, 23 Dec 2026): that light now comes back from the whole sky, without direction or map shadow (`gCloudDiffused` in surfaceIrradiance()), held back indoors and in creases as the sky's light is (`gSkyOpenness`, from probeAmbient()). Its amount follows the thickness: 1 / (1 + 3/4 (1 - g) t) of the light in all, g = 0.85, minus the direct e^-t (asrCloudShadeC.glsl). Full cover (coverage 0.6), sun at 45 degrees: 0.26 of the clear light before, 0.87 now on Metal, 0.86 on Vulkan; thickness 0 unchanged; self-tests and validation pass on both.
 - Not done: light bounced off the ground and by the reflection probes is not dimmed.
 
 ## Snapshots do not exist with the new renderer (user, 23 Dec 2026)

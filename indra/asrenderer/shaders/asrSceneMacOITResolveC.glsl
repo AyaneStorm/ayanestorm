@@ -23,7 +23,7 @@ layout(set = 1, binding = 7, rg32f) uniform readonly image2D macoitWeights;   //
 layout(set = 1, binding = 9, rgba16f) uniform image2D sceneColor;             // the opaque image, then the result
 
 // GpuSceneCounts::cursorLayer (asrscene.h).
-const uint64_t CURSOR_LAYER_OFFSET = 9752ul;
+const uint64_t CURSOR_LAYER_OFFSET = 20504ul;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer CursorLayerRef { float value; };
 const float CURSOR_COVER = 0.25; // fainter than this altogether, and the mouse goes through
 

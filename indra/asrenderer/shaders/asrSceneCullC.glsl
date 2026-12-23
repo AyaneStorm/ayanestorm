@@ -567,21 +567,29 @@ void drawShadow(ViewRef view, Instance instance, uint instanceIndex, uint cluste
     const uint wanted = uint(bitCount(views));
     CountsRef counts = CountsRef(push.output_counts);
     uint slot = moving ? atomicAdd(counts.shadowMoving[list].instanceCount, wanted) : atomicAdd(counts.shadow[list].instanceCount, wanted);
-    if (slot + wanted > room)
+    // A full list: fill what is left of it and give back only what lies past its end. The
+    // count then never falls below the room again, so no other cluster is handed a slot
+    // inside it. Giving back all of `wanted` left holes and let two clusters share a slot.
+    const uint stored = slot < room ? min(wanted, room - slot) : 0u;
+    if (stored < wanted)
     {
         if (moving)
         {
-            atomicAdd(counts.shadowMoving[list].instanceCount, 0u - wanted);
+            atomicAdd(counts.shadowMoving[list].instanceCount, stored - wanted);
         }
         else
         {
-            atomicAdd(counts.shadow[list].instanceCount, 0u - wanted);
+            atomicAdd(counts.shadow[list].instanceCount, stored - wanted);
         }
         turnAway(counts, DROP_SHADOW, list, slot + wanted, room, instanceIndex, clusterId);
-        return;
+        if (stored == 0u)
+        {
+            return;
+        }
     }
     ListWriteRef lists = ListWriteRef(view.shadowLists);
-    for (uint bits = views; bits != 0u; bits &= bits - 1u)
+    const uint end = slot + stored;
+    for (uint bits = views; slot < end; bits &= bits - 1u)
     {
         const uint at = base + slot;
         const uint v = uint(findLSB(bits));

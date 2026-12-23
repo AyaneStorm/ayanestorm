@@ -614,6 +614,10 @@ struct GpuWorkCount
 };
 static_assert(sizeof(GpuWorkCount) == 16, "shaders read this layout");
 
+// The most groups in one mesh draw, and the most draws a list is split into, as asrSceneCounts.glsl.
+constexpr uint32_t MESH_PART = 255 * 4096;
+constexpr uint32_t MESH_PARTS = 8;
+
 // What culling fills in. The late lists continue where the early ones ended, and so does
 // the late part of the group list.
 struct GpuSceneCounts
@@ -668,7 +672,8 @@ struct GpuSceneCounts
     // in rows of up to MESH_ROW, written by asrMeshArgumentsC.glsl just before the draws,
     // for early, late, shadow and shadowMoving (MESH_DRAWS_*). A VkDrawMeshTasksIndirectCommandEXT
     // and a MTLDispatchThreadgroupsIndirectArguments. entries excludes padding in the last row.
-    GpuWorkCount meshDraws[4][SCENE_LISTS];
+    // A list longer than MESH_PART is drawn in several: see meshDrawParts().
+    GpuWorkCount meshDraws[4][SCENE_LISTS][MESH_PARTS];
     // SCENE_SEEN_* bits: what the frame showed, set by the resolve (markSeen() in
     // asrSceneResolve.glsl). The CPU reads them a frame later and skips work nothing showed.
     uint32_t seen;
@@ -678,9 +683,9 @@ struct GpuSceneCounts
     float cursorSolid;
     float cursorLayer; // noteCursorLayer() in asrSceneMacOITResolveC.glsl
 };
-static_assert(sizeof(GpuSceneCounts) == 2804 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
-static_assert(offsetof(GpuSceneCounts, seen) == 9740, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
-static_assert(offsetof(GpuSceneCounts, cursorLayer) == 9752, "asrSceneMacOITResolveC.glsl's CURSOR_LAYER_OFFSET");
+static_assert(sizeof(GpuSceneCounts) == 2804 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * MESH_PARTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
+static_assert(offsetof(GpuSceneCounts, seen) == 20492, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
+static_assert(offsetof(GpuSceneCounts, cursorLayer) == 20504, "asrSceneMacOITResolveC.glsl's CURSOR_LAYER_OFFSET");
 constexpr uint32_t SCENE_SEEN_SKY = 1u << 0;   // a pixel showed the sky
 constexpr uint32_t SCENE_SEEN_WATER = 1u << 1; // a pixel showed water: the camera above it, a surface or the horizon below it
 constexpr uint32_t SCENE_SEEN_ALL = ~0u;       // before any readback: everything runs
@@ -1101,6 +1106,26 @@ constexpr uint32_t SELECTION_COLOR_FOCUS = 7;           // the media focus colou
 constexpr uint32_t SELECTION_COLOR_REMOVE = 8;          // red: Ctrl takes highlighted objects out of the selection
 constexpr uint32_t SELECTION_COLORS = 9;
 static_assert(offsetof(GpuSceneView, selection) % 8 == 0, "std430 aligns a uint64_t to 8");
+
+// How many mesh draws each list takes this frame, from the room it has (GpuSceneCounts::meshDraws).
+struct MeshDrawParts
+{
+    uint8_t camera[SCENE_LISTS]{};
+    uint8_t shadow = 1; // any one list can take the whole shadow pool
+
+    uint32_t count(uint32_t meshPhase, uint32_t list) const { return meshPhase >= MESH_DRAWS_SHADOW ? shadow : camera[list]; }
+};
+MeshDrawParts meshDrawParts(const GpuSceneView& view); // after SceneStore::fillView()
+
+// ScenePush::list for one part of a list's mesh draw, and where its arguments are.
+constexpr uint32_t meshDrawPush(uint32_t list, uint32_t part)
+{
+    return list | (part << 8);
+}
+constexpr uint64_t meshDrawOffset(uint32_t meshPhase, uint32_t list, uint32_t part)
+{
+    return offsetof(GpuSceneCounts, meshDraws) + ((uint64_t(meshPhase) * SCENE_LISTS + list) * MESH_PARTS + part) * sizeof(GpuWorkCount);
+}
 
 // The view's shadow part, after SceneStore::fillView(): `cascades` 0 turns shadows off.
 void fillShadowView(GpuSceneView& view, uint32_t cascades, uint32_t mapSize, float distance, uint64_t shadowViews, uint64_t shadowLists);

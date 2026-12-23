@@ -44,13 +44,16 @@ layout(location = 4) flat out uint vary_layer[]; // the cascade drawn: its share
 void main()
 {
     // The first row is exact. Skip padding in the last row before fetching a list entry.
-    const uint group = gl_WorkGroupID.y * MESH_ROW + gl_WorkGroupID.x;
+    const uint list = push.list & 0xFFu;
+    const uint part = push.list >> 8;
+    const uint inPart = gl_WorkGroupID.y * MESH_ROW + gl_WorkGroupID.x;
+    const uint group = part * MESH_PART + inPart; // its place in the list
 #ifdef SHADOW
     const uint drawPhase = 2u + push.phase; // static, moving
 #else
     const uint drawPhase = push.phase; // early, late
 #endif
-    if (gl_WorkGroupID.y != 0u && group >= CountsRef(push.output_counts).meshDraws[drawPhase * LISTS + push.list].entries)
+    if (gl_WorkGroupID.y != 0u && inPart >= CountsRef(push.output_counts).meshDraws[(drawPhase * LISTS + list) * MESH_PARTS + part].entries)
     {
         SetMeshOutputsEXT(0u, 0u);
         return;
@@ -60,13 +63,13 @@ void main()
 #ifdef SHADOW
     // Where the layout job placed this list (drawShadow()): static, or moving after the store.
     ShadowViewsRef shadows = ShadowViewsRef(view.shadowViews);
-    const uint entry = shadows.listStart[(push.phase != SHADOW_DRAW_STATIC ? LISTS : 0u) + push.list] + group;
+    const uint entry = shadows.listStart[(push.phase != SHADOW_DRAW_STATIC ? LISTS : 0u) + list] + group;
     const ListEntry visible = ListRef(view.shadowLists).items[entry];
     const uint instanceIndex = visible.instance & SHADOW_INSTANCE_MASK;
     const ShadowView shadow = shadows.views[visible.instance >> SHADOW_VIEW_SHIFT];
 #else
-    const uint first = push.phase != 0u ? CountsRef(push.output_counts).late[push.list].firstInstance : 0u;
-    const uint entry = view.listBase[push.list] + first + group;
+    const uint first = push.phase != 0u ? CountsRef(push.output_counts).late[list].firstInstance : 0u;
+    const uint entry = view.listBase[list] + first + group;
     const ListEntry visible = ListRef(push.visible).items[entry];
     const uint instanceIndex = visible.instance;
 #endif

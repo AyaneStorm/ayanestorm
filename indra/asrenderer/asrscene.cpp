@@ -1186,6 +1186,19 @@ void fillSceneView(GpuSceneView& view, const SceneCamera3D& camera, const SceneC
     view.pixelSize[3] = 1.f / float(height);
 }
 
+MeshDrawParts meshDrawParts(const GpuSceneView& view)
+{
+    auto parts = [](uint32_t room) { return uint8_t(std::clamp<uint32_t>((room + MESH_PART - 1) / MESH_PART, 1, MESH_PARTS)); };
+    MeshDrawParts result;
+    for (uint32_t list = 0; list < SCENE_LISTS; ++list)
+    {
+        const uint32_t end = list + 1 < SCENE_LISTS ? view.listBase[list + 1] : view.visibleEnd;
+        result.camera[list] = parts(end - view.listBase[list]);
+    }
+    result.shadow = parts(view.shadowListEnd);
+    return result;
+}
+
 void fillShadowView(GpuSceneView& view, uint32_t cascades, uint32_t mapSize, float distance, uint64_t shadowViews, uint64_t shadowLists)
 {
     view.shadowCascades = std::min(cascades, SHADOW_CASCADES);

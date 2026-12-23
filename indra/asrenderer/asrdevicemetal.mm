@@ -2584,6 +2584,7 @@ private:
         GpuSceneView view{};
         fillSceneView(view, *mRecordCamera, mHasPyramid ? &mPyramidCamera : nullptr, mSceneWidth, mSceneHeight);
         mSceneStore.fillView(view);
+        mMeshParts = meshDrawParts(view);
         view.skinAudit = mGraph.isRunning(PassAuditCull) ? 1 : 0;
         for (uint32_t table = SCENE_FIRST_SKIN_TABLE; table < SCENE_TABLES; ++table)
         {
@@ -2861,11 +2862,18 @@ private:
         const uint32_t list = mScenePush.list;
         if (mMeshShaders)
         {
-            [draw setMeshBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
-            [draw drawMeshThreadgroupsWithIndirectBuffer:mSceneCounts
-                                    indirectBufferOffset:offsetof(GpuSceneCounts, meshDraws) + (meshPhase * SCENE_LISTS + list) * sizeof(GpuWorkCount)
-                             threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
-                               threadsPerMeshThreadgroup:MTLSizeMake(64, 1, 1)];
+            // Only a list with room for more than one draw may hold has other parts.
+            const uint32_t parts = mMeshParts.count(meshPhase, list);
+            for (uint32_t part = 0; part < parts; ++part)
+            {
+                mScenePush.list = meshDrawPush(list, part);
+                [draw setMeshBytes:&mScenePush length:sizeof(mScenePush) atIndex:PUSH_CONSTANT_BUFFER];
+                [draw drawMeshThreadgroupsWithIndirectBuffer:mSceneCounts
+                                        indirectBufferOffset:meshDrawOffset(meshPhase, list, part)
+                                 threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
+                                   threadsPerMeshThreadgroup:MTLSizeMake(64, 1, 1)];
+            }
+            mScenePush.list = list;
         }
         else
         {
@@ -5154,6 +5162,7 @@ private:
     id<MTLComputePipelineState> mSkinPipeline = nil;
     id<MTLRenderPipelineState> mVisibilityPipeline = nil;
     id<MTLRenderPipelineState> mMaskedPipeline = nil;
+    MeshDrawParts mMeshParts;  // this frame's
     bool mMeshShaders = false; // the four pipelines above and the shadow ones are mesh pipelines
     id<MTLComputePipelineState> mMeshArgumentsPipeline = nil; // asrMeshArgumentsC, with mesh shaders only
     id<MTLRenderPipelineState> mCompositePipeline = nil;

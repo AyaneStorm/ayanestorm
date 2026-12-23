@@ -15,6 +15,11 @@ struct DrawArguments
 // Large single-row mesh draws lose geometry on Metal (M4 crowd sweep).
 // 4096 columns keep even the 26-bit visibility range within 16384 rows.
 const uint MESH_ROW = 4096u;
+// Metal draws nothing at all, without an error, from 2^20 groups a draw (measured on the M4,
+// 23 Dec 2026); Vulkan promises 2^22. A longer list is drawn in parts of this many groups,
+// 255 full rows. push.list holds the list in its low 8 bits, the part above.
+const uint MESH_PART = 255u * MESH_ROW;
+const uint MESH_PARTS = 8u; // as asrscene.h
 
 struct WorkCount
 {
@@ -46,7 +51,7 @@ layout(buffer_reference, std430) buffer CountsRef
     uint shadowDrawn[2];
     uint shadowPlaced[2];
     WorkCount skinWork[3]; // early, late, shadow: see requestSkinAs()
-    WorkCount meshDraws[4 * LISTS]; // [phase * LISTS + list]: see asrMeshArgumentsC.glsl
+    WorkCount meshDraws[4 * LISTS * MESH_PARTS]; // [(phase * LISTS + list) * MESH_PARTS + part]: see asrMeshArgumentsC.glsl
     uint seen; // SCENE_SEEN_* (asrscene.h): set by the resolve's markSeen()
     uint cursorInstance; // these three: see GpuSceneCounts
     float cursorSolid;

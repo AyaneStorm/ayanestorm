@@ -142,6 +142,7 @@ bool sLookMoon = false; // --look-moon
 bool sLookSun = false;  // --look-sun: level, towards the sun's azimuth
 bool sFixedCamera = false; // --camera EX EY EZ TX TY TZ: a still camera, eye then target
 float sCameraTurn = 0.f;   // --camera-turn DEGREES: that camera swings left and right
+bool sSheetTest = false;   // --sheet-test: TestCity::addSheetCheck()
 bool sGlassTest = false;   // --glass-test: TestCity::addGlassCheck(), its camera unless --camera
 float sFixedCameraValues[6]{};
 int sManualProbe = 0; // --manual-probe box|sphere: one around where the camera starts
@@ -4052,6 +4053,10 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
                 std::copy(camera, camera + 6, sFixedCameraValues);
             }
         }
+        if (sSheetTest)
+        {
+            city->addSheetCheck();
+        }
         if (sGlassTest)
         {
             float camera[6];
@@ -4629,6 +4634,10 @@ int main(int argc, char** argv)
         else if (arg == "--camera-turn" && i + 1 < argc)
         {
             sCameraTurn = std::stof(argv[++i]);
+        }
+        else if (arg == "--sheet-test")
+        {
+            sSheetTest = true;
         }
         else if (arg == "--glass-test")
         {

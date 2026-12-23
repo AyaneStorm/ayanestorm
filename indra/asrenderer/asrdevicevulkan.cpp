@@ -545,6 +545,7 @@ private:
     std::deque<std::pair<uint64_t, BufferRecord>> mFreedBuffers; // the latest few, oldest first
     bool mHasDeviceFault = false;
     bool mMeshShaders = false; // the visibility and shadow draws use asrSceneVisibilityMesh.glsl
+    MeshDrawParts mMeshParts;  // this frame's
 
     // The scene push constants reach the mesh stage only where the device has one.
     VkShaderStageFlags scenePushStages() const
@@ -5354,6 +5355,7 @@ private:
         GpuSceneView view{};
         fillSceneView(view, *mRecordCamera, mHasPyramid ? &mPyramidCamera : nullptr, mSceneExtent.width, mSceneExtent.height);
         mSceneStore.fillView(view);
+        mMeshParts = meshDrawParts(view);
         view.skinAudit = mGraph.isRunning(PassAuditCull) ? 1 : 0;
         for (uint32_t table = SCENE_FIRST_SKIN_TABLE; table < SCENE_TABLES; ++table)
         {
@@ -5784,8 +5786,17 @@ private:
     {
         if (mMeshShaders)
         {
-            vkCmdDrawMeshTasksIndirectEXT(commands, mSceneCounts.buffer,
-                                          offsetof(GpuSceneCounts, meshDraws) + (meshPhase * SCENE_LISTS + list) * sizeof(GpuWorkCount), 1, sizeof(GpuWorkCount));
+            // The caller pushed the list, which is part 0. Only a list with room for more has others.
+            const uint32_t parts = mMeshParts.count(meshPhase, list);
+            for (uint32_t part = 0; part < parts; ++part)
+            {
+                if (part != 0)
+                {
+                    const uint32_t pushed = meshDrawPush(list, part);
+                    vkCmdPushConstants(commands, mScenePipelineLayout, scenePushStages(), offsetof(ScenePush, list), sizeof(pushed), &pushed);
+                }
+                vkCmdDrawMeshTasksIndirectEXT(commands, mSceneCounts.buffer, meshDrawOffset(meshPhase, list, part), 1, sizeof(GpuWorkCount));
+            }
         }
         else
         {

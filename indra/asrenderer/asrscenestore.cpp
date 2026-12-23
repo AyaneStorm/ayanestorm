@@ -52,7 +52,8 @@ constexpr uint32_t SHADOW_POOL_WINDOW = 240;
 uint32_t shadowPoolFor(uint64_t need)
 {
     const uint64_t padded = need + need / 8;
-    return uint32_t(std::max<uint64_t>((padded + SHADOW_POOL_STEP - 1) / SHADOW_POOL_STEP, 1) * SHADOW_POOL_STEP);
+    // One list can take the whole pool: never more than its mesh draws reach.
+    return uint32_t(std::min<uint64_t>(std::max<uint64_t>((padded + SHADOW_POOL_STEP - 1) / SHADOW_POOL_STEP, 1) * SHADOW_POOL_STEP, uint64_t(MESH_PARTS) * MESH_PART));
 }
 
 // FNV-1a: tells whether an instance's transform or state changed since it was last set.
