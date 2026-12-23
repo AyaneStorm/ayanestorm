@@ -1092,6 +1092,24 @@ uint32_t pyramidLayout(uint32_t width, uint32_t height, uint32_t offsets[PYRAMID
     return total;
 }
 
+bool cursorPoint(const GpuSceneView& view, const GpuSceneCounts& counts, float point[3])
+{
+    // Hair, lace or glass in front of a solid surface comes first.
+    const float along = counts.cursorLayer > 0.f ? counts.cursorLayer : counts.cursorSolid;
+    if (!(along > 0.f))
+    {
+        return false;
+    }
+    // As viewDirection() in asrSceneCommon.glsl, at the pixel's centre.
+    const float x = ((view.cursor[0] + 0.5f) * 2.f * view.pixelSize[2] - 1.f - view.centre[0]) / view.projection[0];
+    const float y = ((view.cursor[1] + 0.5f) * 2.f * view.pixelSize[3] - 1.f - view.centre[1]) / view.projection[1];
+    for (int i = 0; i < 3; ++i)
+    {
+        point[i] = view.camera[i] + along * (x * view.viewRows[0][i] - y * view.viewRows[1][i] - view.viewRows[2][i]);
+    }
+    return true;
+}
+
 void fillSceneView(GpuSceneView& view, const SceneCamera3D& camera, const SceneCamera3D* previous, uint32_t width, uint32_t height)
 {
     memcpy(view.viewProjection, camera.viewProjection, sizeof(view.viewProjection));
@@ -1120,6 +1138,10 @@ void fillSceneView(GpuSceneView& view, const SceneCamera3D& camera, const SceneC
     view.whole[1] = camera.focal[1] / camera.tiles[1];
     view.whole[2] = float(width) * camera.tiles[0];
     view.whole[3] = float(height) * camera.tiles[1];
+    view.cursor[0] = std::floor(camera.cursor[0] * float(width));
+    view.cursor[1] = std::floor(camera.cursor[1] * float(height));
+    view.cursor[2] = camera.cursor[0];
+    view.cursor[3] = camera.cursor[1];
     pyramidLayout(width, height, view.pyramidOffset, view.pyramidLevels);
 
     // Each plane comes from the clip rule it stands for, as a sum over the matrix rows.

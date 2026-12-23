@@ -672,12 +672,15 @@ struct GpuSceneCounts
     // SCENE_SEEN_* bits: what the frame showed, set by the resolve (markSeen() in
     // asrSceneResolve.glsl). The CPU reads them a frame later and skips work nothing showed.
     uint32_t seen;
-    // Temporary, for the avatar ghosts: 1 + the instance whose opaque pixel is at the view's
-    // centre, 0 without one (noteCentre() in asrSceneResolve.glsl).
-    uint32_t centreInstance;
+    // At GpuSceneView::cursor: 1 + the instance of the solid surface, its distance along the view
+    // axis, and that of the first blended surface with enough cover. 0 without one.
+    uint32_t cursorInstance; // noteCursor() in asrSceneResolve.glsl
+    float cursorSolid;
+    float cursorLayer; // noteCursorLayer() in asrSceneMacOITResolveC.glsl
 };
-static_assert(sizeof(GpuSceneCounts) == 2796 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2804 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
 static_assert(offsetof(GpuSceneCounts, seen) == 9740, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
+static_assert(offsetof(GpuSceneCounts, cursorLayer) == 9752, "asrSceneMacOITResolveC.glsl's CURSOR_LAYER_OFFSET");
 constexpr uint32_t SCENE_SEEN_SKY = 1u << 0;   // a pixel showed the sky
 constexpr uint32_t SCENE_SEEN_WATER = 1u << 1; // a pixel showed water: the camera above it, a surface or the horizon below it
 constexpr uint32_t SCENE_SEEN_ALL = ~0u;       // before any readback: everything runs
@@ -912,6 +915,8 @@ struct SceneCamera3D
     // -1 to 1 square, Y down, and how many tiles would span the picture each way.
     float centre[2] = { 0.f, 0.f };
     float tiles[2] = { 1.f, 1.f };
+    // The mouse, 0 to 1 across the view from its top left, for SceneStats::cursorPoint; outside, none.
+    float cursor[2] = { -1.f, -1.f };
 };
 
 // What GpuSceneView::debugView shows instead of the shaded scene.
@@ -1014,6 +1019,7 @@ struct GpuSceneView
     uint32_t avatarDetailPad[3]; // the vec4s below start on 16 bytes
     float centre[4];          // SceneCamera3D::centre, this view's, then the depth pyramid's
     float whole[4];           // the whole picture's focal x and y, width and height: the view's own unless it is a tile
+    float cursor[4];          // SceneCamera3D::cursor as a pixel, then as given
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).
@@ -1039,7 +1045,7 @@ inline uint64_t resolveTilesBytes(uint32_t width, uint32_t height)
 {
     return RESOLVE_TILES_HEADER + uint64_t(RESOLVE_KINDS) * resolveTileCapacity(width, height) * 4;
 }
-static_assert(sizeof(GpuSceneView) == 1088, "shaders read this layout");
+static_assert(sizeof(GpuSceneView) == 1104, "shaders read this layout");
 static_assert(offsetof(GpuSceneView, centre) == 1056, "std430 aligns a vec4 to 16");
 static_assert(offsetof(GpuSceneView, probes) == 1008, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, shadowDirty) % 8 == 0, "std430 aligns a uint64_t to 8");
@@ -1096,6 +1102,8 @@ uint32_t sceneTime(std::chrono::steady_clock::time_point time);
 
 // previous is the camera of the frame that left the depth pyramid, or null when there is none.
 void fillSceneView(GpuSceneView& view, const SceneCamera3D& camera, const SceneCamera3D* previous, uint32_t width, uint32_t height);
+// The scene point under the mouse in the finished frame `view` drew; false over the sky.
+bool cursorPoint(const GpuSceneView& view, const GpuSceneCounts& counts, float point[3]);
 
 // A depth pyramid is a plain array of floats. Level L holds, for each block of 2^L by 2^L
 // pixels, the farthest depth in it. Level 0 is the depth buffer itself. Sizes round up,

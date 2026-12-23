@@ -61,12 +61,35 @@ Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-
 
 ## Slow logout (user, 23 Dec 2026)
 
-- UNTESTED (needs a viewer build): 38 s from quit to stopped with about 100 avatars, about 22 s of it removing them one by one. Likely cause, from reading the code, not profiled: each worn mesh removed calls `updateAttachmentOverrides()`, which walks all the avatar's other meshes. Now skipped for a dead avatar and at exit. The renderer also stops following the world before it is torn down (`disconnectViewer()`). Saving the inventory, about 2 s, stays.
+- OPEN: with the change below the user still finds it long. Log of 23 Dec: 26 s, about 16 s of it removing avatars and objects, so the cause below was not the main one. Next: sample the stacks at a logout.
+- Tried: 38 s from quit to stopped with about 100 avatars, about 22 s of it removing them one by one. Likely cause, from reading the code, not profiled: each worn mesh removed calls `updateAttachmentOverrides()`, which walks all the avatar's other meshes. Now skipped for a dead avatar and at exit. The renderer also stops following the world before it is torn down (`disconnectViewer()`). Saving the inventory, about 2 s, stays.
 
 ## Slow login screen (user, 23 Dec 2026)
 
 - UNTESTED (needs a viewer build): 15 s to the login screen. 9 s was `decodeAllImages(9.f)` always running to its limit: region textures cannot arrive before login. It now waits only for pictures on this computer.
 - DONE, tested in asrenderer_test: the first start after a build took 39 s, partly because shaders the driver had not seen were made one at a time. Compute shaders are now made on several threads (asrprepareshaders.h, both backends): 11 s to about 4.8 s on the 3080 Ti; asrWaterC alone takes 3.7 s and sets the limit. The cold gain on the Mac is not measured. The viewer log's 'running on' line gives the time.
+
+- First viewer run, 23 Dec: the login screen 3 s after the renderer started, against 13 s before.
+
+## Slow login (user, 23 Dec 2026)
+
+- UNTESTED (needs a viewer build): 32 s from Log In to the world: the login server 9 s, texture decoding 2 s, a fixed `PrecachingDelay` 6 s, our own clothes 9 s, the rest about 6 s. The new renderer now skips the decoding, the delay and the clothes (llstartup.cpp); OpenGL and a first login keep them. The server's 9 s is not ours.
+
+## Alt-click slow to start panning (user, 23 Dec 2026)
+
+- UNTESTED in the viewer: since 8f9ea8ac49 (22 Dec) an alt-click skins every worn mesh near the ray on the CPU; likely the delay, not timed. User's idea: use what is drawn under the mouse. Done: the renderer reports it each frame (`SceneCamera3D::cursor`, `SceneStats::cursorPoint`, noteCursor(), noteCursorLayer()), and `ASRWorld::pickDrawn()` answers the click. Tested on Metal: points of one wall in one plane, glass hit, glass of 10 % cover let through. HUDs, the outfit editor and RLVa overlays keep the usual pick. Vulkan is built, not run: the viewer was open.
+- The ghost log line now says 'under the mouse', not 'view centre'.
+
+## Purple streaks through a friend's face (user, 23 Dec 2026)
+
+- DONE, confirmed by the user. The log named instance 0, on the friend's skeleton, owned by no object. SceneQueue numbers instances from 0, but asravatarbody.cpp took 0 as 'none': a system body part given number 0 was forgotten at once, added again, and could never be hidden or removed. It now uses NO_INSTANCE as asrworld.cpp does. May also be the avatar ghosts (number 0 is reused once freed): not proven, keep the log line until none is seen.
+
+## Dots on faces in shadow (user, 23 Dec 2026)
+
+- FIXED in code, viewer check pending: moonlight at 14 degrees, under hair, close up. The user ruled out ambient occlusion and contact shadows, and found that the dots are the squares of debug views 10 and 11. The sun and moon filter's noise changed once per shadow texel; close up a texel covers about 10 pixels, more than the screen blur hides. It now changes about once per pixel (asrShadow.glsl, `gShadowPixel`). Reproduced on the Mac in view 10, squares gone, skin grain 7.1 to 5.5, no more change under a moving camera, same cost. Vulkan is built, not run: the viewer was open.
+- FIXED, found on the way: a fifth-cascade update refused for lack of pool room, when that cascade had never been drawn, wrote an empty map over the nearest cascade: a close-up body wholly in shadow. Also, a refused cascade lost its 'redraw whole' mark at the next update that skipped it (asrSceneCullC.glsl, asrShadowShiftF.glsl).
+- LATER (user): the test avatar's hair is shown mirrored since a few days; it looked right before.
+- Known flaw found on the way: `asr_shadow_local()` weighs 3 texels, so the 4x4 dither does not average out in lamp shadows, as it did for the sun before 18 Dec.
 
 ## Snapshots do not exist with the new renderer (user, 23 Dec 2026)
 

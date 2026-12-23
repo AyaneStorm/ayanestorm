@@ -56,6 +56,7 @@
 #include "llfloatercamera.h"
 #include "llmenugl.h"
 #include "asrcameraturn.h" // <AS:Chanayane/>
+#include "asrworld.h" // <AS:Chanayane/>
 #include "asmoonrendering.h" // <AS:Chanayane/> alt-click on the moon
 
 // Globals
@@ -147,7 +148,11 @@ bool LLToolCamera::handleMouseDown(S32 x, S32 y, MASK mask)
     // <AS:Chanayane> Rigged mesh too: without it only the avatar's collision shapes are hit, and a
     // click near the edge of a mesh body, hair or clothes took the background as the focus.
     // gViewerWindow->pickAsync(x, y, mask, pickCallback, /*bool pick_transparent*/ false, /*bool pick_rigged*/ false, /*bool pick_unselectable*/ true);
-    gViewerWindow->pickAsync(x, y, mask, pickCallback, /*bool pick_transparent*/ false, /*bool pick_rigged*/ true, /*bool pick_unselectable*/ true);
+    // The new renderer knows what it drew there, without the wait for a ray through every worn mesh.
+    if (!ASRWorld::pickDrawn(x, y, mask, pickCallback))
+    {
+        gViewerWindow->pickAsync(x, y, mask, pickCallback, /*bool pick_transparent*/ false, /*bool pick_rigged*/ true, /*bool pick_unselectable*/ true);
+    }
     // </AS:Chanayane>
 
     return true;
@@ -324,6 +329,7 @@ bool LLToolCamera::handleMouseUp(S32 x, S32 y, MASK mask)
     mMouseUpMask = mask;
 
     ASRCameraTurn::endOrbit(); // <AS:Chanayane/>
+    ASRWorld::finishPick(); // <AS:Chanayane/>
 
     if (hasMouseCapture())
     {

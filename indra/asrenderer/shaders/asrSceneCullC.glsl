@@ -1028,8 +1028,9 @@ void layoutShadows(ViewRef view, bool moving)
         counts.shadowPlaced[side] = placed;
         if (!moving)
         {
-            shadows.redraw = set & ~drawn;
-            shadows.keep |= ~drawn & 0xFu; // asrShadowDemandC.glsl: what it showed is still shown
+            // A view not due has nothing to place, so counts as drawn: its mark waits for its own update.
+            shadows.redraw = ((shadows.redraw & ~shadowDueOf(view)) | ~drawn) & set;
+            shadows.keep |= ~drawn & shadowViewsMask(SHADOW_CASCADES); // asrShadowDemandC.glsl: what it showed is still shown
         }
         else
         {
@@ -1047,6 +1048,7 @@ void layoutShadows(ViewRef view, bool moving)
         {
             keepView(shadow, view.camera.xyz); // shadows.splits stay: they follow the view, not the window
         }
+        shadow.layer = t; // never drawn, it is all zeros: the shift pass would write over cascade 0
         shadows.views[t] = shadow;
     }
 }

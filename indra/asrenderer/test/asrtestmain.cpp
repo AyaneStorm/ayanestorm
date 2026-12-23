@@ -164,6 +164,7 @@ asr::ShadowInput sShadow; // --shadow-detail, --shadow-scale
 asr::AvatarDetailInput sAvatarDetail{ 0.f };
 bool sShadowScaleSwitch = false; // --shadow-scale-switch: half the scale every other 2 s, new maps alone (F4)
 uint32_t sDebugView = 0;  // --debug-view
+float sCursor[2] = { -1.f, -1.f }; // --cursor
 bool sLookHorizon = false; // --look-horizon: a wide view towards the moon
 bool sClouds = false;   // --clouds
 std::string sCloudMap;  // --cloud-map FILE
@@ -1862,7 +1863,10 @@ void testCameraPredictor()
     const asr::SceneCamera3D level = turning.predict(asr::makeCameraFromAxes(eye, forward, up, 1.f, 1.5f, 0.1f, 200.f), at(0.1f), at(0.1f));
     turning.predict(asr::makeCameraFromAxes(eye, turnedForward, up, 1.f, 1.5f, 0.1f, 200.f), at(0.2f), at(0.2f));
     turning.predict(asr::makeCameraFromAxes(eye, turnedTwice, up, 1.f, 1.5f, 0.1f, 200.f), at(0.3f), at(0.3f));
-    const asr::SceneCamera3D turned = turning.predict(asr::makeCameraFromAxes(eye, turnedTwice, up, 1.f, 1.5f, 0.1f, 200.f), at(0.3f), at(5.f));
+    asr::SceneCamera3D pointed = asr::makeCameraFromAxes(eye, turnedTwice, up, 1.f, 1.5f, 0.1f, 200.f);
+    pointed.cursor[0] = 0.25f;
+    const asr::SceneCamera3D turned = turning.predict(pointed, at(0.3f), at(5.f));
+    expect(turned.cursor[0] == 0.25f, "a predicted camera keeps the mouse");
     expect(close(level.focal[1], turned.focal[1], 1e-4f) && close(level.farClip, turned.farClip, 1e-3f), "the lens stays the same");
     const float lookX = -turned.viewRows[2][0];
     const float lookY = -turned.viewRows[2][1];
@@ -3823,6 +3827,8 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
             state.camera = city->camera(float(cameraSeconds) * sCameraSpeed, state.width, state.height);
             state.camera.debugView = sDebugView;
             state.camera.farClip = sFarClip;
+            state.camera.cursor[0] = sCursor[0];
+            state.camera.cursor[1] = sCursor[1];
             state.shadow = sShadow;
             state.avatarDetail = sAvatarDetail;
             if (sShadowScaleSwitch && (uint32_t(secondsSince(sceneStart) / 2.0) & 1u) != 0u)
@@ -4299,6 +4305,14 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         expect(testUI.replaced() > 0, "textures were replaced while lists were drawing");
     }
 
+    if (sCursor[0] >= 0.f)
+    {
+        const asr::SceneStats stats = device->sceneStats();
+        printf("cursor %.2f %.2f: %s at %.3f %.3f %.3f, solid %.3f behind, instance %u\n", stats.cursor[0], stats.cursor[1],
+               !stats.cursorHit ? "sky" : stats.cursorLayer ? "blended" : "solid", stats.cursorPoint[0], stats.cursorPoint[1], stats.cursorPoint[2],
+               stats.cursorBehind, stats.cursorInstance);
+    }
+
     if (city)
     {
         const asr::SceneStats stats = device->sceneStats();
@@ -4759,6 +4773,11 @@ int main(int argc, char** argv)
         else if (arg == "--camera-speed" && i + 1 < argc)
         {
             sCameraSpeed = std::stof(argv[++i]);
+        }
+        else if (arg == "--cursor" && i + 2 < argc)
+        {
+            sCursor[0] = std::stof(argv[++i]); // 0 to 1 from the top left: prints the scene point there
+            sCursor[1] = std::stof(argv[++i]);
         }
         else if (arg == "--debug-view" && i + 1 < argc)
         {

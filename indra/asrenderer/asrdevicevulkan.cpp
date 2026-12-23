@@ -6364,8 +6364,13 @@ private:
             mSceneFrameStats.guardPixels += counts->guardPixels;
             mSceneFrameStats.guardValue = std::max(mSceneFrameStats.guardValue, counts->guardValue);
             mSceneSeen = counts->seen;
-            mSceneFrameStats.centreInstance = counts->centreInstance;
-            mSceneStore.describeInstance(counts->centreInstance - 1, mSceneFrameStats.centreGeometry, mSceneFrameStats.centreSkeleton);
+            mSceneFrameStats.cursor[0] = view.cursor[2];
+            mSceneFrameStats.cursor[1] = view.cursor[3];
+            mSceneFrameStats.cursorHit = cursorPoint(view, *counts, mSceneFrameStats.cursorPoint);
+            mSceneFrameStats.cursorBehind = counts->cursorLayer > 0.f && counts->cursorSolid > 0.f ? counts->cursorSolid - counts->cursorLayer : 0.f;
+            mSceneFrameStats.cursorLayer = counts->cursorLayer > 0.f;
+            mSceneFrameStats.cursorInstance = counts->cursorInstance;
+            mSceneStore.describeInstance(counts->cursorInstance - 1, mSceneFrameStats.cursorGeometry, mSceneFrameStats.cursorSkeleton);
             if (counts->dropped != 0 && mSceneFrameStats.droppedEntries == 0)
             {
                 std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);

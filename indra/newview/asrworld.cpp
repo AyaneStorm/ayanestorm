@@ -84,6 +84,8 @@ bool get_hud_matrices(glm::mat4& proj, glm::mat4& model); // llviewerdisplay.cpp
 #include "llviewertexture.h"
 #include "llviewertexturelist.h"
 #include "llviewerwindow.h"
+#include "lldrawpoolalpha.h"
+#include "rlvactions.h"
 #include "llvoavatarself.h"
 #include "llvocache.h"
 #include "llvolume.h"
@@ -4509,6 +4511,78 @@ void updateLocalShift()
     }
 }
 
+// pickDrawn()'s, while it waits for a frame that knows this place.
+struct DrawnPick
+{
+    ASRWorld::PickCallback callback = nullptr; // null: none waits
+    LLCoordGL mouse;
+    MASK mask = 0;
+    S32 frames = 0;
+};
+DrawnPick sPick;
+constexpr S32 PICK_FRAMES = 10; // then the usual pick
+
+// A place on screen as SceneCamera3D::cursor takes it.
+LLVector2 cursorPlace(const LLCoordGL& mouse)
+{
+    const LLRect view = gViewerWindow->getWorldViewRectScaled();
+    return LLVector2((F32(mouse.mX - view.mLeft) + 0.5f) / F32(llmax(view.getWidth(), 1)),
+                     (F32(view.mTop - mouse.mY) - 0.5f) / F32(llmax(view.getHeight(), 1)));
+}
+
+LLDrawable* drawableOf(U32 instance)
+{
+    for (const auto& [drawable, object] : sObjects)
+    {
+        for (const ObjectFace& face : object.faces)
+        {
+            if (face.instance == instance)
+            {
+                return drawable;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Answers sPick when the latest finished frame had the mouse there.
+bool answerPick()
+{
+    const asr::SceneStats stats = ASRViewer::device()->sceneStats();
+    const LLVector2 place = cursorPlace(sPick.mouse);
+    const LLRect view = gViewerWindow->getWorldViewRectScaled();
+    constexpr F32 NEAR_ENOUGH = 1.5f; // pixels
+    if (fabsf(stats.cursor[0] - place.mV[VX]) * F32(view.getWidth()) > NEAR_ENOUGH ||
+        fabsf(stats.cursor[1] - place.mV[VY]) * F32(view.getHeight()) > NEAR_ENOUGH)
+    {
+        return false;
+    }
+    LLPickInfo pick(sPick.mouse, sPick.mask, false, true, false, false, false, true, nullptr);
+    pick.mPickType = LLPickInfo::PICK_INVALID; // the sky
+    if (stats.cursorHit)
+    {
+        const LLVector3 agent = LLVector3(stats.cursorPoint) - sRenderOrigin;
+        pick.mPosGlobal = gAgent.getPosGlobalFromAgent(agent);
+        pick.mPickType = LLPickInfo::PICK_LAND;
+        // The camera follows the object. A blended surface has none of its own: hair or lace
+        // goes with the body just behind it.
+        constexpr F32 SAME_THING = 0.5f; // metres
+        const bool own = !stats.cursorLayer || (stats.cursorBehind > 0.f && stats.cursorBehind < SAME_THING);
+        LLDrawable* drawable = own && stats.cursorInstance != 0 ? drawableOf(stats.cursorInstance - 1) : nullptr;
+        LLViewerObject* object = drawable && !drawable->isDead() ? drawable->getVObj().get() : nullptr;
+        if (object && !object->isDead())
+        {
+            pick.mPickType = LLPickInfo::PICK_OBJECT;
+            pick.mObjectID = object->getID();
+            pick.mObjectOffset = LLVector3(pick.mPosGlobal - object->getPositionGlobal()); // so the focus is this very point
+        }
+    }
+    const ASRWorld::PickCallback callback = sPick.callback;
+    sPick = DrawnPick();
+    callback(pick);
+    return true;
+}
+
 void publishCamera()
 {
     const LLViewerCamera* camera = LLViewerCamera::getInstance();
@@ -4519,6 +4593,9 @@ void publishCamera()
     scene.lodScale = lodScale();
     static LLCachedControl<U32> debugView(gSavedSettings, "ASRendererDebugView", 0);
     scene.debugView = debugView();
+    const LLVector2 cursor = cursorPlace(sPick.callback ? sPick.mouse : gViewerWindow->getCurrentMouse());
+    scene.cursor[0] = cursor.mV[VX];
+    scene.cursor[1] = cursor.mV[VY];
     asr::CameraTurn turn;
     ASRCameraTurn::publish(turn, sRenderOrigin);
     ASRViewer::setCamera(scene, turn);
@@ -5068,26 +5145,16 @@ void logMain(LogLines& out, F64 elapsed)
         LogLine(out, true) << "resolve guards since the start: bits " << stats.guardBits << " (1 entry, 2 instance, 4 cluster, 8 material, 16 addresses), "
                            << stats.guardPixels << " pixels, largest bad value " << stats.guardValue;
     }
-    if (stats.centreInstance != 0)
+    if (stats.cursorInstance != 0)
     {
-        // Temporary, for the avatar ghosts: who owns the opaque pixel at the view's centre.
-        const U32 instance = stats.centreInstance - 1;
-        LLDrawable* owner = nullptr;
-        for (const auto& [drawable, object] : sObjects)
-        {
-            for (const ObjectFace& face : object.faces)
-            {
-                if (face.instance == instance)
-                {
-                    owner = drawable;
-                }
-            }
-        }
+        // Temporary, for the avatar ghosts: who owns the solid pixel under the mouse.
+        const U32 instance = stats.cursorInstance - 1;
+        LLDrawable* owner = drawableOf(instance);
         LogLine line(out);
-        line << "view centre: instance " << instance << ", geometry " << stats.centreGeometry << ", skeleton " << stats.centreSkeleton;
+        line << "under the mouse: instance " << instance << ", geometry " << stats.cursorGeometry << ", skeleton " << stats.cursorSkeleton;
         for (const auto& [avatar, skeleton] : sSkeletons)
         {
-            if (stats.centreSkeleton != 0 && skeleton.id == stats.centreSkeleton)
+            if (stats.cursorSkeleton != 0 && skeleton.id == stats.cursorSkeleton)
             {
                 line << " of avatar " << avatar->getID() << " at " << avatar->getRenderPosition() << (avatar->isDead() ? " (dead)" : "");
             }
@@ -5117,7 +5184,7 @@ void logMain(LogLines& out, F64 elapsed)
         }
         else
         {
-            line << ", no object owns it" << (stats.centreGeometry == 0 ? ", and the scene has removed it" : " (terrain, a system body or a ghost)");
+            line << ", no object owns it" << (stats.cursorGeometry == 0 ? ", and the scene has removed it" : " (terrain, a system body or a ghost)");
         }
     }
     if (stats.droppedEntries != 0)
@@ -5213,6 +5280,7 @@ void ASRWorld::stop()
         return;
     }
     sRunning = false;
+    sPick = DrawnPick();
     ASR::watchImages(false);
     {
         std::lock_guard<std::mutex> lock(sJobMutex);
@@ -5712,6 +5780,45 @@ void ASRWorld::releaseTexture(LLViewerFetchedTexture* image)
     }
 }
 
+bool ASRWorld::pickDrawn(S32 x, S32 y, MASK mask, PickCallback callback)
+{
+    // The outfit editor wants the avatar's own parts, the debug view shows what is not drawn,
+    // and RLVa's overlays can block a click.
+    if (!sRunning || !ASRViewer::device() || sPick.callback || LLDrawPoolAlpha::sShowDebugAlpha ||
+        gAgentCamera.getCameraMode() == CAMERA_MODE_CUSTOMIZE_AVATAR || RlvActions::hasBehaviour(RLV_BHVR_SETOVERLAY))
+    {
+        return false;
+    }
+    // A HUD is over the scene. As LLViewerWindow::cursorIntersect().
+    const LLVector3 hud = gViewerWindow->mousePointHUD(x, y);
+    constexpr F32 HUD_DEPTH = 512.f;
+    LLVector4a start;
+    LLVector4a end;
+    start.load3((hud - LLVector3(HUD_DEPTH, 0.f, 0.f)).mV);
+    end.load3((hud + LLVector3(HUD_DEPTH, 0.f, 0.f)).mV);
+    S32 face = -1;
+    if (gPipeline.lineSegmentIntersectInHUD(start, end, false, &face))
+    {
+        return false;
+    }
+    sPick.callback = callback;
+    sPick.mouse = LLCoordGL(x, y);
+    sPick.mask = mask;
+    sPick.frames = 0;
+    answerPick();
+    return true;
+}
+
+void ASRWorld::finishPick()
+{
+    if (sPick.callback)
+    {
+        LLPickInfo pick(sPick.mouse, sPick.mask, false, true, false, false, true, true, sPick.callback);
+        sPick = DrawnPick();
+        pick.fetchResults(); // calls back
+    }
+}
+
 void ASRWorld::update()
 {
     if (!sRunning)
@@ -5759,6 +5866,10 @@ void ASRWorld::update()
     sendProbes();
     sendLights();
     timed(PART_TERRAIN, updateTerrain);
+    if (sPick.callback && !answerPick() && ++sPick.frames > PICK_FRAMES)
+    {
+        finishPick();
+    }
     publishCamera();
     timed(PART_AVATARS, updateSystemBodies);
     logCounts();
@@ -5895,6 +6006,8 @@ S32 ASRWorld::avatarDetailDiscard(LLViewerFetchedTexture*) { return 0; }
 bool ASRWorld::canRefineVisibleTexture(LLViewerFetchedTexture*, S32) { return false; }
 void ASRWorld::releaseTexture(LLViewerFetchedTexture*) {}
 void ASRWorld::update() {}
+bool ASRWorld::pickDrawn(S32, S32, MASK, PickCallback) { return false; }
+void ASRWorld::finishPick() {}
 void ASRWorld::fillOverlay(asr::OverlayInput&) {}
 
 #endif

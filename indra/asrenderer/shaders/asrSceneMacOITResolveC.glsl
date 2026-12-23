@@ -22,6 +22,33 @@ layout(set = 1, binding = 6, rgba16f) uniform readonly image2D macoitColor;   //
 layout(set = 1, binding = 7, rg32f) uniform readonly image2D macoitWeights;   // sum w, sum optical depth
 layout(set = 1, binding = 9, rgba16f) uniform image2D sceneColor;             // the opaque image, then the result
 
+// GpuSceneCounts::cursorLayer (asrscene.h).
+const uint64_t CURSOR_LAYER_OFFSET = 9752ul;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer CursorLayerRef { float value; };
+const float CURSOR_COVER = 0.25; // fainter than this altogether, and the mouse goes through
+
+// The layers are kept nearest first. Undoes macoitDepth01() (asrSceneMacOIT.glsl).
+void noteCursorLayer(MacOITStateRef state, ViewRef view, uint pixel)
+{
+    float through = 1.0;
+    for (uint k = 0u; k < MACOIT_LAYERS; ++k)
+    {
+        const uint key = state.words[macoitKeyWord(pixel, k)];
+        if (key == MACOIT_EMPTY_KEY)
+        {
+            return;
+        }
+        through *= macoitKeyTransmittance(key);
+        if (through <= 1.0 - CURSOR_COVER)
+        {
+            const float nearClip = view.projection.z;
+            const float farClip = view.farClip > 0.0 ? view.farClip : 65536.0;
+            CursorLayerRef(push.output_counts + CURSOR_LAYER_OFFSET).value = nearClip * pow(max(farClip / nearClip, 2.0), macoitKeyDepth01(key));
+            return;
+        }
+    }
+}
+
 void main()
 {
     MacOITStateRef state = MacOITStateRef(push.macoit);
@@ -41,6 +68,11 @@ void main()
     if (state.words[macoitCountWord(pixel)] == 0u)
     {
         return;
+    }
+
+    if (texel == ivec2(view.cursor.xy))
+    {
+        noteCursorLayer(state, view, pixel);
     }
 
     // The tile list and counts cover both sides of the water. Skip a side with no cover.

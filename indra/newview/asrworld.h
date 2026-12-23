@@ -36,8 +36,10 @@
 #define ASR_WORLD_H
 
 #include "stdtypes.h"
+#include "indra_constants.h" // MASK
 
 class LLDrawable;
+class LLPickInfo;
 class LLVector3;
 class LLViewerFetchedTexture;
 class LLVolume;
@@ -109,6 +111,14 @@ namespace ASRWorld
     // 1 for anything not worn, and while the renderer is off.
     F32 avatarLodScale(LLViewerObject* object);
     void releaseTexture(LLViewerFetchedTexture* image);
+
+    // Calls back with the first thing drawn under the mouse at x, y, from what the graphics card
+    // drew there: at once when the mouse was still, else a few frames later. No ray through the
+    // worn meshes, which took long among avatars. False when the usual pick has to do it.
+    using PickCallback = void (*)(const LLPickInfo& pick);
+    bool pickDrawn(S32 x, S32 y, MASK mask, PickCallback callback);
+    // Ends a pick still waiting for its frame, with the usual one: the button is up already.
+    void finishPick();
 
     // Applies everything reported since the last call. Main thread, once per frame.
     void update();

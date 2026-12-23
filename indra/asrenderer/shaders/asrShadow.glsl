@@ -37,6 +37,7 @@ const float TWO_PI = 6.28318531;
 uint gShadowPath = 0u; // debug view 11: the last cascade read's path, 0 no blocker near, 1 the tent, 2 the disc
 float gShadowDisc = 0.0; // how much of the result came from the disc, across blended cascades
 float gShadowBlocker = -1.0; // the last cascade read's mean blocker distance towards the light, metres; -1 none
+float gShadowPixel = 0.0; // metres a pixel covers at the point read; 0 unknown
 float gShadowTexel = 0.0; // that cascade's metres per texel: the disc's grain, which the screen blur hides (asrSunShadowBlurC.glsl)
 
 vec4 shadowGather(vec2 corner, float layer, float resolution)
@@ -147,8 +148,12 @@ float shadowCascade(ShadowView shadow, vec2 at, float depth, float resolution)
     tent /= tentTotal;
 
     // The ring: 8 gathers on a circle as wide as the widest edge this cascade can show, turned
-    // by the world texel's hash (shadow.origin anchors the window on the world grid).
-    const vec2 world = floor(at) + vec2(shadow.origin);
+    // by a hash of the place on the world grid (shadow.origin anchors the window on it). By texel
+    // far away; close up by a fraction of one, no wider than a pixel: a texel there covers more
+    // pixels than the screen blur reaches, and hair shadows showed as dots on faces (user, 23
+    // December 2026).
+    const int parts = gShadowPixel > 0.0 ? 1 << int(clamp(ceil(log2(texel / gShadowPixel)), 0.0, 5.0)) : 1;
+    const vec2 world = vec2((ivec2(floor(at * float(parts))) + shadow.origin * parts) & 1023);
     const float angle = TWO_PI * fract(52.9829189 * fract(dot(world, vec2(0.06711056, 0.00583715))));
     if (search > SHADOW_TENT_RADIUS)
     {
@@ -274,6 +279,7 @@ float asr_shadow_sun(vec3 relative, vec3 normal)
     {
         return 1.0;
     }
+    gShadowPixel = 2.0 * length(relative) / (view.projection.y * view.pixelSize.y);
     const float resolution = view.shadowResolution;
     uint i = 0u;
     while (i + 1u < count && depth >= shadows.splits[i])

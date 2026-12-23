@@ -99,10 +99,12 @@ ASRAvatarBody::Counts sCounts;
 U32 sBodies = 0;
 U32 sParts = 0;
 
+constexpr U32 NO_INSTANCE = 0xFFFFFFFFu; // as asrworld.cpp: 0 is a real one, the first added
+
 // One MESH_ID_* part, as last written.
 struct Part
 {
-    U32 instance = 0;
+    U32 instance = NO_INSTANCE;
     const LLPolyMeshSharedData* lod = nullptr;
     ASRSharedMaterial* material = nullptr;
     LLViewerTexture* image = nullptr;
@@ -584,7 +586,7 @@ namespace
 
 void clearPart(ASRAvatarBody::Body& body, Part& part)
 {
-    if (part.instance != 0)
+    if (part.instance != NO_INSTANCE)
     {
         ASRWorldShared::scene().removeInstance(part.instance);
         --sParts;
@@ -681,7 +683,7 @@ void ASRAvatarBody::updatePart(Body& body, S32 id, bool show)
         F32 rows[12];
         ASRWorldShared::rowsOf(local, rows);
         desc.joint = U32(above->getJointNum());
-        if (part.instance == 0 || part.joint != desc.joint || !sameRows(rows, part.local))
+        if (part.instance == NO_INSTANCE || part.joint != desc.joint || !sameRows(rows, part.local))
         {
             memcpy(part.local, rows, sizeof(rows));
             moved = true;
@@ -709,7 +711,7 @@ void ASRAvatarBody::updatePart(Body& body, S32 id, bool show)
     desc.material = ASRWorldShared::materialId(part.material);
     ASRWorldShared::visitMaterialTexture(part.material);
 
-    if (part.instance == 0)
+    if (part.instance == NO_INSTANCE)
     {
         part.instance = ASRWorldShared::scene().addInstance(desc);
         ++sParts;
@@ -742,9 +744,9 @@ void ASRAvatarBody::logParts(LLVOAvatar* avatar, const BodyPtr* bodyPtr)
         for (S32 id = 0; id < MESH_ID_NUM_INDICES; ++id)
         {
             const Part& part = body->parts[id];
-            LLJoint* above = part.instance ? avatar->getJoint(S32(part.joint)) : nullptr;
+            LLJoint* above = part.instance != NO_INSTANCE ? avatar->getJoint(S32(part.joint)) : nullptr;
             const LLVector3 joint = above ? above->getWorldPosition() : LLVector3::zero;
-            LL_INFOS("ASRenderer") << "  submitted part " << id << " instance " << part.instance << " lod " << (part.lod != nullptr)
+            LL_INFOS("ASRenderer") << "  submitted part " << id << " instance " << S32(part.instance) << " lod " << (part.lod != nullptr)
                                    << " material " << (part.material ? ASRWorldShared::materialId(part.material) : 0)
                                    << " image " << (part.image ? part.image->getID() : LLUUID::null)
                                    << " discard " << (part.image ? part.image->getDiscardLevel() : -2)

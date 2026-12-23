@@ -26,7 +26,8 @@ void main()
     {
         // Between updates, or a view this update's pool left out (layoutShadows()): the cache
         // as it is, under this frame's moving casters. Dirty marks wait for the next update.
-        gl_FragDepth = texelFetch(shadowCache, ivec3(texel, layer), 0).r;
+        // Never drawn yet, its cache holds nothing: no shadow.
+        gl_FragDepth = shadow.valid == 0u ? 0.0 : texelFetch(shadowCache, ivec3(texel, layer), 0).r;
         return;
     }
     // A local map's tiles are its square's; it never scrolls (origin stays 0).

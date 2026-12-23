@@ -93,6 +93,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "asrviewer.h" // <AS:Chanayane/>
+#include "asrgltable.h" // <AS:Chanayane/>
 #include "llappviewer.h"
 #include "llstartup.h"
 
@@ -2542,7 +2543,10 @@ bool idle_startup()
             F32 frac = (F32)i / (F32)DECODE_TIME_SEC;
             set_startup_status(0.45f + frac*0.1f, LLTrans::getString("LoginDecodingImages"), gAgent.mMOTD);
             do_startup_frame();
-            gTextureList.decodeAllImages(1.f);
+            // <AS:Chanayane> The new renderer shows textures as they come: no wait for them here.
+            // gTextureList.decodeAllImages(1.f);
+            gTextureList.decodeAllImages(ASR::active() ? 0.f : 1.f);
+            // </AS:Chanayane>
         }
         LLStartUp::setStartupState( STATE_WORLD_WAIT );
 
@@ -3324,7 +3328,12 @@ bool idle_startup()
         do_startup_frame();
 
         // wait precache-delay and for agent's avatar or a lot longer.
-        if ((timeout_frac > 1.f) && isAgentAvatarValid())
+        // <AS:Chanayane> The new renderer shows the world at once, and the avatars as they load: this
+        // was a fixed 6 s, then up to 10 s for our own clothes. A first login still waits for its outfit.
+        const bool show_now = ASR::active() && !gAgent.isFirstLogin() && gAgent.isOutfitChosen();
+        // if ((timeout_frac > 1.f) && isAgentAvatarValid())
+        if ((show_now || timeout_frac > 1.f) && isAgentAvatarValid())
+        // </AS:Chanayane>
         {
             LLStartUp::setStartupState( STATE_WEARABLES_WAIT );
         }
@@ -3401,7 +3410,10 @@ bool idle_startup()
         else
         {
             // OK to just get the wearables
-            if ( gAgentWearables.areWearablesLoaded() )
+            // <AS:Chanayane> Or not to wait for them: see show_now above.
+            // if ( gAgentWearables.areWearablesLoaded() )
+            if (gAgentWearables.areWearablesLoaded() || (ASR::active() && !gAgent.isFirstLogin() && gAgent.isOutfitChosen()))
+            // </AS:Chanayane>
             {
                 // We have our clothing, proceed.
                 LL_DEBUGS("Avatar") << "wearables loaded" << LL_ENDL;

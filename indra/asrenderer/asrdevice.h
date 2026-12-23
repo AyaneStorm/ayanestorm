@@ -228,9 +228,15 @@ struct SceneStats
     uint32_t guardBits = 0;           // temporary: the resolve's failed checks since the start, GUARD_*
     uint64_t guardPixels = 0;         // pixels they stopped, since the start
     uint32_t guardValue = 0;          // the largest bad value seen
-    uint32_t centreInstance = 0;      // temporary: GpuSceneCounts::centreInstance, and what the store holds of it
-    uint32_t centreGeometry = 0;
-    uint32_t centreSkeleton = 0;
+    // What the latest finished frame showed under the mouse, wherever SceneCamera3D::cursor was then.
+    float cursor[2] = { -1.f, -1.f };
+    bool cursorHit = false;           // false: the sky
+    bool cursorLayer = false;         // a blended surface is first
+    float cursorPoint[3] = {};        // in the scene
+    float cursorBehind = 0.f;         // metres from it to the solid surface behind; 0 when it is that one, or none
+    uint32_t cursorInstance = 0;      // 1 + the solid surface's instance
+    uint32_t cursorGeometry = 0;      // temporary, for the avatar ghosts: what the store holds of that instance
+    uint32_t cursorSkeleton = 0;
     uint64_t droppedEntries = 0;      // turned away by a full cull list, since the start
     uint32_t droppedFirst[5] = {};    // the first of them: GpuSceneCounts::droppedFirst
     uint64_t auditErrorPixels = 0;    // pixels that a wrongly hidden cluster should have covered

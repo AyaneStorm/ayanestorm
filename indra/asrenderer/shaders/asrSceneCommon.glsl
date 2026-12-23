@@ -328,6 +328,7 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint avatarDetailPad[3];
     vec4 centre;           // GpuSceneView::centre: where the view axis falls in ndc, then the pyramid's
     vec4 whole;            // GpuSceneView::whole: the whole picture's focal lengths and size
+    vec4 cursor;           // GpuSceneView::cursor: the pixel under the mouse, then its place in the view
 };
 
 const uint AO_HALF = 1u << 24; // in aoLayout

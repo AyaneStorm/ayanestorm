@@ -248,6 +248,7 @@ SceneCamera3D CameraPredictor::predict(const SceneCamera3D& newest, Clock::time_
     SceneCamera3D camera = makeCameraFromAxes(shownEye, forward, up, verticalFov, newest.focal[1] / newest.focal[0], newest.nearClip, newest.farClip);
     camera.lodScale = newest.lodScale;
     camera.debugView = newest.debugView;
+    std::copy(newest.cursor, newest.cursor + 2, camera.cursor);
     return camera;
 }
 
@@ -349,6 +350,7 @@ SceneCamera3D turnCamera(const SceneCamera3D& published, const CameraTurn& turn,
                                               published.nearClip, published.farClip);
     camera.lodScale = published.lodScale;
     camera.debugView = published.debugView;
+    std::copy(published.cursor, published.cursor + 2, camera.cursor);
     return camera;
 }
 

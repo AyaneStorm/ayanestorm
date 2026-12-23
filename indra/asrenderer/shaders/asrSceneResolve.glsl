@@ -733,12 +733,14 @@ void markSeen(uint bits)
     }
 }
 
-// Temporary: GpuSceneCounts::centreInstance, which follows `seen`.
-void noteCentre(ViewRef view, ivec2 pixel, uint instance)
+// GpuSceneCounts::cursorInstance and cursorSolid, which follow `seen`.
+void noteCursor(ViewRef view, ivec2 pixel, uint instance)
 {
-    if (all(equal(pixel, ivec2(view.pixelSize.xy) / 2)))
+    if (pixel == ivec2(view.cursor.xy))
     {
+        const float depth = texelFetch(sampler2D(depthImage, samplers[SHADOW_GATHER_SAMPLER]), pixel, 0).r;
         SceneSeenRef(push.output_counts + SCENE_SEEN_OFFSET + 4ul).value = instance + 1u;
+        SceneSeenRef(push.output_counts + SCENE_SEEN_OFFSET + 8ul).value = floatBitsToUint(depth > 0.0 ? view.projection.z / depth : 0.0);
     }
 }
 
@@ -807,7 +809,7 @@ void main()
         REJECT(pixel, GUARD_INSTANCE, visible.instance);
         return;
     }
-    noteCentre(view, pixel, visible.instance);
+    noteCursor(view, pixel, visible.instance);
     if (visible.cluster >= view.clusterEnd)
     {
         REJECT(pixel, GUARD_CLUSTER, visible.cluster);
