@@ -74,6 +74,7 @@ struct DeviceInfo
     std::string vendor; // named as GL drivers name it, which the viewer's GPU checks expect
     std::string name;
     uint64_t memoryBudgetBytes = 0; // Vulkan device-local heap, or Metal working set
+    float prepareSeconds = 0.f;     // making every pipeline at start-up
 };
 
 // Whether this machine can run the renderer, known before any window exists.
@@ -227,6 +228,9 @@ struct SceneStats
     uint32_t guardBits = 0;           // temporary: the resolve's failed checks since the start, GUARD_*
     uint64_t guardPixels = 0;         // pixels they stopped, since the start
     uint32_t guardValue = 0;          // the largest bad value seen
+    uint32_t centreInstance = 0;      // temporary: GpuSceneCounts::centreInstance, and what the store holds of it
+    uint32_t centreGeometry = 0;
+    uint32_t centreSkeleton = 0;
     uint64_t droppedEntries = 0;      // turned away by a full cull list, since the start
     uint32_t droppedFirst[5] = {};    // the first of them: GpuSceneCounts::droppedFirst
     uint64_t auditErrorPixels = 0;    // pixels that a wrongly hidden cluster should have covered

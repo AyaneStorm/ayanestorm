@@ -216,6 +216,15 @@ public:
     // The store's own per-update list is cleared each update, so devices gather between
     // shadow updates; see fillShadowDirty().
 
+    // Temporary, for the avatar ghosts: what the store holds of an instance. Geometry 0 is
+    // one it has removed, skeleton 0 one on no avatar.
+    void describeInstance(uint32_t id, uint32_t& geometry, uint32_t& skeleton) const
+    {
+        geometry = id < mInstanceUses.size() ? mInstanceUses[id].geometry : 0;
+        const uint32_t binding = id < mInstanceUses.size() ? mInstanceUses[id].binding : 0;
+        skeleton = binding < mBindings.size() ? mBindings[binding].skeleton : 0;
+    }
+
     // The room the group list needs if every group of every instance passes.
     uint64_t groupCapacity() const;
     // Removals of a geometry already removed, ignored (Geometry::live): a caller removing an

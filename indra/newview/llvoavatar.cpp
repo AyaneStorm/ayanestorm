@@ -7687,6 +7687,13 @@ void LLVOAvatar::rebuildAttachmentOverrides()
 // -----------------------------------------------------------------------------
 void LLVOAvatar::updateAttachmentOverrides()
 {
+    // <AS:Chanayane> Every worn mesh removed comes through here, and this walks all the others: about 0.2 s for a dressed
+    // avatar, 22 s of a logout among 100. Nothing needs the joints of an avatar that is going.
+    if (isDead() || LLApp::isExiting())
+    {
+        return;
+    }
+    // </AS:Chanayane>
 
     LL_DEBUGS("AnimatedObjects") << "updating" << LL_ENDL;
 

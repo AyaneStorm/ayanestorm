@@ -30,6 +30,7 @@
  */
 #include "asrdevice.h"
 #include "asrantialias.h"
+#include "asrprepareshaders.h"
 #include "asrshadowrate.h"
 #include "asrwaterfoam.h"
 #include "asrprofile.h"
@@ -229,7 +230,14 @@ public:
             error = std::string("pipeline: ") + failure.localizedDescription.UTF8String;
             return false;
         }
-        return createUI(options.shaderDir, error) && createScene(options.shaderDir, error);
+        const CFTimeInterval began = CACurrentMediaTime();
+        const std::string shaderDir = options.shaderDir;
+        mPreparer.start(startupComputeShaders(mMeshShaders),
+                        [this, shaderDir](const char* name, std::string& failure) { return makeComputePipeline(shaderDir, name, failure); });
+        const bool made = createUI(options.shaderDir, error) && createScene(options.shaderDir, error);
+        mPreparer.finish([](id<MTLComputePipelineState>) {});
+        mInfo.prepareSeconds = float(CACurrentMediaTime() - began);
+        return made;
     }
 
     const DeviceInfo& info() const override { return mInfo; }
@@ -676,20 +684,32 @@ private:
         mSceneChunks[index] = nil;
     }
 
+    // The one a thread of mPreparer made, or a new one.
     id<MTLComputePipelineState> createComputePipeline(const std::string& shaderDir, const char* name, std::string& error)
     {
-        id<MTLFunction> function = loadFunction(shaderDir, name, error);
-        if (!function)
+        id<MTLComputePipelineState> pipeline = nil;
+        const auto make = [this, &shaderDir](const char* shader, std::string& failure) { return makeComputePipeline(shaderDir, shader, failure); };
+        return mPreparer.take(name, make, pipeline, error) ? pipeline : makeComputePipeline(shaderDir, name, error);
+    }
+
+    // Called from several threads at once.
+    id<MTLComputePipelineState> makeComputePipeline(const std::string& shaderDir, const char* name, std::string& error)
+    {
+        @autoreleasepool // a plain thread has none
         {
-            return nil;
+            id<MTLFunction> function = loadFunction(shaderDir, name, error);
+            if (!function)
+            {
+                return nil;
+            }
+            NSError* failure = nil;
+            id<MTLComputePipelineState> pipeline = [mDevice newComputePipelineStateWithFunction:function error:&failure];
+            if (!pipeline)
+            {
+                error = std::string(name) + ": " + failure.localizedDescription.UTF8String;
+            }
+            return pipeline;
         }
-        NSError* failure = nil;
-        id<MTLComputePipelineState> pipeline = [mDevice newComputePipelineStateWithFunction:function error:&failure];
-        if (!pipeline)
-        {
-            error = std::string(name) + ": " + failure.localizedDescription.UTF8String;
-        }
-        return pipeline;
     }
 
     id<MTLRenderPipelineState> createVisibilityPipeline(id<MTLFunction> vertex, id<MTLFunction> fragment, std::string& error)
@@ -1080,6 +1100,11 @@ private:
 
     bool createScene(const std::string& shaderDir, std::string& error)
     {
+        // The longest drawing shaders, made here while the threads work on the rest.
+        if (!createMacOITPipelines(shaderDir, error))
+        {
+            return false;
+        }
         mWaterFroth = loadWaterFroth(mTextures, shaderDir);
         mAntialias.tables = loadAntialiasTables(mTextures, shaderDir);
         for (uint32_t i = 0; i < AntialiasProgramCount; ++i)
@@ -1169,7 +1194,7 @@ private:
             mVisibilityPipeline = createVisibilityPipeline(visibilityVertex, visibilityFragment, error);
             mMaskedPipeline = createVisibilityPipeline(maskedVertex, maskedFragment, error);
         }
-        if (!mVisibilityPipeline || !mMaskedPipeline || !createMacOITPipelines(shaderDir, error) || !createSky(shaderDir, error) ||
+        if (!mVisibilityPipeline || !mMaskedPipeline || !createSky(shaderDir, error) ||
             !createShadows(shaderDir, error) || !createProbes(shaderDir, error) || !createWaterSpectrum(error))
         {
             return false;
@@ -1659,9 +1684,7 @@ private:
         id<MTLFunction> litVertex = loadFunction(shaderDir, "asrSceneMacOITLitV", error);
         id<MTLFunction> color = loadFunction(shaderDir, "asrSceneMacOITColorF", error);
         id<MTLFunction> water = loadFunction(shaderDir, "asrSceneMacOITWaterF", error);
-        mMacOIT.resolve = createComputePipeline(shaderDir, "asrSceneMacOITResolveC", error);
-        mMacOIT.clear = createComputePipeline(shaderDir, "asrSceneMacOITClearC", error);
-        if (!vertex || !litVertex || !keys || !tail || !color || !water || !mMacOIT.resolve || !mMacOIT.clear)
+        if (!vertex || !litVertex || !keys || !tail || !color || !water)
         {
             return false;
         }
@@ -1670,11 +1693,14 @@ private:
         mMacOIT.colorPass = createMacOITPipeline(litVertex, color, { MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float }, error);
         mMacOIT.waterPass = createMacOITPipeline(litVertex, water, { MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float,
                                                                     MTLPixelFormatRGBA16Float, MTLPixelFormatRG32Float }, error);
+        mMacOIT.resolve = createComputePipeline(shaderDir, "asrSceneMacOITResolveC", error);
+        mMacOIT.clear = createComputePipeline(shaderDir, "asrSceneMacOITClearC", error);
         MTLDepthStencilDescriptor* depth = [MTLDepthStencilDescriptor new];
         depth.depthCompareFunction = MTLCompareFunctionGreater; // reversed depth: nearer is larger
         depth.depthWriteEnabled = NO;
         mMacOIT.depthState = [mDevice newDepthStencilStateWithDescriptor:depth];
-        return mMacOIT.keys && mMacOIT.tail && mMacOIT.colorPass && mMacOIT.waterPass && mMacOIT.depthState;
+        return mMacOIT.keys && mMacOIT.tail && mMacOIT.colorPass && mMacOIT.waterPass && mMacOIT.resolve && mMacOIT.clear &&
+               mMacOIT.depthState;
     }
 
     void releaseMacOITWater()
@@ -3818,6 +3844,8 @@ private:
             mSceneFrameStats.guardPixels += counts->guardPixels;
             mSceneFrameStats.guardValue = std::max(mSceneFrameStats.guardValue, counts->guardValue);
             mSceneSeen = counts->seen;
+            mSceneFrameStats.centreInstance = counts->centreInstance;
+            mSceneStore.describeInstance(counts->centreInstance - 1, mSceneFrameStats.centreGeometry, mSceneFrameStats.centreSkeleton);
             if (counts->dropped != 0 && mSceneFrameStats.droppedEntries == 0)
             {
                 std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
@@ -5105,6 +5133,7 @@ private:
     TextureFeedback::Window mFeedbackEnding;                 // the window this frame ends, when it ends one
     uint32_t mFeedbackValue = 0;                             // GpuSceneView::feedback for this frame
     std::deque<RetiredBuffer> mRetiredBuffers;
+    ShaderPreparer<id<MTLComputePipelineState>> mPreparer; // busy only during initialization
     id<MTLComputePipelineState> mCullPipeline = nil;
     id<MTLComputePipelineState> mPyramidPipeline = nil;
     id<MTLComputePipelineState> mClassifyPipeline = nil;

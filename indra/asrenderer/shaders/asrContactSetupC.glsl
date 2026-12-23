@@ -40,7 +40,7 @@ void main()
     {
         offset = normalize(across) * side * CONTACT_LIGHT_LIMIT;
     }
-    const ivec2 lightPixel = ivec2(floor(0.5 * view.pixelSize.xy + offset));
+    const ivec2 lightPixel = ivec2(floor((0.5 + 0.5 * view.centre.xy) * view.pixelSize.xy + offset));
     work.lightPixel = lightPixel;
     work.reverse = along < 0.0 ? 1u : 0u;
     // The point's own pixel lies on no ray.

@@ -107,7 +107,7 @@ void main()
     const float here = 1.0 / ownInverse;
 
     // The point and its reach's end, camera-relative.
-    const vec2 ndc = (vec2(pixel) + 0.5) * view.pixelSize.zw * 2.0 - 1.0;
+    const vec2 ndc = (vec2(pixel) + 0.5) * view.pixelSize.zw * 2.0 - 1.0 - view.centre.xy;
     const vec3 eye = vec3(ndc.x * here / view.projection.x, -ndc.y * here / view.projection.y, -here);
     const vec3 relative = eye.x * view.viewRows[0].xyz + eye.y * view.viewRows[1].xyz + eye.z * view.viewRows[2].xyz;
     ExposureRef e = ExposureRef(view.exposure);
@@ -157,7 +157,7 @@ void main()
     const vec3 end = relative + toLight * reach;
     const vec3 endEye = vec3(dot(end, view.viewRows[0].xyz), dot(end, view.viewRows[1].xyz), dot(end, view.viewRows[2].xyz));
     const float endDistance = -endEye.z;
-    const vec2 endPixel = (vec2(endEye.x * view.projection.x, -endEye.y * view.projection.y) / endDistance * 0.5 + 0.5) * view.pixelSize.xy;
+    const vec2 endPixel = (vec2(endEye.x * view.projection.x, -endEye.y * view.projection.y) / endDistance * 0.5 + 0.5 + 0.5 * view.centre.xy) * view.pixelSize.xy;
     const uint axis = entry.sector < 2u ? 0u : 1u;
     const float endRows = abs(endPixel[axis] - (float(pixel[axis]) + 0.5));
     const int samples = min(CONTACT_SAMPLES, int(endRows));

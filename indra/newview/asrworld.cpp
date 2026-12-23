@@ -5068,6 +5068,58 @@ void logMain(LogLines& out, F64 elapsed)
         LogLine(out, true) << "resolve guards since the start: bits " << stats.guardBits << " (1 entry, 2 instance, 4 cluster, 8 material, 16 addresses), "
                            << stats.guardPixels << " pixels, largest bad value " << stats.guardValue;
     }
+    if (stats.centreInstance != 0)
+    {
+        // Temporary, for the avatar ghosts: who owns the opaque pixel at the view's centre.
+        const U32 instance = stats.centreInstance - 1;
+        LLDrawable* owner = nullptr;
+        for (const auto& [drawable, object] : sObjects)
+        {
+            for (const ObjectFace& face : object.faces)
+            {
+                if (face.instance == instance)
+                {
+                    owner = drawable;
+                }
+            }
+        }
+        LogLine line(out);
+        line << "view centre: instance " << instance << ", geometry " << stats.centreGeometry << ", skeleton " << stats.centreSkeleton;
+        for (const auto& [avatar, skeleton] : sSkeletons)
+        {
+            if (stats.centreSkeleton != 0 && skeleton.id == stats.centreSkeleton)
+            {
+                line << " of avatar " << avatar->getID() << " at " << avatar->getRenderPosition() << (avatar->isDead() ? " (dead)" : "");
+            }
+        }
+        LLViewerObject* object = owner ? owner->getVObj().get() : nullptr;
+        if (object)
+        {
+            line << ", object " << object->getID() << " at " << object->getRenderPosition() << (object->isDead() ? " (dead)" : "");
+            // The mesh detail it asks for against what it has, per LOD from the coarsest.
+            const auto world = sObjects.find(owner);
+            const LLVOVolume* volume = owner->getVOVolume();
+            const Shape* shape = world != sObjects.end() ? world->second.shape : nullptr;
+            if (volume && shape)
+            {
+                line << ", viewer LOD " << volume->getLOD() << ", asked LOD " << world->second.askedLod << ", in view "
+                     << meshSeen(world->second) << ", mesh LODs held";
+                for (U32 lod = 0; lod < LODS; ++lod)
+                {
+                    U32 held = 0;
+                    for (const ShapeFace& face : shape->faces)
+                    {
+                        held += face.geometries[lod] != 0 ? 1 : 0;
+                    }
+                    line << " " << held << "/" << shape->faces.size();
+                }
+            }
+        }
+        else
+        {
+            line << ", no object owns it" << (stats.centreGeometry == 0 ? ", and the scene has removed it" : " (terrain, a system body or a ghost)");
+        }
+    }
     if (stats.droppedEntries != 0)
     {
         // The first: site (1 draw, 2 selected, 3 retest, 4 group, 5 shadow, 6 shadow group),

@@ -28,8 +28,8 @@ void main()
     // The tile's four side planes, in the camera's space (looking down -Z, screen y down),
     // pointing inwards.
     const uvec2 tile = gl_WorkGroupID.xy;
-    const vec2 low = vec2(tile * LIGHT_TILE) * view.pixelSize.zw * 2.0 - 1.0;
-    const vec2 high = vec2((tile + 1u) * LIGHT_TILE) * view.pixelSize.zw * 2.0 - 1.0;
+    const vec2 low = vec2(tile * LIGHT_TILE) * view.pixelSize.zw * 2.0 - 1.0 - view.centre.xy;
+    const vec2 high = vec2((tile + 1u) * LIGHT_TILE) * view.pixelSize.zw * 2.0 - 1.0 - view.centre.xy;
     const float fx = view.projection.x;
     const float fy = view.projection.y;
     const vec3 left = normalize(vec3(fx, 0.0, low.x));

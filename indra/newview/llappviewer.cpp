@@ -7269,6 +7269,12 @@ void LLAppViewer::disconnectViewer()
 
     // This is where we used to call gObjectList.destroy() and then delete gWorldp.
     // Now we just ask the LLWorld singleton to cleanly shut down.
+    // <AS:Chanayane> The new renderer lets go of the world first, instead of following each object's removal.
+    if (LLApp::isExiting())
+    {
+        ASRWorld::stop();
+    }
+    // </AS:Chanayane>
     if(LLWorld::instanceExists())
     {
         LLWorld::getInstance()->resetClass();

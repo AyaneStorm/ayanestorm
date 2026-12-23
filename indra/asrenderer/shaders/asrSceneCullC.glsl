@@ -55,6 +55,7 @@ layout(buffer_reference, std430) readonly buffer PyramidRef { float values[]; };
 // Which camera the pyramid belongs to in this job.
 vec4 occluderRows[3];
 vec2 occluderFocal;
+vec2 occluderCentre; // SceneCamera3D::centre
 float occluderNear;
 bool testOcclusion;
 
@@ -95,8 +96,9 @@ bool hiddenByPyramid(ViewRef view, vec3 center, float radius)
 
     // In pixels, where y runs down the screen.
     const vec2 size = view.pixelSize.xy;
-    const vec2 lowest = vec2(0.5 + 0.5 * lowX.x / lowX.y * occluderFocal.x, 0.5 - 0.5 * highY.x / highY.y * occluderFocal.y) * size;
-    const vec2 highest = vec2(0.5 + 0.5 * highX.x / highX.y * occluderFocal.x, 0.5 - 0.5 * lowY.x / lowY.y * occluderFocal.y) * size;
+    const vec2 middle = 0.5 + 0.5 * occluderCentre;
+    const vec2 lowest = vec2(middle.x + 0.5 * lowX.x / lowX.y * occluderFocal.x, middle.y - 0.5 * highY.x / highY.y * occluderFocal.y) * size;
+    const vec2 highest = vec2(middle.x + 0.5 * highX.x / highX.y * occluderFocal.x, middle.y - 0.5 * lowY.x / lowY.y * occluderFocal.y) * size;
     if (highest.x <= 0.0 || highest.y <= 0.0 || lowest.x >= size.x || lowest.y >= size.y)
     {
         return false; // the pyramid says nothing about what was off screen
@@ -1259,6 +1261,7 @@ void main()
     const bool late = latePhase();
     occluderRows = late ? view.viewRows : view.previousRows;
     occluderFocal = late ? view.projection.xy : view.previousProjection.xy;
+    occluderCentre = late ? view.centre.xy : view.centre.zw;
     occluderNear = late ? view.projection.z : view.previousProjection.z;
     testOcclusion = view.debugView != DEBUG_VIEW_NO_OCCLUSION && (late || (earlyPhase() && view.previousProjection.w != 0.0));
 

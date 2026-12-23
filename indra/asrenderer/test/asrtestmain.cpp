@@ -3782,6 +3782,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
     }
     printf("backend %s, device %s, memory %.1f GB\n", device->info().backend.c_str(), device->info().name.c_str(),
            device->info().memoryBudgetBytes / (1024.0 * 1024.0 * 1024.0));
+    printf("shaders prepared in %.1f s\n", device->info().prepareSeconds);
     expect(!asrtest::glContextIsCurrent(), "no GL context after device creation");
     expect(probe.info.name == device->info().name, "probe and device agree on the GPU");
     if (options.memoryCapBytes != 0)

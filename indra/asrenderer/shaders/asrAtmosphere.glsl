@@ -272,7 +272,8 @@ Atmosphere loadAtmosphere(uint64_t address)
 // A pixel's direction in world space, from the camera through ndc.
 vec3 viewDirection(ViewRef view, vec2 ndc)
 {
-    const vec3 camera = vec3(ndc.x / view.projection.x, -ndc.y / view.projection.y, -1.0);
+    const vec2 along = ndc - view.centre.xy;
+    const vec3 camera = vec3(along.x / view.projection.x, -along.y / view.projection.y, -1.0);
     return normalize(camera.x * view.viewRows[0].xyz + camera.y * view.viewRows[1].xyz + camera.z * view.viewRows[2].xyz);
 }
 

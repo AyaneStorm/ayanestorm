@@ -733,6 +733,15 @@ void markSeen(uint bits)
     }
 }
 
+// Temporary: GpuSceneCounts::centreInstance, which follows `seen`.
+void noteCentre(ViewRef view, ivec2 pixel, uint instance)
+{
+    if (all(equal(pixel, ivec2(view.pixelSize.xy) / 2)))
+    {
+        SceneSeenRef(push.output_counts + SCENE_SEEN_OFFSET + 4ul).value = instance + 1u;
+    }
+}
+
 // Water shows where the camera is above it and the view meets it: a surface below its
 // level (seen through it), or a sky pixel looking below the horizon over the open sea.
 bool waterShown(ViewRef view, vec3 point)
@@ -798,6 +807,7 @@ void main()
         REJECT(pixel, GUARD_INSTANCE, visible.instance);
         return;
     }
+    noteCentre(view, pixel, visible.instance);
     if (visible.cluster >= view.clusterEnd)
     {
         REJECT(pixel, GUARD_CLUSTER, visible.cluster);

@@ -220,7 +220,7 @@ void main()
     const float near = max(view.projection.z, SHADOW_NEAREST);
     const float far = max(view.shadowDistance, near * 4.0);
     const vec3 forward = normalize(view.planes[4].xyz);
-    const float spread = 1.0 / (view.projection.x * view.projection.x) + 1.0 / (view.projection.y * view.projection.y);
+    const float spread = 1.0 / (view.whole.x * view.whole.x) + 1.0 / (view.whole.y * view.whole.y); // the same in every tile
 
     if (t == 0u)
     {

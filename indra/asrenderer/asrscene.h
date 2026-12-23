@@ -672,8 +672,11 @@ struct GpuSceneCounts
     // SCENE_SEEN_* bits: what the frame showed, set by the resolve (markSeen() in
     // asrSceneResolve.glsl). The CPU reads them a frame later and skips work nothing showed.
     uint32_t seen;
+    // Temporary, for the avatar ghosts: 1 + the instance whose opaque pixel is at the view's
+    // centre, 0 without one (noteCentre() in asrSceneResolve.glsl).
+    uint32_t centreInstance;
 };
-static_assert(sizeof(GpuSceneCounts) == 2792 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
+static_assert(sizeof(GpuSceneCounts) == 2796 + 2 * (MAX_SHADOW_VIEWS - 4) * SCENE_LISTS * 4 + 4 * SCENE_LISTS * 16 + 2 * SHADOW_CASCADES * 4, "shaders read this layout");
 static_assert(offsetof(GpuSceneCounts, seen) == 9740, "asrSceneResolve.glsl's SCENE_SEEN_OFFSET");
 constexpr uint32_t SCENE_SEEN_SKY = 1u << 0;   // a pixel showed the sky
 constexpr uint32_t SCENE_SEEN_WATER = 1u << 1; // a pixel showed water: the camera above it, a surface or the horizon below it
@@ -905,6 +908,10 @@ struct SceneCamera3D
     float lodScale;           // distances count this much more: above 1 lowers detail
     float farClip;            // nothing past this is drawn; 0 means no limit
     uint32_t debugView = 0;   // development: 0 shaded or a DEBUG_VIEW_* below
+    // A tile of a larger picture (tileCamera()): where the view axis falls in the tile's own
+    // -1 to 1 square, Y down, and how many tiles would span the picture each way.
+    float centre[2] = { 0.f, 0.f };
+    float tiles[2] = { 1.f, 1.f };
 };
 
 // What GpuSceneView::debugView shows instead of the shaded scene.
@@ -1004,7 +1011,9 @@ struct GpuSceneView
     uint32_t aoLayout;        // SkyInput::aoLayout(): 0 with it off
     uint64_t lights;          // GpuLights (asrlights.h)
     float cameraLodPixels;    // AvatarDetail::pixels(): a skinned binding's widest mean triangle on screen, in pixels
-    uint32_t avatarDetailPad[3]; // the atmosphere after the view stays 16-byte aligned
+    uint32_t avatarDetailPad[3]; // the vec4s below start on 16 bytes
+    float centre[4];          // SceneCamera3D::centre, this view's, then the depth pyramid's
+    float whole[4];           // the whole picture's focal x and y, width and height: the view's own unless it is a tile
 };
 // The selection mask's tiles, SELECTION_TILE pixels square: the mask pass stamps the ones it
 // covers, and the outline searches only near them (F16).
@@ -1030,7 +1039,8 @@ inline uint64_t resolveTilesBytes(uint32_t width, uint32_t height)
 {
     return RESOLVE_TILES_HEADER + uint64_t(RESOLVE_KINDS) * resolveTileCapacity(width, height) * 4;
 }
-static_assert(sizeof(GpuSceneView) == 1056,"shaders read this layout");
+static_assert(sizeof(GpuSceneView) == 1088, "shaders read this layout");
+static_assert(offsetof(GpuSceneView, centre) == 1056, "std430 aligns a vec4 to 16");
 static_assert(offsetof(GpuSceneView, probes) == 1008, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, shadowDirty) % 8 == 0, "std430 aligns a uint64_t to 8");
 static_assert(offsetof(GpuSceneView, instanceLods) % 8 == 0, "std430 aligns a uint64_t to 8");

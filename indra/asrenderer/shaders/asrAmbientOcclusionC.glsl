@@ -57,8 +57,8 @@ float cellDistance(ivec2 cell)
 // In the view's space: x right, y up, looking down -z.
 vec3 viewPosition(vec2 pixel, float along)
 {
-    const vec2 uv = pixel * gView.pixelSize.zw;
-    return vec3((uv.x * 2.0 - 1.0) * along / gView.projection.x, (1.0 - uv.y * 2.0) * along / gView.projection.y, -along);
+    const vec2 ndc = pixel * gView.pixelSize.zw * 2.0 - 1.0 - gView.centre.xy;
+    return vec3(ndc.x * along / gView.projection.x, -ndc.y * along / gView.projection.y, -along);
 }
 
 float fastAcos(float value)
@@ -114,7 +114,7 @@ float measure(ivec2 cell)
     const float along = gView.projection.z / stored * 0.9992;
     const vec2 at = vec2(pixel) + 0.5;
     const float pixelMetres = 2.0 * along / (gView.projection.y * gView.pixelSize.y);
-    const float reach = min(gView.aoRadius * RADIUS_SCALE / pixelMetres, SCREEN_REACH * gView.pixelSize.y); // pixels
+    const float reach = min(gView.aoRadius * RADIUS_SCALE / pixelMetres, SCREEN_REACH * gView.whole.w); // pixels
     if (reach < REACH_NONE)
     {
         return 1.0;

@@ -1163,7 +1163,8 @@ std::string startRenderer(LLWindow* window)
     ASRWorld::start();
     ASRTextureCache::start();
     LL_INFOS("ASRenderer") << "running on " << sDevice->info().backend << ", " << sDevice->info().name << ", budget "
-                           << sDevice->memoryBudget().budget() / (1024 * 1024) << " MB" << LL_ENDL;
+                           << sDevice->memoryBudget().budget() / (1024 * 1024) << " MB, shaders prepared in "
+                           << sDevice->info().prepareSeconds << " s" << LL_ENDL;
     return std::string();
 }
 

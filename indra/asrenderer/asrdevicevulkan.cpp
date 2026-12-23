@@ -30,6 +30,7 @@
  */
 #include "asrdevice.h"
 #include "asrantialias.h"
+#include "asrprepareshaders.h"
 #include "asrshadowrate.h"
 #include "asrwaterfoam.h"
 #include "asrprofile.h"
@@ -309,8 +310,15 @@ public:
             error = "Vulkan is not installed";
             return false;
         }
-        return createInstance(error) && createSurface(target, error) && pickGpu(error) &&
-               createLogicalDevice(error) && createFrames(error) && createPipeline(error) && createUI(error) && createScene(error);
+        if (!createInstance(error) || !createSurface(target, error) || !pickGpu(error) || !createLogicalDevice(error) || !createFrames(error))
+        {
+            return false;
+        }
+        const auto began = std::chrono::steady_clock::now();
+        const bool made = createPipeline(error) && createUI(error) && createScene(error);
+        mPreparer.finish([this](VkPipeline pipeline) { vkDestroyPipeline(mDevice, pipeline, nullptr); });
+        mInfo.prepareSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - began).count();
+        return made;
     }
 
     const DeviceInfo& info() const override { return mInfo; }
@@ -1388,7 +1396,16 @@ private:
         destroyBufferObject(mSceneChunks[index]);
     }
 
+    // The one a thread of mPreparer made, or a new one.
     VkPipeline createComputePipeline(const char* name, std::string& error)
+    {
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        const auto make = [this](const char* shader, std::string& failure) { return makeComputePipeline(shader, failure); };
+        return mPreparer.take(name, make, pipeline, error) ? pipeline : makeComputePipeline(name, error);
+    }
+
+    // Called from several threads at once: reads only what is set before createScene().
+    VkPipeline makeComputePipeline(const char* name, std::string& error)
     {
         VkShaderModule module = loadShader(name, error);
         if (module == VK_NULL_HANDLE)
@@ -1609,6 +1626,13 @@ private:
             error = "cannot create the scene pipeline layout";
             return false;
         }
+        mPreparer.start(startupComputeShaders(mMeshShaders),
+                        [this](const char* name, std::string& failure) { return makeComputePipeline(name, failure); });
+        // The longest drawing shaders, made here while the threads work on the rest.
+        if (!createMacOITPipelines(error))
+        {
+            return false;
+        }
 
         for (auto& farSet : mMacOIT.farSets)
         {
@@ -1672,7 +1696,7 @@ private:
         mEncodeBC1Pipeline = mTextureMipPipeline ? createComputePipeline("asrEncodeBC1C", error) : VK_NULL_HANDLE;
         mEncodeBC45Pipeline = mEncodeBC1Pipeline ? createComputePipeline("asrEncodeBC45C", error) : VK_NULL_HANDLE;
         mEncodeBC7Pipeline = mEncodeBC45Pipeline ? createComputePipeline("asrEncodeBC7C", error) : VK_NULL_HANDLE;
-        if (!mEncodeBC7Pipeline || !createMacOITPipelines(error) || !createOverlayPipelines(error) || !createSky(error) || !createShadows(error) || !createProbes(error) || !createWaterSpectrum(error))
+        if (!mEncodeBC7Pipeline || !createOverlayPipelines(error) || !createSky(error) || !createShadows(error) || !createProbes(error) || !createWaterSpectrum(error))
         {
             return false;
         }
@@ -6340,6 +6364,8 @@ private:
             mSceneFrameStats.guardPixels += counts->guardPixels;
             mSceneFrameStats.guardValue = std::max(mSceneFrameStats.guardValue, counts->guardValue);
             mSceneSeen = counts->seen;
+            mSceneFrameStats.centreInstance = counts->centreInstance;
+            mSceneStore.describeInstance(counts->centreInstance - 1, mSceneFrameStats.centreGeometry, mSceneFrameStats.centreSkeleton);
             if (counts->dropped != 0 && mSceneFrameStats.droppedEntries == 0)
             {
                 std::copy(counts->droppedFirst, counts->droppedFirst + 5, mSceneFrameStats.droppedFirst);
@@ -7043,6 +7069,7 @@ private:
     VkDescriptorPool mScenePool = VK_NULL_HANDLE;
     VkDescriptorSet mSceneSet = VK_NULL_HANDLE;
     VkPipelineLayout mScenePipelineLayout = VK_NULL_HANDLE;
+    ShaderPreparer<VkPipeline> mPreparer; // busy only during initialization
     VkPipeline mCullPipeline = VK_NULL_HANDLE;
     VkPipeline mPyramidPipeline = VK_NULL_HANDLE;
     VkPipeline mMeshArgumentsPipeline = VK_NULL_HANDLE; // asrMeshArgumentsC, with mesh shaders only

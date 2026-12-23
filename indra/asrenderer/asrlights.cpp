@@ -293,8 +293,9 @@ uint32_t prepareLights(const LightSet& set, const SceneCamera3D& camera, uint32_
 
     // In view: the sphere it reaches against the view's side planes, in front of the near
     // plane and before the far one.
-    const float fx = camera.focal[0];
-    const float fy = camera.focal[1];
+    // A tile keeps the whole picture's lights, so the cap below picks the same ones in every tile.
+    const float fx = camera.focal[0] / camera.tiles[0];
+    const float fy = camera.focal[1] / camera.tiles[1];
     const float sideX = std::sqrt(fx * fx + 1.f);
     const float sideY = std::sqrt(fy * fy + 1.f);
     std::vector<Candidate> candidates;
@@ -317,7 +318,7 @@ uint32_t prepareLights(const LightSet& set, const SceneCamera3D& camera, uint32_
         }
         const float along = -eye[2];
         if (along + reach < camera.nearClip || (camera.farClip > 0.f && along - reach > camera.farClip) ||
-            (fx * std::fabs(eye[0]) - along) / sideX > reach || (fy * std::fabs(eye[1]) - along) / sideY > reach)
+            (fx * std::fabs(eye[0]) - along) / sideX > reach || (fy * std::fabs(eye[1]) - along) / sideY > reach) // the whole picture's sides
         {
             continue;
         }

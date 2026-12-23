@@ -1499,6 +1499,21 @@ void LLViewerTextureList::decodeAllImages(F32 max_time)
     std::shared_ptr<LL::WorkQueue> main_queue = LLImageGLThread::sEnabledTextures ? LL::WorkQueue::getInstance("mainloop") : NULL;
     // Run threads
     size_t fetch_pending = 0;
+    // <AS:Chanayane> Before login, only wait for images on this computer. Those from a region cannot come yet, so they
+    // kept the queue from emptying and every start waited the whole max_time.
+    std::vector<LLUUID> local_images;
+    const bool only_local = gAgent.getRegion() == nullptr;
+    if (only_local)
+    {
+        for (const LLPointer<LLViewerFetchedTexture>& image : mImageList)
+        {
+            if (image->getFTType() == FTT_LOCAL_FILE && image->hasFetcher())
+            {
+                local_images.push_back(image->getID());
+            }
+        }
+    }
+    // </AS:Chanayane>
     while (1)
     {
         LLAppViewer::instance()->getTextureCache()->update(1); // unpauses the texture cache thread
@@ -1510,6 +1525,25 @@ void LLViewerTextureList::decodeAllImages(F32 max_time)
             main_queue->runFor(std::chrono::milliseconds(1));
             fetch_pending += main_queue->size();
         }
+
+        // <AS:Chanayane> See local_images above. One still being read or decoded is enough to go on waiting.
+        if (only_local)
+        {
+            while (!local_images.empty())
+            {
+                const std::string state = LLTextureFetch::getStateString(LLAppViewer::getTextureFetch()->getFetchState(local_images.back()));
+                if (state != "DONE" && state != "INVALID")
+                {
+                    break;
+                }
+                local_images.pop_back();
+            }
+            if (local_images.empty() && (!main_queue || main_queue->size() == 0))
+            {
+                break;
+            }
+        }
+        // </AS:Chanayane>
 
         if (fetch_pending == 0 || timer.getElapsedTimeF32() > max_time)
         {

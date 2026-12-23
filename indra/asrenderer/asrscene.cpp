@@ -1111,7 +1111,15 @@ void fillSceneView(GpuSceneView& view, const SceneCamera3D& camera, const SceneC
         view.previousProjection[1] = previous->focal[1];
         view.previousProjection[2] = previous->nearClip;
         view.previousProjection[3] = 1.f;
+        view.centre[2] = previous->centre[0];
+        view.centre[3] = previous->centre[1];
     }
+    view.centre[0] = camera.centre[0];
+    view.centre[1] = camera.centre[1];
+    view.whole[0] = camera.focal[0] / camera.tiles[0];
+    view.whole[1] = camera.focal[1] / camera.tiles[1];
+    view.whole[2] = float(width) * camera.tiles[0];
+    view.whole[3] = float(height) * camera.tiles[1];
     pyramidLayout(width, height, view.pyramidOffset, view.pyramidLevels);
 
     // Each plane comes from the clip rule it stands for, as a sum over the matrix rows.

@@ -101,8 +101,8 @@ void main()
     // Back to the camera's space, as the cull's pyramid test projects (reversed depth is
     // near / distance), then to world directions, relative to the camera.
     const float along = view.projection.z / max(depth, 1e-9);
-    const vec2 uv = (vec2(pixel) + 0.5) * view.pixelSize.zw;
-    const vec3 eye = vec3((uv.x * 2.0 - 1.0) * along / view.projection.x, (1.0 - uv.y * 2.0) * along / view.projection.y, -along);
+    const vec2 ndc = (vec2(pixel) + 0.5) * view.pixelSize.zw * 2.0 - 1.0 - view.centre.xy;
+    const vec3 eye = vec3(ndc.x * along / view.projection.x, -ndc.y * along / view.projection.y, -along);
     const vec3 relative = eye.x * view.viewRows[0].xyz + eye.y * view.viewRows[1].xyz + eye.z * view.viewRows[2].xyz;
     if (locals != 0u)
     {

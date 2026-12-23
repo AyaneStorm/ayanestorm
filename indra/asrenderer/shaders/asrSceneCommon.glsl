@@ -326,6 +326,8 @@ layout(buffer_reference, std430) readonly buffer ViewRef
     uint64_t lights;       // LightsRef in asrLights.glsl
     float cameraLodPixels; // GpuSceneView::cameraLodPixels: asrSceneSkinC.glsl's cameraLod()
     uint avatarDetailPad[3];
+    vec4 centre;           // GpuSceneView::centre: where the view axis falls in ndc, then the pyramid's
+    vec4 whole;            // GpuSceneView::whole: the whole picture's focal lengths and size
 };
 
 const uint AO_HALF = 1u << 24; // in aoLayout
