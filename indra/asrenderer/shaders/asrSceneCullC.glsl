@@ -20,6 +20,8 @@
  */
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 #include "asrSceneCommon.glsl"
 #include "asrSceneCounts.glsl"
 #include "asrSceneSkinDemand.glsl"
@@ -148,6 +150,61 @@ uint listEnd(ViewRef view, uint list)
     return list + 1u < LISTS ? view.listBase[list + 1u] : view.visibleEnd;
 }
 
+// Slots on the busiest lists, reserved for all the threads of a subgroup adding to the same
+// list in one atomic: one each contended (3080 Ti, 90 avatars: groups early 0.50 ms, below
+// 0.3 so). A turn serves the first waiting thread's list. The subgroup operations stay outside
+// any branch on the list: inside one, Metal ran them over threads of other lists too.
+uint reserveEarly(CountsRef counts, uint list)
+{
+    uint slot = 0u;
+    for (bool waiting = true; waiting;)
+    {
+        const uint turn = subgroupBroadcastFirst(list);
+        const uint wanted = turn == list ? 1u : 0u;
+        const uint total = subgroupAdd(wanted);
+        const uint before = subgroupExclusiveAdd(wanted);
+        uint first = 0u;
+        if (subgroupElect())
+        {
+            first = atomicAdd(counts.early[turn].instanceCount, total);
+        }
+        first = subgroupBroadcastFirst(first);
+        if (turn == list)
+        {
+            slot = first + before;
+            waiting = false;
+        }
+    }
+    return slot;
+}
+
+// The same for `wanted` entries in a row of a shadow list, moving casters' or static ones'.
+uint reserveShadow(CountsRef counts, uint list, bool moving, uint wanted)
+{
+    const uint own = list * 2u + (moving ? 1u : 0u);
+    uint slot = 0u;
+    for (bool waiting = true; waiting;)
+    {
+        const uint turn = subgroupBroadcastFirst(own);
+        const uint served = turn == own ? wanted : 0u;
+        const uint total = subgroupAdd(served);
+        const uint before = subgroupExclusiveAdd(served);
+        uint first = 0u;
+        if (subgroupElect())
+        {
+            first = (turn & 1u) != 0u ? atomicAdd(counts.shadowMoving[turn >> 1].instanceCount, total)
+                                      : atomicAdd(counts.shadow[turn >> 1].instanceCount, total);
+        }
+        first = subgroupBroadcastFirst(first);
+        if (turn == own)
+        {
+            slot = first + before;
+            waiting = false;
+        }
+    }
+    return slot;
+}
+
 void draw(ViewRef view, Instance instance, uint instanceIndex, uint clusterId, uint triangles)
 {
     const uint list = listOf(instance.flags, triangles);
@@ -174,7 +231,7 @@ void draw(ViewRef view, Instance instance, uint instanceIndex, uint clusterId, u
     }
     else
     {
-        const uint slot = atomicAdd(counts.early[list].instanceCount, 1u);
+        const uint slot = reserveEarly(counts, list);
         if (slot >= room)
         {
             atomicAdd(counts.early[list].instanceCount, TAKE_BACK);
@@ -566,7 +623,7 @@ void drawShadow(ViewRef view, Instance instance, uint instanceIndex, uint cluste
     const uint room = shadows.listRoom[side * LISTS + list];
     const uint wanted = uint(bitCount(views));
     CountsRef counts = CountsRef(push.output_counts);
-    uint slot = moving ? atomicAdd(counts.shadowMoving[list].instanceCount, wanted) : atomicAdd(counts.shadow[list].instanceCount, wanted);
+    uint slot = reserveShadow(counts, list, moving, wanted);
     // A full list: fill what is left of it and give back only what lies past its end. The
     // count then never falls below the room again, so no other cluster is handed a slot
     // inside it. Giving back all of `wanted` left holes and let two clusters share a slot.

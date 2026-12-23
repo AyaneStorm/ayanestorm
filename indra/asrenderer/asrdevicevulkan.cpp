@@ -133,9 +133,17 @@ bool hasRequiredFeatures(VkPhysicalDevice gpu)
         return false;
     }
 
-    VkPhysicalDeviceVulkan12Properties limits{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+    VkPhysicalDeviceVulkan11Properties groups{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES };
+    VkPhysicalDeviceVulkan12Properties limits{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, &groups };
     VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits };
     vkGetPhysicalDeviceProperties2(gpu, &properties);
+
+    // asrSceneCullC.glsl's reserveEarly().
+    constexpr VkSubgroupFeatureFlags subgroups = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    if ((groups.subgroupSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) == 0 || (groups.subgroupSupportedOperations & subgroups) != subgroups)
+    {
+        return false;
+    }
 
     return v13.dynamicRendering && v13.synchronization2 && v13.shaderDemoteToHelperInvocation && v12.timelineSemaphore &&
            v12.descriptorIndexing && v12.bufferDeviceAddress && v12.descriptorBindingPartiallyBound &&
