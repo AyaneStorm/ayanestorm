@@ -218,6 +218,10 @@ struct SkyInput
     float cloudDomeRadius = 15000.f;            // EEP dome_radius, the units of max_y
     float cloudDomeOffset = 0.96f;              // EEP dome_offset: the dome's centre, in radii below the camera
     float cloudLayerHeight = 500.f;             // metres above the camera (ASCloudLayerHeight)
+    // Optical thickness of a full overcast, for the clouds' shade on the world
+    // (ASRenderVolumetricLightingCloudThickness): the light they let through is
+    // e^(-thickness * cloud_shadow), as OpenGL's. 0: no shade.
+    float cloudThickness = 0.f;
     float cloudWorldOffset[2]{};                // ASWorldClouds' UV offset (0 when it is off)
     float cloudShadowOffset[2]{};               // OpenGL's self-shadow UV step: lightnorm x and z times 0.0125
 
@@ -366,7 +370,7 @@ struct GpuAtmosphere
     float cloudShape[4];     // variance, density from cloud_shadow, max_y, dome offset
     float cloudPos1[4];      // xy, z density, w: the layer's sphere radius, km
     float cloudPos2[4];      // xy, z density, w: EEP dome radius
-    float cloudColor[4];     // rgb: the albedo, -
+    float cloudColor[4];     // rgb: the albedo, w: the light a cloud lets through to the world, 1 for no shade
     float cloudOffsets[4];   // xy: world offset, zw: self-shadow step
     // Water (SkyInput::water...), in the frame of GpuView::camera; 0 region width: no water.
     float waterGrid[4];        // xy: the grid's corner; z: region width; w: void and outer height

@@ -308,6 +308,8 @@ void fillClouds(asr::SkyInput& sky, const LLSettingsSky& current)
     sky.cloudScale = current.getCloudScale();
     sky.cloudVariance = current.getCloudVariance();
     sky.cloudShadow = current.getCloudShadow();
+    static LLCachedControl<F32> cloudThickness(gSavedSettings, "ASRenderVolumetricLightingCloudThickness", 6.9f);
+    sky.cloudThickness = cloudThickness;
     // The wind: the scroll so far, its x flipped as the custom-texture preview shows it (SL-13084).
     const LLVector2 scroll = LLEnvironment::instance().getCloudScrollDelta();
     const LLColor3 density1 = current.getCloudPosDensity1();

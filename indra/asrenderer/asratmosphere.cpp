@@ -258,7 +258,7 @@ void fillAtmosphere(GpuAtmosphere& out, const SkyInput& sky, float cameraZ, floa
     {
         out.cloudColor[i] = std::max(sky.cloudColor[i], 0.f) * (CLOUD_ALBEDO / DEFAULT_CLOUD_COLOR);
     }
-    out.cloudColor[3] = 0.f;
+    out.cloudColor[3] = clouds ? std::exp(-std::max(sky.cloudThickness, 0.f) * std::clamp(sky.cloudShadow, 0.f, 1.f)) : 1.f;
     out.cloudOffsets[0] = sky.cloudWorldOffset[0];
     out.cloudOffsets[1] = sky.cloudWorldOffset[1];
     out.cloudOffsets[2] = sky.cloudShadowOffset[0];

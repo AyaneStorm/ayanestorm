@@ -139,7 +139,7 @@ foreach(shader asrTestTriangleV asrTestTriangleF asrUIV asrUIF asrSceneCullC asr
         asrSceneMacOITV asrSceneMacOITLitV asrSceneMacOITKeysF asrSceneMacOITTailF ${ASR_MACOIT_COLOR} asrSceneMacOITResolveC asrSceneMacOITClearC
         asrOverlayV asrOverlayMaskF asrOverlayHudF asrOverlayOutlineF asrOverlayDepthF asrWaterExclusionV asrWaterExclusionF asrWaterWakeC asrWaterImpactC
         asrTextureMipC asrEncodeBC1C asrEncodeBC45C asrEncodeBC7C
-        asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC
+        asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC asrCloudShadeC
         asrSkyStarsV asrSkyStarsF asrSceneBloomC
         asrShadowFitC asrShadowV asrShadowMaskedV asrShadowMaskedF asrShadowShiftV asrShadowShiftF asrShadowReceiversC asrShadowDemandC
         asrContactSetupC asrContactShadowsC asrSunShadowBlurC asrAmbientOcclusionC asrWaterC
@@ -236,14 +236,14 @@ foreach(shader asrWaterC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneRes
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSceneLighting.glsl)
 endforeach()
 # The sky's tables, the resolve and Mac OIT's passes (through asrSceneMacOIT.glsl) share the atmosphere functions.
-foreach(shader asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC
+foreach(shader asrAtmosphereTransmittanceC asrAtmosphereMultiscatterC asrAtmosphereSkyViewC asrAtmosphereAerialC asrAtmosphereExposureC asrCloudShadeC
         asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSceneMacOITKeysF asrSceneMacOITTailF ${ASR_MACOIT_COLOR}
         asrSkyStarsV asrSkyStarsF asrWaterC asrWaterWakeC asrWaterImpactC)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrAtmosphere.glsl)
 endforeach()
 # EEP's 2D clouds: the background and the stars they hide.
-foreach(shader asrWaterC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSkyStarsV)
+foreach(shader asrCloudShadeC asrWaterC asrSceneResolveSkyC asrSceneResolveSurfaceC asrSceneResolveTerrainC asrSunShadowSurfaceC asrSunShadowTerrainC asrSkyStarsV)
     add_custom_command(OUTPUT ${ASR_SHADER_OUTPUT_DIR}/${shader}.spv APPEND
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/asrSkyClouds.glsl)
 endforeach()

@@ -1418,6 +1418,7 @@ private:
         id<MTLComputePipelineState> aerialPipeline = nil;
         id<MTLBuffer> exposure = nil; // GpuExposure
         id<MTLComputePipelineState> exposurePipeline = nil;
+        id<MTLComputePipelineState> cloudShadePipeline = nil;
         // The stars: a copy of the list per frame in flight, written again only when the
         // viewer hands over a new list, and the list each copy holds.
         id<MTLRenderPipelineState> starsPipeline = nil;
@@ -1470,6 +1471,7 @@ private:
         mSky.skyViewPipeline = createComputePipeline(shaderDir, "asrAtmosphereSkyViewC", error);
         mSky.aerialPipeline = createComputePipeline(shaderDir, "asrAtmosphereAerialC", error);
         mSky.exposurePipeline = createComputePipeline(shaderDir, "asrAtmosphereExposureC", error);
+        mSky.cloudShadePipeline = createComputePipeline(shaderDir, "asrCloudShadeC", error);
         id<MTLFunction> starsVertex = loadFunction(shaderDir, "asrSkyStarsV", error);
         id<MTLFunction> starsFragment = starsVertex ? loadFunction(shaderDir, "asrSkyStarsF", error) : nil;
         if (starsFragment)
@@ -1498,7 +1500,7 @@ private:
             depth.depthWriteEnabled = NO;
             mSky.starsDepth = [mDevice newDepthStencilStateWithDescriptor:depth];
         }
-        return mSky.transmittancePipeline && mSky.multiscatterPipeline && mSky.skyViewPipeline && mSky.aerialPipeline && mSky.exposurePipeline &&
+        return mSky.transmittancePipeline && mSky.multiscatterPipeline && mSky.skyViewPipeline && mSky.aerialPipeline && mSky.exposurePipeline && mSky.cloudShadePipeline &&
                mSky.starsPipeline && mSky.starsDepth;
     }
 
@@ -1620,7 +1622,12 @@ private:
         {
             return passSkyTable(mSky.aerialPipeline, mSky.aerial, 14, MTLSizeMake(AERIAL_LUT_SIZE / group, AERIAL_LUT_SIZE / group, 1), MTLSizeMake(group, group, 1));
         });
-        mGraph.setBody(PassExposure, [this]() { return passSkyTable(mSky.exposurePipeline, nil, 0, MTLSizeMake(1, 1, 1), MTLSizeMake(64, 1, 1)); });
+        mGraph.setBody(PassExposure, [this]()
+        {
+            // The clouds' shade follows it in the same buffer; neither reads the other's part.
+            return passSkyTable(mSky.exposurePipeline, nil, 0, MTLSizeMake(1, 1, 1), MTLSizeMake(64, 1, 1)) &&
+                   passSkyTable(mSky.cloudShadePipeline, nil, 0, MTLSizeMake(CLOUD_SHADE_SIZE / group, CLOUD_SHADE_SIZE / group, 1), MTLSizeMake(group, group, 1));
+        });
     }
 
     // Mac OIT, the native renderer's transparency, kept in one place: its targets, its

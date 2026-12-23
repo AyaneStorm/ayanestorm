@@ -350,7 +350,7 @@ void main()
         {
             shadowFollow(ViewRef(push.view), vary_instance);
         }
-        const vec2 shadow = fullbright ? vec2(1.0) : sunMoonShadow(-vary_toCamera, normal, seen);
+        const vec2 shadow = fullbright ? vec2(1.0) : sunMoonShadow(-vary_toCamera, normal, seen) * cloudShade(-vary_toCamera);
         if (!lightless)
         {
             findProbes(ViewRef(push.view).camera.xyz - vary_toCamera, normal);

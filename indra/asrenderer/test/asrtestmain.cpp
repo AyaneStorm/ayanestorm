@@ -33,6 +33,7 @@
  *                   [--clouds]           EEP's default 2D clouds over a made-up noise
  *                   [--cloud-cover K]    with --clouds: EEP cloud coverage, 0 to 1
  *                   [--cloud-map FILE]   with SL's cloud texture: an .asbc from the viewer's asrtextures cache
+ *                   [--cloud-thickness T] the clouds' shade on the world (default 6.9, 0 for none)
  *                   [--anisotropy N]     anisotropic filtering, as RenderAnisotropicLevel (default 16, 1 for none)
  *                   [--audit]            count pixels occlusion culling should have kept
  *                   [--no-occlusion]     draw what is hidden too, to measure what culling saves
@@ -181,6 +182,7 @@ float sSunriseFrom = 0.f, sSunriseTo = 0.f, sSunriseStep = 0.f, sSunriseNow = 0.
 std::string sSunriseDir;
 bool sScreenshotRun = false; // --screenshot or --sunrise: one window size throughout
 float sCloudCover = -1.f;    // --cloud-cover K: EEP cloud coverage (cloud_shadow) for --clouds
+float sCloudThickness = 6.9f; // --cloud-thickness T: the clouds' shade on the world, 0 for none
 Clock::time_point sSunriseMoved; // when --sunrise last moved the sun
 
 // The test sky's sun at this elevation in degrees, same azimuth.
@@ -4119,6 +4121,7 @@ int drawTriangle(double seconds, double stallSeconds, bool drawUI, bool drawScen
         if (sClouds)
         {
             addTestClouds(device->textures(), sSky, sCloudMap);
+            sSky.cloudThickness = sCloudThickness;
             if (sCloudCover >= 0.f)
             {
                 sSky.cloudShadow = sCloudCover;
@@ -4865,6 +4868,10 @@ int main(int argc, char** argv)
             const float across = std::hypot(sSky.sunDirection[0], sSky.sunDirection[1]);
             sSky.sunDirection[0] = 0.f;
             sSky.sunDirection[1] = -across;
+        }
+        else if (arg == "--cloud-thickness" && i + 1 < argc)
+        {
+            sCloudThickness = std::stof(argv[++i]);
         }
         else if (arg == "--cloud-cover" && i + 1 < argc)
         {

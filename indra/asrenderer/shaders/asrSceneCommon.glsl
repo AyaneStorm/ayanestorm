@@ -559,7 +559,14 @@ layout(buffer_reference, std430) buffer ExposureRef
     vec3 moonLight;     // offset 80
     vec3 moonDirection; // offset 96, world
     vec4 ambient[9];    // offset 112
+    vec4 cloudAxes[4];  // offset 256: GpuExposure::cloudAxes, two for the sun and two for the moon
+    uint cloudLights;   // offset 320
+    uint cloudPad[3];
+    uint cloudShade[];  // offset 336: asrCloudShadeC.glsl's map, the sun's share and the moon's
 };
+const uint CLOUD_SHADE_SIZE = 128u;   // cells a side, as asrscene.h
+const float CLOUD_SHADE_CELL = 16.0;  // metres
+
 
 // Texture and vertex colours are sRGB; light works on linear values.
 vec3 srgbToLinear(vec3 c)
@@ -821,6 +828,34 @@ vec3 ambientIrradiance(vec3 normal)
         ambient += e.ambient[i].rgb * y[i];
     }
     return max(ambient, vec3(0.0));
+}
+
+// The share of the sun's and the moon's light the clouds let through to a point, metres from
+// the camera (asrCloudShadeC.glsl). Multiplies sunMoonShadow(), after its filter and blur.
+vec2 cloudShade(vec3 relative)
+{
+    ExposureRef e = ExposureRef(ViewRef(push.view).exposure);
+    const uint lights = e.cloudLights;
+    vec2 shade = vec2(1.0);
+    for (uint i = 0u; i < 2u; ++i)
+    {
+        if ((lights & (1u << i)) == 0u)
+        {
+            continue;
+        }
+        const vec4 across = e.cloudAxes[i * 2u];
+        const vec4 up = e.cloudAxes[i * 2u + 1u];
+        const vec2 at = clamp(vec2(dot(relative, across.xyz), dot(relative, up.xyz)) / CLOUD_SHADE_CELL + vec2(across.w, up.w) +
+                              float(CLOUD_SHADE_SIZE / 2u), 0.0, float(CLOUD_SHADE_SIZE) - 1.001);
+        const uvec2 cell = uvec2(at);
+        const vec2 f = at - vec2(cell);
+        const uint word = cell.y * CLOUD_SHADE_SIZE + cell.x;
+        const vec4 corners = vec4(unpackUnorm2x16(e.cloudShade[word])[i], unpackUnorm2x16(e.cloudShade[word + 1u])[i],
+                                  unpackUnorm2x16(e.cloudShade[word + CLOUD_SHADE_SIZE])[i], unpackUnorm2x16(e.cloudShade[word + CLOUD_SHADE_SIZE + 1u])[i]);
+        const vec2 rows = mix(corners.xz, corners.yw, f.x);
+        shade[i] = mix(rows.x, rows.y, f.y);
+    }
+    return shade;
 }
 
 // The light on a surface of this normal, in the sun's units: the sun and moon after the air,

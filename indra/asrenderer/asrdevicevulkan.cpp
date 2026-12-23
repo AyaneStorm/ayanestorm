@@ -2725,6 +2725,7 @@ private:
         VkPipeline aerialPipeline = VK_NULL_HANDLE;
         GpuBuffer exposure; // GpuExposure
         VkPipeline exposurePipeline = VK_NULL_HANDLE;
+        VkPipeline cloudShadePipeline = VK_NULL_HANDLE;
         // The stars: a copy of the list per frame in flight, written again only when the
         // viewer hands over a new list, and the list each copy holds.
         VkPipeline starsPipeline = VK_NULL_HANDLE;
@@ -2777,12 +2778,13 @@ private:
         mSky.skyViewPipeline = mSky.multiscatterPipeline ? createComputePipeline("asrAtmosphereSkyViewC", error) : VK_NULL_HANDLE;
         mSky.aerialPipeline = mSky.skyViewPipeline ? createComputePipeline("asrAtmosphereAerialC", error) : VK_NULL_HANDLE;
         mSky.exposurePipeline = mSky.aerialPipeline ? createComputePipeline("asrAtmosphereExposureC", error) : VK_NULL_HANDLE;
+        mSky.cloudShadePipeline = mSky.exposurePipeline ? createComputePipeline("asrCloudShadeC", error) : VK_NULL_HANDLE;
         RasterSetup stars;
         stars.colors = { COLOR_FORMAT };
         stars.depthTest = true; // only where the depth is still the far plane
         stars.depthEqualPasses = true;
         stars.additive = true;
-        mSky.starsPipeline = mSky.exposurePipeline ? createSceneRasterPipeline("asrSkyStarsV", "asrSkyStarsF", stars, error) : VK_NULL_HANDLE;
+        mSky.starsPipeline = mSky.cloudShadePipeline ? createSceneRasterPipeline("asrSkyStarsV", "asrSkyStarsF", stars, error) : VK_NULL_HANDLE;
         return mSky.starsPipeline != VK_NULL_HANDLE;
     }
 
@@ -2863,7 +2865,7 @@ private:
         destroyTarget(mSky.skyView);
         destroyTarget(mSky.aerial);
         destroyBufferObject(mSky.exposure, MemoryCategory::RenderTargets);
-        for (VkPipeline pipeline : { mSky.transmittancePipeline, mSky.multiscatterPipeline, mSky.skyViewPipeline, mSky.aerialPipeline, mSky.exposurePipeline,
+        for (VkPipeline pipeline : { mSky.transmittancePipeline, mSky.multiscatterPipeline, mSky.skyViewPipeline, mSky.aerialPipeline, mSky.exposurePipeline, mSky.cloudShadePipeline,
                                      mSky.starsPipeline })
         {
             if (pipeline != VK_NULL_HANDLE)
@@ -2903,7 +2905,11 @@ private:
                                 (SKY_VIEW_LUT_LIGHTS * SKY_VIEW_LUT_HEIGHT + group - 1) / group);
         });
         mGraph.setBody(PassAerialLut, [this]() { return passSkyTable(mSky.aerialPipeline, AERIAL_LUT_SIZE / group, AERIAL_LUT_SIZE / group); });
-        mGraph.setBody(PassExposure, [this]() { return passSkyTable(mSky.exposurePipeline, 1, 1); });
+        mGraph.setBody(PassExposure, [this]()
+        {
+            // The clouds' shade follows it in the same buffer; neither reads the other's part.
+            return passSkyTable(mSky.exposurePipeline, 1, 1) && passSkyTable(mSky.cloudShadePipeline, CLOUD_SHADE_SIZE / group, CLOUD_SHADE_SIZE / group);
+        });
     }
 
     // Mac OIT, the native renderer's transparency, kept in one place: its targets, its

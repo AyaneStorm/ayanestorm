@@ -16,12 +16,9 @@ struct CloudHit
     float distance; // km from the camera
 };
 
-CloudHit cloudHit(Atmosphere a, vec3 direction)
+// The dome where its direction from the centre is n, `distance` km away.
+CloudHit cloudHitAt(Atmosphere a, vec3 n, float distance)
 {
-    const float radius = a.cloudPos1.w;
-    const float below = a.cloudShape.w * radius;
-    const float t = -below * direction.z + sqrt(max(radius * radius - below * below * (1.0 - direction.z * direction.z), 0.0));
-    const vec3 n = (direction * t + vec3(0.0, 0.0, below)) / radius;
     CloudHit hit;
     // llvowlsky.cpp maps the dome by ((1 - z) / 2, (1 - x) / 2) of its own axes; turned into
     // the world (lldrawpoolwlsky.cpp), its z is world x and its x world y. cloudsV.glsl then
@@ -32,8 +29,16 @@ CloudHit cloudHit(Atmosphere a, vec3 direction)
     // Down to the horizon the camera's height gives, where the sky ends: OpenGL's dome ends just
     // under eye level (above < 0), which in a skybox left a band of bare sky over the horizon.
     hit.fade = clamp((above + 512.0) / a.cloudShape.z, 0.0, 1.0);
-    hit.distance = t;
+    hit.distance = distance;
     return hit;
+}
+
+CloudHit cloudHit(Atmosphere a, vec3 direction)
+{
+    const float radius = a.cloudPos1.w;
+    const float below = a.cloudShape.w * radius;
+    const float t = -below * direction.z + sqrt(max(radius * radius - below * below * (1.0 - direction.z * direction.z), 0.0));
+    return cloudHitAt(a, (direction * t + vec3(0.0, 0.0, below)) / radius, t);
 }
 
 // The steps of hit.uv one pixel across and down, a pixel being pixelAngle radians on the sky.

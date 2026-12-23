@@ -977,7 +977,7 @@ void main()
     vec2 shadow = vec2(1.0); // the rest is never reached here, but compiled
 #else
     // The contact shadow is in it already (storeSunShadow()), blurred with the maps' edges.
-    vec2 shadow = unlit ? vec2(1.0) : screenSunShadow(pixel);
+    vec2 shadow = unlit ? vec2(1.0) : screenSunShadow(pixel) * cloudShade(surfacePoint - view.camera.xyz);
 #endif
     findProbes(surfacePoint, surfaceNormal);
     findLocalLights(vec2(pixel), surfacePoint);

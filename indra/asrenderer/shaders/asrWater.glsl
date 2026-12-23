@@ -648,7 +648,7 @@ void lightReflection(ViewRef view, uvec2 texel)
     const vec3 base = srgbToLinear(unpackUnorm4x8(planar.words[i]).rgb);
     const vec4 packed = unpackUnorm4x8(planar.words[i + count]);
     const vec3 normal = normalize(packed.xyz * 2.0 - 1.0);
-    const vec2 shadow = sunMoonShadow(point - view.camera.xyz, normal, -direction);
+    const vec2 shadow = sunMoonShadow(point - view.camera.xyz, normal, -direction) * cloudShade(point - view.camera.xyz);
     findProbes(point, normal);
     gAmbientOcclusion = 1.0;
     const vec3 irradiance = surfaceIrradiance(probeAmbient(normal), normal, shadow);
@@ -1017,7 +1017,7 @@ void main()
                     const float exposure = max(ExposureRef(view.exposure).exposure, 1e-20);
                     // Looked up a little above the sand: at the surface the terrain shadowed itself
                     // and the lace came out dark.
-                    const vec2 shadow = sunMoonShadow(ground + 0.15 * up - eye, up, -direction);
+                    const vec2 shadow = sunMoonShadow(ground + 0.15 * up - eye, up, -direction) * cloudShade(ground - eye);
                     findProbes(ground, up);
                     findLocalLights(vec2(pixel), ground);
                     gAmbientOcclusion = 1.0;
@@ -1217,7 +1217,9 @@ void main()
     const vec3 through = textureLod(sampler2D(refractionImage, samplers[SHADOW_GATHER_SAMPLER]), distorted, 0.0).rgb / exposure;
 
     // Lighting at the surface: the sun and moon past the shadow maps, the sky, local lights.
-    const vec2 shadow = sunMoonShadow(relative, up, toCamera);
+    const vec2 clouds = cloudShade(relative);
+    const vec2 unclouded = sunMoonShadow(relative, up, toCamera); // the sun's glint has its own clouds, below
+    const vec2 shadow = unclouded * clouds;
     findProbes(point, up);
     findLocalLights(vec2(pixel), point);
     gAmbientOcclusion = 1.0;
@@ -1253,7 +1255,7 @@ void main()
     if (causticFade > 0.0 && below < 1e3)
     {
         const float rise = -direction.z * below;
-        causticFade *= asr_shadow_sun(relative + direction * below + bentSun * (rise / bentSun.z), vec3(0.0));
+        causticFade *= clouds.x * asr_shadow_sun(relative + direction * below + bentSun * (rise / bentSun.z), vec3(0.0));
     }
     if (causticFade > 0.0 && (w.waterNormalTexture != WATER_NO_TEXTURE || w.waterSpectrum != 0ul))
     {
@@ -1278,7 +1280,7 @@ void main()
             const float t = reach * (float(i) + 0.5) / 3.0;
             column += asr_shadow_sun(relative + direction * t + bent * (-direction.z * t / bent.z), vec3(0.0));
         }
-        fogIrradiance = surfaceIrradiance(probeAmbient(up), up, vec2(column / 3.0, shadow.y));
+        fogIrradiance = surfaceIrradiance(probeAmbient(up), up, vec2(column / 3.0 * clouds.x, shadow.y));
     }
     const vec3 fogLight = w.waterFog.rgb * fogIrradiance * (1.0 / ATMOSPHERE_PI);
     // Light through the waves: a wave side tilted toward the eye is thin water lit through,
@@ -1453,7 +1455,7 @@ void main()
         // A sun whose centre has set, its top still showing: the shadow lookup counts the
         // water as turned away from it (in shadow), and the glint vanished at elevation -0.01
         // with the disc still in the sky (user, 16 Dec 2026). e.sunLight sets over the disc.
-        const float sunShadow = e.sunDirection.z > 0.0 ? shadow.x : 1.0;
+        const float sunShadow = e.sunDirection.z > 0.0 ? unclouded.x : 1.0;
         glints += min(pbrHighlight(s, toCamera, sunPoint, e.sunLight * sunShadow * sunNorm * sunNorm), e.sunLight * 10.0);
         glints += min(pbrHighlight(s, toCamera, e.moonDirection, e.moonLight * shadow.y), e.moonLight * 10.0);
         glints += localLights(s, toCamera, true);

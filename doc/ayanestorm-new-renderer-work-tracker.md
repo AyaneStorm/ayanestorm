@@ -77,7 +77,7 @@ Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-
 
 ## Alt-click slow to start panning (user, 23 Dec 2026)
 
-- UNTESTED in the viewer: since 8f9ea8ac49 (22 Dec) an alt-click skins every worn mesh near the ray on the CPU; likely the delay, not timed. User's idea: use what is drawn under the mouse. Done: the renderer reports it each frame (`SceneCamera3D::cursor`, `SceneStats::cursorPoint`, noteCursor(), noteCursorLayer()), and `ASRWorld::pickDrawn()` answers the click. Tested on Metal: points of one wall in one plane, glass hit, glass of 10 % cover let through. HUDs, the outfit editor and RLVa overlays keep the usual pick. Vulkan is built, not run: the viewer was open.
+- DONE, confirmed by the user: since 8f9ea8ac49 (22 Dec) an alt-click skins every worn mesh near the ray on the CPU; likely the delay, not timed. User's idea: use what is drawn under the mouse. Done: the renderer reports it each frame (`SceneCamera3D::cursor`, `SceneStats::cursorPoint`, noteCursor(), noteCursorLayer()), and `ASRWorld::pickDrawn()` answers the click. Tested on Metal: points of one wall in one plane, glass hit, glass of 10 % cover let through. HUDs, the outfit editor and RLVa overlays keep the usual pick. Vulkan is built, not run: the viewer was open.
 - The ghost log line now says 'under the mouse', not 'view centre'.
 
 ## Purple streaks through a friend's face (user, 23 Dec 2026)
@@ -86,10 +86,16 @@ Alone at home, window half screen: 123 -> 147 FPS (GPU 7.97 -> 6.56 ms), viewer-
 
 ## Dots on faces in shadow (user, 23 Dec 2026)
 
-- FIXED in code, viewer check pending: moonlight at 14 degrees, under hair, close up. The user ruled out ambient occlusion and contact shadows, and found that the dots are the squares of debug views 10 and 11. The sun and moon filter's noise changed once per shadow texel; close up a texel covers about 10 pixels, more than the screen blur hides. It now changes about once per pixel (asrShadow.glsl, `gShadowPixel`). Reproduced on the Mac in view 10, squares gone, skin grain 7.1 to 5.5, no more change under a moving camera, same cost. Vulkan is built, not run: the viewer was open.
+- DONE, confirmed by the user: moonlight at 14 degrees, under hair, close up. The user ruled out ambient occlusion and contact shadows, and found that the dots are the squares of debug views 10 and 11. The sun and moon filter's noise changed once per shadow texel; close up a texel covers about 10 pixels, more than the screen blur hides. It now changes about once per pixel (asrShadow.glsl, `gShadowPixel`). Reproduced on the Mac in view 10, squares gone, skin grain 7.1 to 5.5, no more change under a moving camera, same cost. Vulkan is built, not run: the viewer was open.
 - FIXED, found on the way: a fifth-cascade update refused for lack of pool room, when that cascade had never been drawn, wrote an empty map over the nearest cascade: a close-up body wholly in shadow. Also, a refused cascade lost its 'redraw whole' mark at the next update that skipped it (asrSceneCullC.glsl, asrShadowShiftF.glsl).
 - LATER (user): the test avatar's hair is shown mirrored since a few days; it looked right before.
 - Known flaw found on the way: `asr_shadow_local()` weighs 3 texels, so the 4x4 dither does not average out in lamp shadows, as it did for the sun before 18 Dec.
+
+## Clouds do not dim or shade the world (user, 23 Dec 2026)
+
+- BUILT, viewer check pending. Not a regression: only OpenGL mode had it. asrCloudShadeC.glsl makes a 128 x 128 map (16 m cells, on a world grid) of the sun and moon light through the 2D clouds each frame, kept after the exposure in its buffer; `cloudShade()` multiplies it into sunMoonShadow() where surfaces, Mac OIT and water are lit. Shadow maps, filter and blur untouched. Strength: ASRenderVolumetricLightingCloudThickness, as OpenGL (e^(-thickness x coverage)); 0 turns it off.
+- Tested on Metal: thickness 0 gives the committed picture (1 or 2 pixels off by one level, as two runs of one version); clear sun 1.00, behind cloud 0.59 to 0.47 of the light; water and moon; self-tests; validation. Vulkan compiled, not run: the viewer was open.
+- Not done: light bounced off the ground and by the reflection probes is not dimmed; OpenGL's fill light under clouds, which fades the sun's shadows there, is left out, so shadows stay, fainter.
 
 ## Snapshots do not exist with the new renderer (user, 23 Dec 2026)
 

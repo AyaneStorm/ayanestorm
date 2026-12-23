@@ -1059,6 +1059,8 @@ constexpr uint32_t TONE_MAPPER_PBR_NEUTRAL = 0; // Khronos PBR Neutral
 constexpr uint32_t TONE_MAPPER_ACES = 1;        // ACES, Hill's fit: LL's default
 constexpr uint32_t TONE_MAPPER_AGX = 2;         // AgX
 
+constexpr uint32_t CLOUD_SHADE_SIZE = 128; // cells a side of the map of the clouds' shade, 16 m each
+
 // What the exposure pass leaves for the frame's readers.
 struct GpuExposure
 {
@@ -1079,8 +1081,13 @@ struct GpuExposure
     float moonDirection[3];
     float pad7;
     float ambient[9][4]; // irradiance from the sky and the ground below as order-2 spherical harmonics, rgb, already convolved
+    // The clouds' shade on the world (asrCloudShadeC.glsl), read by cloudShade() in asrSceneCommon.glsl.
+    float cloudAxes[4][4]; // the map's two axes across the light, for the sun then the moon; w: the camera's place in its cell
+    uint32_t cloudLights;  // bit 0 the sun, bit 1 the moon: shaded by clouds this frame
+    uint32_t pad8[3];
+    uint32_t cloudShade[CLOUD_SHADE_SIZE * CLOUD_SHADE_SIZE]; // two 16-bit shares, the sun's and the moon's
 };
-static_assert(sizeof(GpuExposure) == 256, "shaders read this layout");
+static_assert(offsetof(GpuExposure, cloudAxes) == 256 && offsetof(GpuExposure, cloudShade) == 336, "shaders read this layout");
 // Where outlines meet, the mask keeps the higher one, so the order is OpenGL's precedence.
 constexpr uint32_t SELECTION_COLOR_FACE = 0;            // the face tool's tint, not an outline
 constexpr uint32_t SELECTION_COLOR_HIGHLIGHT_CHILD = 1; // HighlightChildColor: a child the pointer would pick
